@@ -1208,12 +1208,13 @@ static void lf_exp_fsk_sync(void) {
     m_exp_preset = preset;
     const uint8_t mode = preset & LF_EXP_FSK_MODE_MASK;
     m_fsk_drive_req = mode == LF_EXP_FSK_STOCK ? LF_FSK_DRIVE_LFMOD : LF_FSK_DRIVE_U1;
+    // Every slot starts at the nominal rate. A self-trim slot that has learned its reader gets its own trim back
+    // when the field starts (lpcomp_event_handler). Without this, a self-trim slot that hasn't learned a reader played
+    // the trim of the self-trim slot before it, and its first search could lock on a false line.
+    m_fsk_trim_req = 0;
+    lf_cont_apply(0, 0);  // off first, so mode 9 starts over
     if (mode == LF_EXP_FSK_SELFTRIM) {
-        lf_cont_apply(0, 0);  // off first, so mode 9 starts over (and restores this slot's kept reader)
         lf_cont_apply(9, LF_EXP_FSK_K);
-    } else {
-        lf_cont_apply(0, 0);
-        m_fsk_trim_req = 0;
     }
 }
 
