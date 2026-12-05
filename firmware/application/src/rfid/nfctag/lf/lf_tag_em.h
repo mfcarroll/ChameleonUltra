@@ -20,6 +20,7 @@
 
 void lf_tag_125khz_sense_switch(bool enable);
 int lf_tag_data_loadcb(tag_specific_type_t type, tag_data_buffer_t *buffer);
+void lf_tag_data_clear(void);
 int lf_tag_em410x_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer);
 bool lf_tag_em410x_data_factory(uint8_t slot, tag_specific_type_t tag_type);
 int lf_tag_hidprox_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer);
@@ -92,3 +93,4 @@ void lf_tag_em_fsk_info(lf_tag_em_fsk_info_t *i);
 void lf_tag_em_fsk_measure(bool on, uint8_t drive);
 void lf_tag_em_fsk_measure_alt(bool alt);
 bool lf_tag_em_fsk_measure_playing(void);
+bool lf_field_watch_adc_busy(void);

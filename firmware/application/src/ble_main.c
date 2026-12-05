@@ -22,6 +22,7 @@
 #include "ble_main.h"
 #include "dataframe.h"
 #include "hw_connect.h"
+#include "lf_tag_em.h"
 #include "settings.h"
 
 #define NRF_LOG_MODULE_NAME ble_main
@@ -613,6 +614,10 @@ void advertising_start(bool erase_bonds) {
         // So we don't call `ble_advertising_start()` after `delete_bonds_all()`.
         delete_bonds_all();
     } else {
+        // The only peripheral link is in use, advertising restarts when it disconnects
+        if (m_conn_handle != BLE_CONN_HANDLE_INVALID) {
+            return;
+        }
         if (settings_get_ble_pairing_enable_first_load()) {
             whitelist_set(PM_PEER_ID_LIST_SKIP_NO_ID_ADDR);
         }
@@ -742,6 +747,10 @@ static void battery_level_meas_timeout_handler(void *p_context) {
     if (m_lf_adc_callback != NULL) {
         return;
     }
+    // The LF emulator's field watch has the ADC while it runs
+    if (lf_field_watch_adc_busy()) {
+        return;
+    }
 
     // Here we fetch the conversion result from the ADC, convert the value into
     // percentage and send it to peer.
@@ -788,7 +797,12 @@ void create_battery_timer(void) {
  * @brief Function for init ble slave.
  */
 void ble_slave_init(void) {
-    adc_configure();                    // ADC initialization
+    // Emulation can start before this and hold the SAADC. Leave it; its release sets the SAADC up for the battery.
+    CRITICAL_REGION_ENTER();
+    if (m_lf_adc_callback == NULL) {
+        adc_configure();                // ADC initialization
+    }
+    CRITICAL_REGION_EXIT();
     create_battery_timer();             // Create a battery power update timer
     ble_stack_init();                   // BLE protocol stack initialization
     gap_params_init();                  // GAP parameter initialization
@@ -838,6 +852,11 @@ void register_lf_adc_callback(lf_adc_callback_t cb) {
 
     err_code = nrfx_saadc_buffer_convert(&adc_buf[next_free_buf_index()][0], ADC_BUF_SIZE);
     APP_ERROR_CHECK(err_code);
+}
+
+// True while LF code has the SAADC through register_lf_adc_callback*()
+bool lf_adc_claimed(void) {
+    return m_lf_adc_callback != NULL;
 }
 
 void unregister_lf_adc_callback(void) {

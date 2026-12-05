@@ -26,7 +26,7 @@ static __attribute__((section(".noinit_expfsk"))) struct {
 } m_fields;
 
 static bool preset_ok(uint8_t p) {
-    return (p & LF_EXP_FSK_MODE_MASK) <= LF_EXP_FSK_SELFTRIM && (p & ~(LF_EXP_FSK_MODE_MASK | LF_EXP_FSK_EXACT_BITS)) == 0;
+    return (p & LF_EXP_FSK_MODE_MASK) <= LF_EXP_FSK_SELFTRIM && (p & ~(LF_EXP_FSK_MODE_MASK | LF_EXP_FSK_EXACT_BITS | LF_EXP_FSK_NO_WATCH)) == 0;
 }
 
 static void presets_load(void) {
