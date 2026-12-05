@@ -26,9 +26,13 @@ static __attribute__((section(".noinit_expfsk"))) struct {
 } m_fields;
 
 static bool preset_ok(uint8_t p) {
-    const uint8_t flags =
-        LF_EXP_FSK_EXACT_BITS | LF_EXP_FSK_NO_WATCH | LF_EXP_FSK_FAST_START | LF_EXP_FSK_EMULATE_FIRST;
-    return (p & LF_EXP_FSK_MODE_MASK) <= LF_EXP_FSK_SELFTRIM && (p & ~(LF_EXP_FSK_MODE_MASK | flags)) == 0;
+    const uint8_t flags = LF_EXP_FSK_EXACT_BITS | LF_EXP_FSK_NO_WATCH | LF_EXP_FSK_FAST_START |
+                          LF_EXP_FSK_EMULATE_FIRST | LF_EXP_FSK_QUICK_LEARN;
+    const uint8_t mode = p & LF_EXP_FSK_MODE_MASK;
+    if ((p & LF_EXP_FSK_QUICK_LEARN) && mode != LF_EXP_FSK_SELFTRIM) {
+        return false;  // a learned trim is self-trim's
+    }
+    return mode <= LF_EXP_FSK_SELFTRIM && (p & ~(LF_EXP_FSK_MODE_MASK | flags)) == 0;
 }
 
 static void presets_load(void) {
@@ -85,10 +89,11 @@ static uint16_t put_u32(uint8_t *o, uint16_t n, uint32_t v) {
 uint16_t lf_exp_fsk_command(const uint8_t *req, uint16_t len, uint8_t *o, uint16_t *status) {
     *status = STATUS_SUCCESS;
     lf_exp_fsk_preset(0);  // the presets loaded (thread mode)
-    if (len == 1 && req[0] == 0xC1) {  // clear: fields seen and mode 9's kept readers
+    if (len == 1 && req[0] == 0xC1) {  // clear: fields seen, mode 9's kept readers and the quick-learned trims
         memset(&m_fields, 0, sizeof(m_fields));
         m_fields.magic = EXP_FIELDS_MAGIC;
         lf_selftrim_fsk_keep_clear();
+        lf_tag_em_quick_clear();
     } else if (len == 2) {
         if (req[0] >= EXP_SLOTS || (!preset_ok(req[1]) && req[1] != 0xFF)) {
             *status = STATUS_PAR_ERR;

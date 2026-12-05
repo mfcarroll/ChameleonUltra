@@ -1,6 +1,9 @@
 #include "lf_tag_em.h"
 
+#include <math.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "app_timer.h"
 #include "app_util_platform.h"
@@ -31,6 +34,7 @@
 #include "syssleep.h"
 #include "tag_emulation.h"
 #include "tag_persistence.h"
+#include "utils/fp_dsp.h"
 #include "utils/fsktrim.h"
 #include "lf_selftrim_fsk.h"
 
@@ -444,6 +448,19 @@ static volatile bool m_trim_only = false;  // this field plays at the kept trim 
 static bool m_trim_only_measure_next = false;
 static uint32_t m_trim_only_t0;  // the trim-only field's start, app timer ticks
 
+// EXPERIMENT (lf_exp_fsk.h, LF_EXP_FSK_QUICK_LEARN): frequency without phase. A self-trim slot with this flag runs no
+// mode 9 at all. Every field it plays is trim-only, at a trim it learned in 41 ms: the pulse test's measurement
+// (exp/fsk-selftrim-489-pulse, its LF_EXP_FSK_TRIM_LEARN), in place of mode 9's 262 ms idle burst. A field whose slot
+// hasn't learned the reader (or held 2 s or more last time, as with emulate first) is measured before it is played:
+// LF_MOD held on, 41 ms at 100 kHz, the carrier fitted (lf_tag_em_quick_process(), ~45 ms each). Two results within
+// 11.4 ppm learn it. QL_TRIES results without that and the field plays at the best guess: the trim learned before,
+// else the last result, else none; the next field measures again.
+static bool m_quick = false;
+static volatile bool m_ql_pending = false;    // the main loop measures
+static volatile bool m_ql_measuring = false;  // this field is being measured, not played
+static bool ql_needs_measure(bool again);
+static int16_t ql_trim(void);
+
 // Self-trim is measuring: its capture has claimed the SAADC. The field watch leaves the SAADC alone and doesn't count
 // the tick, and with LF_EXP_FSK_FAST_START the burst watchdog doesn't fire either. One rule for both.
 static bool lf_trim_measuring(void) {
@@ -781,7 +798,15 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
         }
     }
     m_trim_only = false;
-    if (m_cont_auto && IS_FSK_EMU_TYPE(m_tag_type)) {
+    m_ql_measuring = false;
+    if (m_quick && IS_FSK_EMU_TYPE(m_tag_type)) {
+        m_trim_only = true;  // EXPERIMENT LF_EXP_FSK_QUICK_LEARN: no mode 9, and a trim-only field's checks
+        if (ql_needs_measure(m_trim_only_measure_next)) {
+            m_ql_measuring = true;  // measured first, then played (lf_tag_em_quick_process)
+        } else {
+            m_fsk_trim_req = ql_trim();
+        }
+    } else if (m_cont_auto && IS_FSK_EMU_TYPE(m_tag_type)) {
         int16_t kt;
         if (lf_selftrim_fsk_keep_trim(&kt)) {
             m_fsk_trim_req = kt;  // the slot's kept reader: this first burst is built at its trim
@@ -829,6 +854,10 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
     // pwm_handler() once the PWM has stopped. lf_playback() plays without a break under the field watch, or in bursts.
     m_watch.trusted = true;
     m_watch.misses = 0;
+    if (m_ql_measuring) {
+        m_ql_pending = true;  // LF_EXP_FSK_QUICK_LEARN: the main loop measures, then plays
+        return;
+    }
     if (m_fast_start && IS_FSK_EMU_TYPE(m_tag_type)) {
         // The field watch is off until lf_playback() starts it, and Bluetooth's interrupts are above this one.
         bsp_delay_us(LF_START_DELAY_US);
@@ -1008,6 +1037,10 @@ static void lf_wd_handler(void *p_context) {
     if (m_lf_sense_state != LF_SENSE_STATE_ENABLE || !m_is_lf_emulating) {
         return;
     }
+    if (m_ql_measuring) {
+        d_t_play = m_lf_wd_ticks;  // nothing plays while the field is measured (LF_EXP_FSK_QUICK_LEARN)
+        return;
+    }
     if (m_fast_start && IS_FSK_EMU_TYPE(m_tag_type) && lf_trim_measuring()) {
         if (m_wd_hold_ms < LF_WD_HOLD_MAX_MS) {
             m_wd_hold_ms += LF_WD_PERIOD_MS;
@@ -1136,6 +1169,8 @@ static void lf_sense_disable(void) {
     // sensing without reloading the slot, which left nothing to play.
     m_is_lf_emulating = false;
     m_trim_only = false;
+    m_ql_measuring = false;
+    m_ql_pending = false;
     hfclk_release();
 }
 
@@ -1593,6 +1628,7 @@ static void lf_exp_fsk_sync(void) {
     m_watch_off = (preset & LF_EXP_FSK_NO_WATCH) != 0;
     m_fast_start = (preset & LF_EXP_FSK_FAST_START) != 0;
     m_emulate_first = (preset & LF_EXP_FSK_EMULATE_FIRST) != 0;
+    m_quick = (preset & LF_EXP_FSK_MODE_MASK) == LF_EXP_FSK_SELFTRIM && (preset & LF_EXP_FSK_QUICK_LEARN) != 0;
     if (slot == m_exp_slot && preset == m_exp_preset) {
         return;
     }
@@ -1605,8 +1641,8 @@ static void lf_exp_fsk_sync(void) {
     // the trim of the self-trim slot before it, and its first search could lock on a false line.
     m_fsk_trim_req = 0;
     lf_cont_apply(0, 0);  // off first, so mode 9 starts over
-    if (mode == LF_EXP_FSK_SELFTRIM) {
-        lf_cont_apply(9, LF_EXP_FSK_K);
+    if (mode == LF_EXP_FSK_SELFTRIM && !m_quick) {
+        lf_cont_apply(9, LF_EXP_FSK_K);  // a quick-learn slot: U1 and its own trim, no mode 9
     }
 }
 
@@ -1854,6 +1890,261 @@ size_t lf_tag_em_alias_read(size_t offset, int16_t **out) {
 int16_t *lf_tag_em_alias_buffer(size_t *cap_samples) {
     *cap_samples = ALIAS_MAX;
     return m_alias_buf;
+}
+
+// ---------------------------------------------------------------- EXPERIMENT LF_EXP_FSK_QUICK_LEARN
+// The pulse test's learned trim (exp/fsk-selftrim-489-pulse fd981f70, pt_*), here for self-trim slots: the field
+// probe's method (exp/field-probe). With LF_MOD held on, the reader's carrier ripples LF_RSSI; at 100 kHz, carriers
+// from 100 to 150 kHz alias one to one to 0..50 kHz. The line is fitted on the longest stretch with the field on, so a
+// pulsing reader works as a steady one. Frequency only: it finds no phase. Kept per slot in noinit RAM, through sleep,
+// until 3120 or 3130 clears it; in ppm, so the slot's card type and bit timing can change.
+#define QL_MAGIC (0x514C5431u)
+#define QL_SLOTS (8)
+#define QL_N (4096)            // 41 ms, inside a 50 ms pulse
+#define QL_CC (160)            // 16 MHz / 160 = 100 kHz
+#define QL_FS (100000.0f)
+#define QL_BLOCK (64)          // the on-off blocks: 0.64 ms, 16 periods of the carrier's alias
+#define QL_MIN_N (2000)        // 20 ms of field, at least
+#define QL_MIN_SNR (20.0f)
+#define QL_AGREE_PPM10 (114)   // 11.4 ppm, AGREE_PPM in lf_selftrim_fsk.c
+#define QL_FIELD_MIN (200)     // ADC counts: a field's level at least this
+#define QL_TRIES (4)           // results in one field before it plays on a guess (~0.2 s)
+#define QL_WORK (0)            // m_alias_buf layout: FFT work (4096 floats), the capture, the stretch fitted
+#define QL_CAP (8192)
+#define QL_SEG (12288)
+
+typedef struct {
+    int32_t ppm10;          // the reader vs 125 kHz on our crystal, x10, if learned
+    int32_t last_ppm10;     // the last result, waiting for one that agrees
+    int16_t last_snr10;
+    uint16_t measures;      // results with a line
+    uint16_t fails;         // measurements with no line (field too short or too weak)
+    uint16_t lost;          // fields that went while measured
+    uint16_t guesses;       // fields played on a guess (no two results agreed)
+    uint8_t learned;
+    uint8_t have_last;
+} ql_slot_t;
+
+static __attribute__((section(".noinit_quicktrim"))) struct {
+    uint32_t magic;
+    ql_slot_t s[QL_SLOTS];
+} m_ql;
+
+static volatile uint32_t m_ql_len;
+static uint8_t m_ql_tries;  // results this field
+static bool m_ql_agreed;    // two results agreed this field
+
+static void ql_init(void) {
+    if (m_ql.magic != QL_MAGIC) {
+        memset(&m_ql, 0, sizeof(m_ql));
+        m_ql.magic = QL_MAGIC;
+    }
+}
+
+static ql_slot_t *ql_slot(void) {
+    ql_init();
+    const uint8_t slot = tag_emulation_get_slot();
+    return &m_ql.s[slot < QL_SLOTS ? slot : 0];
+}
+
+// At a field's start (LPCOMP IRQ). again: the slot's last field was held 2 s or more, so this one learns afresh.
+static bool ql_needs_measure(bool again) {
+    ql_slot_t *e = ql_slot();
+    m_ql_tries = 0;
+    m_ql_agreed = false;
+    if (again) {
+        e->have_last = 0;  // a new pair; the trim learned before stays the guess
+    }
+    return again || !e->learned;
+}
+
+// The trim (ticks per frame) for the slot's learned or best-guess ppm: lf_selftrim_fsk.c's ppm_trim.
+static int16_t ql_trim(void) {
+    const ql_slot_t *e = ql_slot();
+    const int32_t ppm10 = e->learned ? e->ppm10 : e->have_last ? e->last_ppm10 : 0;
+    if (ppm10 == 0) {
+        return 0;
+    }
+    if (m_fsk_frame_ticks == 0) {
+        lf_fsk_sync();  // the frame's length (PWM0 is stopped: a field's start)
+    }
+    const double n = (double)m_fsk_frame_ticks + m_fsk_trim_act;
+    if (n <= 0) {
+        return 0;
+    }
+    return (int16_t)lround(n * (1.0 - 1.0 / (1.0 + (double)ppm10 * 1e-7)));
+}
+
+static void ql_adc_cb(nrf_saadc_value_t *v, size_t n) {
+    const uint32_t room = QL_N - m_ql_len;
+    const uint32_t k = n < room ? n : room;
+    memcpy(m_alias_buf + QL_CAP + m_ql_len, v, k * sizeof(int16_t));
+    m_ql_len += k;
+}
+
+// The longest stretch of x with the field on: block means at least half the highest, less an edge block where the
+// stretch meets the field off.
+static void ql_longest_on(const int16_t *x, uint32_t n, uint32_t *at, uint32_t *len) {
+    int32_t m[QL_N / QL_BLOCK];
+    const uint32_t nb = n / QL_BLOCK;
+    int32_t top = 0;
+    for (uint32_t b = 0; b < nb; b++) {
+        int32_t sum = 0;
+        for (uint32_t i = 0; i < QL_BLOCK; i++) {
+            sum += x[b * QL_BLOCK + i];
+        }
+        m[b] = sum / QL_BLOCK;
+        if (m[b] > top) top = m[b];
+    }
+    *at = 0;
+    *len = 0;
+    if (top < QL_FIELD_MIN) {
+        return;
+    }
+    uint32_t start = 0;
+    bool in = false;
+    for (uint32_t b = 0; b <= nb; b++) {
+        const bool on = b < nb && 2 * m[b] >= top;
+        if (on && !in) {
+            in = true;
+            start = b;
+        } else if (!on && in) {
+            in = false;
+            const uint32_t a = start + (start > 0 ? 1 : 0), e = b - (b < nb ? 1 : 0);
+            if (e > a && (e - a) * QL_BLOCK > *len) {
+                *at = a * QL_BLOCK;
+                *len = (e - a) * QL_BLOCK;
+            }
+        }
+    }
+}
+
+// One measurement, in the main loop (~45 ms). False if there was no line to fit.
+static bool ql_measure(int32_t *ppm10, int16_t *snr10) {
+    if (lf_adc_claimed()) {
+        return false;  // the SAADC is someone else's (nothing else should hold it in this field)
+    }
+    nrf_gpio_pin_set(LF_MOD);  // a constant load
+    bsp_delay_ms(1);
+    m_ql_len = 0;
+    register_lf_adc_callback_input(ql_adc_cb, NRF_SAADC_INPUT_AIN0, NRF_SAADC_ACQTIME_5US);
+    nrf_saadc_continuous_mode_enable(QL_CC);
+    nrf_saadc_task_trigger(NRF_SAADC_TASK_SAMPLE);
+    for (uint32_t ms = 0; ms < 60 && m_ql_len < QL_N; ms++) {
+        bsp_delay_ms(1);
+        bsp_wdt_feed();
+    }
+    nrf_saadc_continuous_mode_disable();
+    unregister_lf_adc_callback();
+    ANT_NO_MOD();
+    if (m_ql_len < QL_N) {
+        return false;
+    }
+    uint32_t at, n;
+    ql_longest_on(m_alias_buf + QL_CAP, QL_N, &at, &n);
+    if (n < QL_MIN_N) {
+        return false;
+    }
+    memcpy(m_alias_buf + QL_SEG, m_alias_buf + QL_CAP + at, n * sizeof(int16_t));
+    float snr;
+    const float a = fp_line(m_alias_buf + QL_SEG, n, QL_N, QL_FS, 2000.0f, NULL, 0, 0.0f,
+                            (float *)(m_alias_buf + QL_WORK), &snr);
+    if (a <= 0.0f || snr < QL_MIN_SNR) {
+        return false;
+    }
+    *ppm10 = (int32_t)lround(((100000.0 + a) / 125000.0 - 1.0) * 1e7);
+    *snr10 = (int16_t)lrintf(snr * 10.0f);
+    return true;
+}
+
+static bool ql_field_present(void) {
+    if (!NRF_LPCOMP->ENABLE) {
+        nrfx_lpcomp_enable();
+        bsp_delay_us(200);  // LPCOMP's start-up
+    }
+    nrf_lpcomp_task_trigger(NRF_LPCOMP_TASK_SAMPLE);
+    return nrf_lpcomp_result_get() == 1;
+}
+
+void lf_tag_em_quick_process(void) {
+    if (!m_ql_pending) {
+        return;
+    }
+    m_ql_pending = false;
+    if (m_lf_sense_state != LF_SENSE_STATE_ENABLE || !m_ql_measuring) {
+        m_ql_measuring = false;
+        return;
+    }
+    ql_slot_t *e = ql_slot();
+    int32_t ppm10;
+    int16_t snr10;
+    if (ql_measure(&ppm10, &snr10)) {
+        if (e->measures < 0xFFFF) e->measures++;
+        if (e->have_last && abs(ppm10 - e->last_ppm10) <= QL_AGREE_PPM10) {
+            e->ppm10 = (ppm10 + e->last_ppm10) / 2;
+            e->learned = 1;
+            m_ql_agreed = true;
+        }
+        e->last_ppm10 = ppm10;
+        e->last_snr10 = snr10;
+        e->have_last = 1;
+    } else if (e->fails < 0xFFFF) {
+        e->fails++;
+    }
+    m_ql_tries++;
+    if (!ql_field_present()) {
+        if (e->lost < 0xFFFF) e->lost++;
+        m_ql_measuring = false;
+        lf_field_lost();
+        return;
+    }
+    if (!m_ql_agreed && m_ql_tries < QL_TRIES) {
+        m_ql_pending = true;  // a field that stays on: measure again now
+        return;
+    }
+    if (!m_ql_agreed && e->guesses < 0xFFFF) {
+        e->guesses++;
+    }
+    nrfx_lpcomp_disable();  // as at a field's start: the field checks are the PWM handler's and the watch's
+    m_fsk_trim_req = ql_trim();
+    m_lf_bursts = 0;
+    m_trim_only_t0 = app_timer_cnt_get();  // the hold rule counts the play, not the measurement
+    m_ql_measuring = false;
+    d_t_play = m_lf_wd_ticks;
+    lf_playback();
+}
+
+void lf_tag_em_quick_clear(void) {
+    memset(&m_ql, 0, sizeof(m_ql));
+    m_ql.magic = QL_MAGIC;
+}
+
+// Command 3130. Request: none, or 0xC1 to clear. Reply (big-endian): version u8 (1), active slot u8, then per slot
+// (8 x 21 bytes): preset u8, learned u8, have_last u8, learned ppm x10 s32, last ppm x10 s32, last SNR x10 s16,
+// measures u16, fails u16, fields lost while measured u16, fields played on a guess u16. ppm: the reader against
+// 125 kHz on this CU's crystal.
+uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
+    ql_init();
+    if (len == 1 && req[0] == 0xC1) {
+        lf_tag_em_quick_clear();
+    }
+    uint16_t n = 0;
+    o[n++] = 1;
+    o[n++] = tag_emulation_get_slot();
+    for (uint8_t i = 0; i < QL_SLOTS; i++) {
+        const ql_slot_t *e = &m_ql.s[i];
+        o[n++] = lf_exp_fsk_preset(i);
+        o[n++] = e->learned;
+        o[n++] = e->have_last;
+        n = put_u32(o, n, (uint32_t)e->ppm10);
+        n = put_u32(o, n, (uint32_t)e->last_ppm10);
+        n = put_u16(o, n, (uint16_t)e->last_snr10);
+        n = put_u16(o, n, e->measures);
+        n = put_u16(o, n, e->fails);
+        n = put_u16(o, n, e->lost);
+        n = put_u16(o, n, e->guesses);
+    }
+    return n;
 }
 
 void lf_tag_em_fsk_info(lf_tag_em_fsk_info_t *i) {

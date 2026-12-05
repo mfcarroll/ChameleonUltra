@@ -12,6 +12,9 @@
 // pulse test's fast start (exp/fsk-selftrim-489-pulse), the field's first frame ~2.1 ms after field-on as a T5577's,
 // and the burst watchdog held off while self-trim measures. And LF_EXP_FSK_EMULATE_FIRST: a self-trim slot that
 // remembers the reader plays the card at its kept trim from the field's start, with no phase measurement in that field.
+// And LF_EXP_FSK_QUICK_LEARN, with self-trim only: frequency without phase. The slot learns the reader's carrier in
+// 41 ms (the pulse test's learned trim, exp/fsk-selftrim-489-pulse), plays the card at that trim from then on, and
+// never runs mode 9 (so it implies emulate first). Mode 9's phase work stays for the slots without it.
 // Unset slots use LF_EXP_FSK_DEFAULT_PRESET. Command 3120 sets presets and reports what each slot learned.
 
 #include <stdint.h>
@@ -24,6 +27,7 @@
 #define LF_EXP_FSK_NO_WATCH (0x08u)
 #define LF_EXP_FSK_FAST_START (0x10u)
 #define LF_EXP_FSK_EMULATE_FIRST (0x20u)
+#define LF_EXP_FSK_QUICK_LEARN (0x40u)
 #define LF_EXP_FSK_DEFAULT_PRESET LF_EXP_FSK_SELFTRIM
 #define LF_EXP_FSK_K (26u)  // mode 9's phase, 1/128 carrier cycle (research/lf/caps-fsk-why NOTES-flipk: a board constant)
 
@@ -32,7 +36,8 @@ uint8_t lf_exp_fsk_preset(uint8_t slot);
 // A field was detected while emulating the active slot (LPCOMP handler).
 void lf_exp_fsk_note_field(void);
 // Command 3120. Request: none (query), or slot u8 (0-7), preset u8 (mode 0-2, | LF_EXP_FSK_EXACT_BITS,
-// | LF_EXP_FSK_NO_WATCH, | LF_EXP_FSK_FAST_START, | LF_EXP_FSK_EMULATE_FIRST; 0xFF = unset): saved; the caller reloads the slot if it is the active
+// | LF_EXP_FSK_NO_WATCH, | LF_EXP_FSK_FAST_START, | LF_EXP_FSK_EMULATE_FIRST, | LF_EXP_FSK_QUICK_LEARN with
+// self-trim; 0xFF = unset): saved; the caller reloads the slot if it is the active
 // one. Reply: see lf_exp_fsk.c.
 uint16_t lf_exp_fsk_command(const uint8_t *req, uint16_t len, uint8_t *out, uint16_t *status);
 

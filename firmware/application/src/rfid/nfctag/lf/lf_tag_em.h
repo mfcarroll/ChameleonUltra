@@ -91,6 +91,11 @@ typedef struct {
 } lf_tag_em_fsk_info_t;
 int16_t *lf_tag_em_alias_buffer(size_t *cap_samples);
 void lf_tag_em_fsk_info(lf_tag_em_fsk_info_t *i);
+// EXPERIMENT LF_EXP_FSK_QUICK_LEARN (lf_exp_fsk.h): the 41 ms measurement, from the main loop; clear what each slot
+// learned; command 3130 (what each slot learned, 0xC1 clears).
+void lf_tag_em_quick_process(void);
+void lf_tag_em_quick_clear(void);
+uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o);
 void lf_tag_em_fsk_measure(bool on, uint8_t drive);
 void lf_tag_em_fsk_measure_alt(bool alt);
 bool lf_tag_em_fsk_measure_playing(void);
