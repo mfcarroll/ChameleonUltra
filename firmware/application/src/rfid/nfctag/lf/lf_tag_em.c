@@ -427,6 +427,18 @@ static bool m_watch_off = false;
 static bool m_fast_start = false;
 static uint16_t m_wd_hold_ms = 0;  // how long the watchdog has been held
 
+// EXPERIMENT (lf_exp_fsk.h, LF_EXP_FSK_EMULATE_FIRST): mode 9 spends every field's first burst (8 x 32.8 ms of plain
+// tone, no card) measuring the reader's phase, even when the slot remembers the reader. With this flag, a field whose
+// slot has a kept trim for its card type plays the card at that trim from the field's start: no measurement, no phase
+// grid and no 2 s re-measures in that field (m_trim_only), as the pulse test's learned-trim slots do. A trim-only
+// field that lasts LF_TRIM_ONLY_HOLD_MS or more was probably held because it didn't read, perhaps at another reader, so
+// the next field measures as mode 9 always does (and finds a different reader there).
+#define LF_TRIM_ONLY_HOLD_MS 2000
+static bool m_emulate_first = false;
+static volatile bool m_trim_only = false;  // this field plays at the kept trim without measuring
+static bool m_trim_only_measure_next = false;
+static uint32_t m_trim_only_t0;  // the trim-only field's start, app timer ticks
+
 // Self-trim is measuring: its capture has claimed the SAADC. The field watch leaves the SAADC alone and doesn't count
 // the tick, and with LF_EXP_FSK_FAST_START the burst watchdog doesn't fire either. One rule for both.
 static bool lf_trim_measuring(void) {
@@ -681,7 +693,7 @@ static void lf_playback(void) {
     if (!loop) {
         watch_stop();
     }
-    if (m_cont_req && IS_FSK_EMU_TYPE(m_tag_type) && lf_cont_arm(loop)) {
+    if (m_cont_req && !m_trim_only && IS_FSK_EMU_TYPE(m_tag_type) && lf_cont_arm(loop)) {
         // research exp/fsk-phasecont: starts on TIMER3's compare
     } else {
         if (m_cont_run) {
@@ -701,6 +713,12 @@ static void lf_playback(void) {
 
 static void lf_field_lost(void) {
     watch_stop();
+    if (m_trim_only) {
+        m_trim_only = false;
+        if (app_timer_cnt_diff_compute(app_timer_cnt_get(), m_trim_only_t0) >= APP_TIMER_TICKS(LF_TRIM_ONLY_HOLD_MS)) {
+            m_trim_only_measure_next = true;
+        }
+    }
     // Open the incident interruption, so that the next event can be in and out normally
     d_lost++;
     lf_cont_disarm();            // research exp/fsk-phasecont: the next field starts a new grid
@@ -756,13 +774,20 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
             lf_cont_apply(km, kk);
         }
     }
+    m_trim_only = false;
     if (m_cont_auto && IS_FSK_EMU_TYPE(m_tag_type)) {
         int16_t kt;
         if (lf_selftrim_fsk_keep_trim(&kt)) {
             m_fsk_trim_req = kt;  // the slot's kept reader: this first burst is built at its trim
+            m_trim_only = m_emulate_first && !m_trim_only_measure_next;
         }
     }
-    if (m_cont_req && m_cont_phsel && IS_FSK_EMU_TYPE(m_tag_type)) {
+    m_trim_only_measure_next = false;
+    if (m_trim_only) {
+        m_trim_only_t0 = app_timer_cnt_get();
+        m_fsk_measure_on = false;  // EXPERIMENT LF_EXP_FSK_EMULATE_FIRST: the card from the first burst
+        m_fsk_measure_detune = 0;
+    } else if (m_cont_req && m_cont_phsel && IS_FSK_EMU_TYPE(m_tag_type)) {
         // research exp/fsk-phasecont: the field's first burst is the phase measurement (lf_selftrim_fsk.c)
         m_fsk_measure_playing = false;
         m_fsk_measure_drive = m_cont_measure_lfmod ? LF_FSK_DRIVE_LFMOD : LF_FSK_DRIVE_U1_SAME;
@@ -1104,6 +1129,7 @@ static void lf_sense_disable(void) {
     // research C129: keep m_pwm_seq. The sequences are static, and hw mode -r then -e re-enables
     // sensing without reloading the slot, which left nothing to play.
     m_is_lf_emulating = false;
+    m_trim_only = false;
     hfclk_release();
 }
 
@@ -1560,6 +1586,7 @@ static void lf_exp_fsk_sync(void) {
     m_cont_kept_loaded = true;  // the preset decides the mode, not the research store's kept mode
     m_watch_off = (preset & LF_EXP_FSK_NO_WATCH) != 0;
     m_fast_start = (preset & LF_EXP_FSK_FAST_START) != 0;
+    m_emulate_first = (preset & LF_EXP_FSK_EMULATE_FIRST) != 0;
     if (slot == m_exp_slot && preset == m_exp_preset) {
         return;
     }
@@ -1833,6 +1860,7 @@ void lf_tag_em_fsk_info(lf_tag_em_fsk_info_t *i) {
     i->det = d_det;
     i->loads = m_fsk_loads;
     i->measure_bursts = d_fsk_measure_bursts;
+    i->trim_only = m_trim_only;
 }
 
 // exp/fsk-selftrim-wide: the measure detune for the following measure bursts: the usual -m_cont_detune_ppm, or (alt)

@@ -1056,6 +1056,15 @@ void lf_selftrim_fsk_process(void) {
             if (m_state != ST_IDLE) {
                 abort_measure();
             }
+            if (i.trim_only) {
+                // EXPERIMENT LF_EXP_FSK_EMULATE_FIRST: no measurement in this field. ph_process() hasn't seen its
+                // detection, so the next measured field starts as a new field.
+                if (m_ph != PH_IDLE || m_ph_pending) {
+                    ph_stop();
+                    m_ph_pending = false;
+                }
+                return;
+            }
             ph_process(&i, k128);
             return;
         }

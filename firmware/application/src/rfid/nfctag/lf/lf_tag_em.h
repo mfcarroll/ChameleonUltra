@@ -87,6 +87,7 @@ typedef struct {
     uint16_t det;             // field detections so far (wraps)
     uint16_t loads;           // FSK sequence loads so far
     uint16_t measure_bursts;  // bursts started in the measure drive
+    bool trim_only;           // EXPERIMENT LF_EXP_FSK_EMULATE_FIRST: this field plays at the kept trim, no measurement
 } lf_tag_em_fsk_info_t;
 int16_t *lf_tag_em_alias_buffer(size_t *cap_samples);
 void lf_tag_em_fsk_info(lf_tag_em_fsk_info_t *i);
