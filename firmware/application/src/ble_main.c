@@ -792,7 +792,12 @@ void create_battery_timer(void) {
  * @brief Function for init ble slave.
  */
 void ble_slave_init(void) {
-    adc_configure();                    // ADC initialization
+    // Emulation can start before this and hold the SAADC. Leave it; its release sets the SAADC up for the battery.
+    CRITICAL_REGION_ENTER();
+    if (m_lf_adc_callback == NULL) {
+        adc_configure();                // ADC initialization
+    }
+    CRITICAL_REGION_EXIT();
     create_battery_timer();             // Create a battery power update timer
     ble_stack_init();                   // BLE protocol stack initialization
     gap_params_init();                  // GAP parameter initialization
