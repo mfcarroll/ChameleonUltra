@@ -149,10 +149,11 @@ static void watch_stop(void) {
     NRF_SAADC->ENABLE = m_watch.saved[7];
 }
 
-static void watch_start(void) {
-    if (m_watch.on || !m_watch_timer_created) {
-        return;
-    }
+// LPCOMP input n and SAADC input AINn are the same pin
+#define LF_WATCH_INPUT ((nrf_saadc_input_t)(NRF_SAADC_INPUT_AIN0 + LF_RSSI))
+
+// Keeps the SAADC's settings for watch_stop() to put back, and sets it up for the watch
+static void watch_take_saadc(void) {
     m_watch.saved[0] = NRF_SAADC->CH[0].PSELP;
     m_watch.saved[1] = NRF_SAADC->CH[0].PSELN;
     m_watch.saved[2] = NRF_SAADC->CH[0].CONFIG;
@@ -165,13 +166,26 @@ static void watch_start(void) {
     nrf_saadc_disable();
     nrf_saadc_resolution_set(NRF_SAADC_RESOLUTION_14BIT);
     nrf_saadc_oversample_set(NRF_SAADC_OVERSAMPLE_DISABLED);
-    // LPCOMP input n and SAADC input AINn are the same pin
-    const nrf_saadc_input_t input = (nrf_saadc_input_t)(NRF_SAADC_INPUT_AIN0 + LF_RSSI);
-    nrf_saadc_channel_config_t ch = NRFX_SAADC_DEFAULT_CHANNEL_CONFIG_SE(input);
+    nrf_saadc_channel_config_t ch = NRFX_SAADC_DEFAULT_CHANNEL_CONFIG_SE(LF_WATCH_INPUT);
     ch.acq_time = NRF_SAADC_ACQTIME_5US;
     nrf_saadc_channel_init(0, &ch);
     nrf_saadc_continuous_mode_enable(LF_WATCH_SAADC_CC);
     nrf_saadc_enable();
+}
+
+// True if something else has set up the SAADC since the watch took it. When the emulator starts before Bluetooth (a
+// field at boot, as every field wake-up from System OFF is), ble_slave_init() then runs the battery meter's
+// nrfx_saadc_init(): its interrupt handler takes every END event, and channel 0 reads the battery.
+static bool watch_saadc_lost(void) {
+    return NRF_SAADC->INTEN != 0 || NRF_SAADC->CH[0].PSELP != (uint32_t)LF_WATCH_INPUT ||
+           NRF_SAADC->RESOLUTION != NRF_SAADC_RESOLUTION_14BIT;
+}
+
+static void watch_start(void) {
+    if (m_watch.on || !m_watch_timer_created) {
+        return;
+    }
+    watch_take_saadc();
     m_watch.paused = false;
     m_watch.absent = 0;
     m_watch.since_sure_ms = 0;
@@ -188,18 +202,24 @@ static void watch_tick(void *ctx) {
     if (!m_watch.on || m_watch.paused) {
         return;
     }
-    const int32_t max = watch_capture_max();
-    if (max < 0) {
-        return;  // the window isn't complete yet
-    }
+    // Every tick counts, with a window or without, so nothing can keep the emulator from the pausing check
     m_watch.since_check_ms += LF_WATCH_TICK_MS;
+    int32_t max = -1;
+    if (watch_saadc_lost()) {
+        // Take it back. The new settings are the ones watch_stop() puts back, so the battery meter keeps its own.
+        watch_capture_stop();
+        watch_take_saadc();
+    } else {
+        max = watch_capture_max();  // -1: the window isn't complete
+    }
     if (max >= LF_WATCH_PRESENT) {
         m_watch.absent = 0;
         m_watch.since_sure_ms = 0;
         m_watch.misses = 0;
     } else {
         m_watch.since_sure_ms += LF_WATCH_TICK_MS;
-        m_watch.absent = max < LF_WATCH_ABSENT ? m_watch.absent + 1 : 0;
+        // Only a complete window can say the field is gone
+        m_watch.absent = (max >= 0 && max < LF_WATCH_ABSENT) ? m_watch.absent + 1 : 0;
     }
     const bool absent = m_watch.absent >= LF_WATCH_ABSENT_WINDOWS;
     if (absent || m_watch.since_sure_ms >= LF_WATCH_RECHECK_MS || m_watch.since_check_ms >= LF_WATCH_BACKSTOP_MS) {
@@ -208,6 +228,9 @@ static void watch_tick(void *ctx) {
         m_watch.stop_was_absent = absent;
         nrfx_pwm_stop(&m_broadcast, false);
         return;
+    }
+    if (max < 0) {
+        watch_capture_stop();  // start the next window afresh
     }
     watch_capture_start();
 }
