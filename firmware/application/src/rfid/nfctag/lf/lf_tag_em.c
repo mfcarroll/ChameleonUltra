@@ -434,6 +434,11 @@ static uint16_t m_wd_hold_ms = 0;  // how long the watchdog has been held
 // field that lasts LF_TRIM_ONLY_HOLD_MS or more was probably held because it didn't read, perhaps at another reader, so
 // the next field measures as mode 9 always does (and finds a different reader there).
 #define LF_TRIM_ONLY_HOLD_MS 2000
+// A trim-only field plays on the U1 drive, whose own signal on the field line can keep the field watch from seeing the
+// reader leave, and whose residual hides a 2 ms check. Mode 9's 2 s re-measures used to pause the play, and each pause
+// checked the field. Without them, a trim-only field pauses every LF_TRIM_ONLY_CHECK_MS just to check, and every check
+// in it waits m_lf_settle_ms. Field test 2026-12-05: emulation stayed on after the reader went.
+#define LF_TRIM_ONLY_CHECK_MS 2000
 static bool m_emulate_first = false;
 static volatile bool m_trim_only = false;  // this field plays at the kept trim without measuring
 static bool m_trim_only_measure_next = false;
@@ -644,7 +649,8 @@ static void watch_tick(void *ctx) {
         m_watch.absent = (max >= 0 && max < LF_WATCH_ABSENT) ? m_watch.absent + 1 : 0;
     }
     const bool absent = m_watch.absent >= LF_WATCH_ABSENT_WINDOWS;
-    if (absent || m_watch.since_sure_ms >= LF_WATCH_RECHECK_MS || m_watch.since_check_ms >= LF_WATCH_BACKSTOP_MS) {
+    if (absent || m_watch.since_sure_ms >= LF_WATCH_RECHECK_MS || m_watch.since_check_ms >= LF_WATCH_BACKSTOP_MS ||
+        (m_trim_only && m_watch.since_check_ms >= LF_TRIM_ONLY_CHECK_MS)) {
         // Pause to confirm: pwm_handler() checks the field once the PWM has stopped
         m_watch.paused = true;
         m_watch.stop_was_absent = absent;
@@ -859,7 +865,7 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
     d_stopped++;
     m_lf_bursts++;
     // let peak detector drain: ~2 ms time constant on LF_RSSI (longer after drvC's own emission)
-    bool long_check = m_lf_bursts % LF_LONG_CHECK_EVERY == 0;
+    bool long_check = m_lf_bursts % LF_LONG_CHECK_EVERY == 0 || m_trim_only;
     bsp_delay_ms(long_check ? m_lf_settle_ms : LF_SHORT_SETTLE_MS);
     if (is_lf_field_exists() && m_pwm_seq != NULL) {
         // Field still present — play another finite burst then check again.
