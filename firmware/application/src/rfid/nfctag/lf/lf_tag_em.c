@@ -416,6 +416,23 @@ static bool lf_cont_arm(bool loop) {
 // does, for a comparison at the same reader
 static bool m_watch_off = false;
 
+// EXPERIMENT (lf_exp_fsk.h, LF_EXP_FSK_FAST_START): the pulse test's fast start (exp/fsk-selftrim-489-pulse fd981f70),
+// for a comparison at the same reader.
+// A T5577 starts its frame ~2.2 ms after the field comes on (PM3, 50 ms pulses), and a reader that listens from soon
+// after field-on misses a frame that starts earlier. The CU sees the field ~0.1 ms after it comes on.
+#define LF_START_DELAY_US 2100
+// While self-trim measures, the burst watchdog only restarts its count, as the pulse test's m_pt_measuring did. Bounded,
+// so a burst that never stops is still caught: mode 9 gives up on a capture after 2 s.
+#define LF_WD_HOLD_MAX_MS 2500
+static bool m_fast_start = false;
+static uint16_t m_wd_hold_ms = 0;  // how long the watchdog has been held
+
+// Self-trim is measuring: its capture has claimed the SAADC. The field watch leaves the SAADC alone and doesn't count
+// the tick, and with LF_EXP_FSK_FAST_START the burst watchdog doesn't fire either. One rule for both.
+static bool lf_trim_measuring(void) {
+    return lf_adc_claimed();
+}
+
 // True while self-trim needs PWM0 stopped: a measurement burst, or a type, drive or trim change for lf_fsk_sync()
 static bool lf_fsk_burst_wanted(void) {
     if (!IS_FSK_EMU_TYPE(m_tag_type)) {
@@ -584,7 +601,7 @@ static void watch_tick(void *ctx) {
     // own backstop below bounds the loop instead.
     d_t_play = m_lf_wd_ticks;
     // Self-trim's capture has claimed the SAADC: leave it, and don't count the tick
-    if (lf_adc_claimed()) {
+    if (lf_trim_measuring()) {
         return;
     }
     // Self-trim wants a burst: a measurement, or a trim or drive that lf_fsk_sync() applies only while PWM0 is stopped.
@@ -781,6 +798,10 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
     // pwm_handler() once the PWM has stopped. lf_playback() plays without a break under the field watch, or in bursts.
     m_watch.trusted = true;
     m_watch.misses = 0;
+    if (m_fast_start && IS_FSK_EMU_TYPE(m_tag_type)) {
+        // The field watch is off until lf_playback() starts it, and Bluetooth's interrupts are above this one.
+        bsp_delay_us(LF_START_DELAY_US);
+    }
     lf_playback();
 
     NRF_LOG_INFO("LF FIELD DETECTED");
@@ -955,6 +976,15 @@ static void lf_wd_handler(void *p_context) {
     m_lf_wd_ticks++;
     if (m_lf_sense_state != LF_SENSE_STATE_ENABLE || !m_is_lf_emulating) {
         return;
+    }
+    if (m_fast_start && IS_FSK_EMU_TYPE(m_tag_type) && lf_trim_measuring()) {
+        if (m_wd_hold_ms < LF_WD_HOLD_MAX_MS) {
+            m_wd_hold_ms += LF_WD_PERIOD_MS;
+            d_t_play = m_lf_wd_ticks;  // the first burst after the measurement starts the count afresh
+            return;
+        }
+    } else {
+        m_wd_hold_ms = 0;
     }
     if ((m_lf_wd_ticks - d_t_play) * LF_WD_PERIOD_MS < lf_wd_limit_ms()) {
         return;
@@ -1529,6 +1559,7 @@ static void lf_exp_fsk_sync(void) {
     const uint8_t preset = lf_exp_fsk_preset(slot);
     m_cont_kept_loaded = true;  // the preset decides the mode, not the research store's kept mode
     m_watch_off = (preset & LF_EXP_FSK_NO_WATCH) != 0;
+    m_fast_start = (preset & LF_EXP_FSK_FAST_START) != 0;
     if (slot == m_exp_slot && preset == m_exp_preset) {
         return;
     }
