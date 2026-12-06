@@ -927,7 +927,10 @@ bool lf_tag_pyramid_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
 
 // ---------------------------------------------------------------- quick learn
 // A slot with the quick-learn preset (LF_FSK_QUICK) plays at a trim learned from the reader's carrier. With LF_MOD held
-// on, the carrier ripples LF_RSSI; sampled at 100 kHz, carriers from 100 to 150 kHz alias one to one to 0..50 kHz.
+// on, the carrier ripples LF_RSSI; sampled at QL_FS, about 101.3 kHz, carriers from 101 to 152 kHz alias one to one to
+// 0..51 kHz. Not 100 kHz: 125 kHz is 5/4 of that, so the carrier's odd harmonics fold onto its own line, a few Hz away
+// for a reader near the CU's crystal, and pull the fit by tens of ppm. At 16 MHz / 158, harmonics to the 11th land
+// 3 kHz or more from the line for any carrier within 0.6 % of 125 kHz.
 // The line is fitted on the longest stretch with the field on, so a pulsing reader works as a steady one. Frequency
 // only, no phase. Two results within QL_AGREE_PPM10 learn the reader; QL_TRIES results without that and the field
 // plays at the best guess: the trim learned before, else the last result, else none, and the next field measures
@@ -942,13 +945,13 @@ bool lf_tag_pyramid_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
 // QL_PULSE_GAP_MS, on the same slot, after that one played at the learned trim, skips the recheck.
 #define QL_MAGIC (0x514C5432u)
 #define QL_SLOTS (8)
-#define QL_N (4096)               // 41 ms, inside a 50 ms pulse
+#define QL_N (4096)               // 40 ms, inside a 50 ms pulse
 #define QL_MIN_N (2000)           // 20 ms of field, at least
 #define QL_RECHECK_N (2048)       // 20 ms
 #define QL_RECHECK_MIN_N (1600)   // 16 ms
-#define QL_CC (160)               // 16 MHz / 160 = 100 kHz
-#define QL_FS (100000.0f)
-#define QL_BLOCK (64)             // the on-off blocks: 0.64 ms, 16 periods of the carrier's alias
+#define QL_CC (158)               // 16 MHz / 158, about 101.3 kHz: see above
+#define QL_FS (16000000.0f / QL_CC)
+#define QL_BLOCK (64)             // the on-off blocks: 0.63 ms, 15 periods of the carrier's alias
 #define QL_MIN_SNR (20.0f)
 #define QL_AGREE_PPM10 (114)      // 11.4 ppm
 #define QL_FIELD_MIN (200)        // ADC counts: a field's level at least this
@@ -1183,7 +1186,7 @@ static bool ql_measure(uint32_t want, uint32_t min_n, int32_t *ppm10, int16_t *s
     if (a <= 0.0f || snr < QL_MIN_SNR) {
         return false;
     }
-    *ppm10 = (int32_t)lround(((100000.0 + a) / 125000.0 - 1.0) * 1e7);
+    *ppm10 = (int32_t)lround((((double)QL_FS + a) / 125000.0 - 1.0) * 1e7);
     *snr10 = (int16_t)lrintf(snr * 10.0f);
     return true;
 }
