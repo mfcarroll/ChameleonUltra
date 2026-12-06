@@ -1036,7 +1036,9 @@ static struct {
     uint32_t end;   // app timer ticks
 } m_ql_prev = {.slot = 0xFF};
 
-#define QL_MS(ticks) ((uint32_t)(((uint64_t)(ticks) * 1000u) / APP_TIMER_CLOCK_FREQ))
+// The app timer counts at APP_TIMER_CLOCK_FREQ / (APP_TIMER_CONFIG_RTC_FREQUENCY + 1): sdk_config.h sets a prescaler
+#define QL_MS(ticks) \
+    ((uint32_t)(((uint64_t)(ticks) * 1000u * (APP_TIMER_CONFIG_RTC_FREQUENCY + 1u)) / APP_TIMER_CLOCK_FREQ))
 
 static void ql_init(void) {
     if (m_ql.magic != QL_MAGIC) {
