@@ -161,10 +161,12 @@ void hidprox_raw_data(wiegand_card_t *card, uint32_t *hi, uint32_t *mid, uint32_
     *hi = 0;
     *mid = 0;
     *bot = 0;
-    uint64_t data = pack(card);
-    if (data == 0) {
+    // An unknown format (e.g. an empty slot) has nothing to send. A known
+    // format can pack to 0 (P10004 with zero fields) and is still a frame.
+    if (!wiegand_format_supported(card->format)) {
         return;
     }
+    uint64_t data = pack(card);
     *hi = HIDPROX_SOF;
     for (uint8_t i = 0; i < 44; i++) {
         uint32_t *blk;
