@@ -10,5 +10,6 @@
 #define LF_HITAG2_PAGES     (8u)
 #define LF_HITAG2_DATA_SIZE (4u * LF_HITAG2_PAGES)
 
-// Sets the pages the module answers from and returns the module, for lf_ia_set_module.
-const lf_ia_module_t *lf_ia_hitag2_load(const uint8_t *pages);
+// Sets the pages the module answers from, and writes to, and returns the module, for lf_ia_set_module. The module
+// keeps the pointer: pages must stay valid while the module is set (the slot's LF data buffer).
+const lf_ia_module_t *lf_ia_hitag2_load(uint8_t *pages);

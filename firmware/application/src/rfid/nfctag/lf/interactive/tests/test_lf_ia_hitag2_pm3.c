@@ -66,6 +66,20 @@ static bool answer_bytes(const lf_ia_response_t *rsp, uint8_t out[4]) {
     return true;
 }
 
+// An answer's 10 bits (an echoed command) as 2 bytes in the order sent, after its five start bits.
+static bool answer10(const lf_ia_response_t *rsp, uint8_t out[2]) {
+    if (rsp->n_bits != 15) {
+        return false;
+    }
+    memset(out, 0, 2);
+    for (size_t i = 0; i < 10; i++) {
+        if (lf_ia_bit_get(rsp->bits, 5 + i)) {
+            out[i / 8] |= (uint8_t)(0x80u >> (i % 8));
+        }
+    }
+    return true;
+}
+
 // The Proxmark3 reader's READ PAGE, 11 nnn 00 ~nnn, in its two bytes, as armsrc/hitag2.c forms it.
 static void read_cmd(uint8_t blocknr, uint8_t tx[2]) {
     tx[0] = (uint8_t)(0xC0 | (blocknr << 3) | ((blocknr ^ 7) >> 2));
@@ -121,6 +135,31 @@ int main(void) {
             const bool ok = send(m, cmd, 10, &rsp) == LF_IA_RESPOND && answer_bytes(&rsp, got);
             ht2_hitag2_cipher_transcrypt(&rs, got, 4, 0);
             CHECK(ok && memcmp(got, pages + 4 * p, 4) == 0, "trial %d: page %u", t, p);
+        }
+        // WRITE PAGE as hitag2_write_page() does it: the command, the echo it checks, then the data
+        {
+            const uint8_t blocknr = (uint8_t)(4 + rand() % 4);  // user pages: 1 to 3 hold the key and the mode
+            uint8_t data[4];
+            const uint32_t d = rnd32();
+            memcpy(data, (const uint8_t[4]){(uint8_t)(d >> 24), (uint8_t)(d >> 16), (uint8_t)(d >> 8), (uint8_t)d}, 4);
+            uint8_t cmd[2] = {(uint8_t)(0x82 | (blocknr << 3) | ((blocknr ^ 7) >> 2)), (uint8_t)((blocknr ^ 7) << 6)};
+            ht2_hitag2_cipher_transcrypt(&rs, cmd, 1, 2);
+            uint8_t echo[2];
+            const bool echoed = send(m, cmd, 10, &rsp) == LF_IA_RESPOND && answer10(&rsp, echo);
+            ht2_hitag2_cipher_transcrypt(&rs, echo, 1, 2);
+            CHECK(echoed && echo[0] == (0x82 | (blocknr << 3) | ((blocknr ^ 7) >> 2)) &&
+                  echo[1] == (((blocknr & 0x3) ^ 0x3) << 6), "trial %d: write page %u echoed", t, blocknr);
+            uint8_t tx4[4];
+            memcpy(tx4, data, 4);
+            ht2_hitag2_cipher_transcrypt(&rs, tx4, 4, 0);
+            CHECK(send(m, tx4, 32, &rsp) == LF_IA_IGNORE, "trial %d: write data unanswered", t);
+            CHECK(memcmp(pages + 4 * blocknr, data, 4) == 0, "trial %d: page %u written", t, blocknr);
+            uint8_t rc[2];
+            read_cmd(blocknr, rc);
+            ht2_hitag2_cipher_transcrypt(&rs, rc, 1, 2);
+            const bool ok = send(m, rc, 10, &rsp) == LF_IA_RESPOND && answer_bytes(&rsp, got);
+            ht2_hitag2_cipher_transcrypt(&rs, got, 4, 0);
+            CHECK(ok && memcmp(got, data, 4) == 0, "trial %d: page %u reads back", t, blocknr);
         }
         m->field_off(m->ctx);
 
