@@ -138,8 +138,8 @@ uint16_t lf_fsk_preset_command(const uint8_t *req, uint16_t len, uint8_t *o, uin
         o[n++] = lf_fsk_preset(s);
         n = put_u16(o, n, (uint16_t)types.tag_lf);
         n = put_u16(o, n, fields_ok ? m_fields.fields[s] : 0);
-        memset(&o[n], 0, 13);
-        n += 13;
+        memset(&o[n], 0, 12);  // the research layout's 18 bytes a slot
+        n += 12;
     }
     return n;
 }
