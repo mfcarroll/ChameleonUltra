@@ -22,6 +22,7 @@
 #include "ble_main.h"
 #include "dataframe.h"
 #include "hw_connect.h"
+#include "lf_tag_em.h"
 #include "settings.h"
 
 #define NRF_LOG_MODULE_NAME ble_main
@@ -770,6 +771,10 @@ static void battery_level_meas_timeout_handler(void *p_context) {
     if (m_lf_adc_callback != NULL) {
         return;
     }
+    // The LF emulator's field watch has the ADC while it runs
+    if (lf_field_watch_adc_busy()) {
+        return;
+    }
 
     // Here we fetch the conversion result from the ADC, convert the value into
     // percentage and send it to peer.
@@ -832,6 +837,11 @@ void ble_slave_init(void) {
     peer_manager_init();                // Peer manager Initialization
 }
 
+// True while LF code has the SAADC through register_lf_adc_callback*()
+bool lf_adc_claimed(void) {
+    return m_lf_adc_callback != NULL;
+}
+
 void register_lf_adc_callback(lf_adc_callback_t cb) {
     register_lf_adc_callback_input(cb, NRF_SAADC_INPUT_AIN5, NRF_SAADC_ACQTIME_5US);
 }
@@ -860,7 +870,7 @@ void register_lf_adc_callback_input(lf_adc_callback_t cb, nrf_saadc_input_t inpu
     APP_ERROR_CHECK(err_code);
 }
 
-static void lf_adc_claimed(nrf_saadc_value_t *samples, size_t n) {
+static void lf_adc_claim_cb(nrf_saadc_value_t *samples, size_t n) {
     (void)samples;
     (void)n;
 }
@@ -868,7 +878,7 @@ static void lf_adc_claimed(nrf_saadc_value_t *samples, size_t n) {
 // Keeps the battery timer off the SAADC while the caller drives it directly. unregister_lf_adc_callback() hands it
 // back.
 void lf_adc_claim(void) {
-    m_lf_adc_callback = lf_adc_claimed;
+    m_lf_adc_callback = lf_adc_claim_cb;
     nrfx_saadc_uninit();
 }
 

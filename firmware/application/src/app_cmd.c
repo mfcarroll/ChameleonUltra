@@ -3,6 +3,8 @@
 #include "bsp_delay.h"
 #include "usb_main.h"
 #include "rfid_main.h"
+#include "lf_fsk_preset.h"
+#include "lf_tag_em.h"
 #include "ble_main.h"
 #include "syssleep.h"
 #include "hex_utils.h"
@@ -3654,6 +3656,26 @@ static data_frame_tx_t *cmd_processor_lf_ia_tuning(uint16_t cmd, uint16_t status
     return data_frame_make(cmd, STATUS_SUCCESS, sizeof(out), out);
 }
 
+// FSK presets per slot (lf_fsk_preset.h)
+static data_frame_tx_t *cmd_processor_lf_fsk_preset(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    uint8_t out[240];
+    uint16_t st;
+    uint16_t n = lf_fsk_preset_command(data, length, out, &st);
+    if (st == STATUS_SUCCESS && length == 2 && data[0] == tag_emulation_get_slot()) {
+        // the active slot: reload it now, as a slot change does, so its new preset and bit timing apply at once
+        tag_emulation_change_slot(data[0], get_device_mode() != DEVICE_MODE_READER);
+        n = lf_fsk_preset_command(NULL, 0, out, &st);
+    }
+    return data_frame_make(cmd, st, n, out);
+}
+
+// What each slot's quick learn learned, and the last FSK fields (lf_tag_em.h); 0xC1 clears
+static data_frame_tx_t *cmd_processor_lf_fsk_quick(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    static uint8_t out[400];
+    uint16_t n = lf_tag_em_quick_status(data, length, out);
+    return data_frame_make(cmd, STATUS_SUCCESS, n, out);
+}
+
 static cmd_data_map_t m_data_cmd_map[] = {
     {    DATA_CMD_GET_APP_VERSION,              NULL,                        cmd_processor_get_app_version,               NULL                   },
     {    DATA_CMD_CHANGE_DEVICE_MODE,           NULL,                        cmd_processor_change_device_mode,            NULL                   },
@@ -3844,6 +3866,8 @@ static cmd_data_map_t m_data_cmd_map[] = {
     {    DATA_CMD_SEOS_WRITE_EMU_KEYS,            NULL,                      cmd_processor_seos_write_emu_keys,           NULL                   },
     {    DATA_CMD_INDALA_SET_EMU_ID,              NULL,                      cmd_processor_indala_set_emu_id,             NULL                   },
     {    DATA_CMD_INDALA_GET_EMU_ID,              NULL,                      cmd_processor_indala_get_emu_id,             NULL                   },
+    {    DATA_CMD_LF_FSK_PRESET,                  NULL,                      cmd_processor_lf_fsk_preset,                 NULL                   },
+    {    DATA_CMD_LF_FSK_QUICK,                   NULL,                      cmd_processor_lf_fsk_quick,                  NULL                   },
 
     /* ISO14443-4 T=CL emulation */
 #if defined(PROJECT_CHAMELEON_ULTRA)

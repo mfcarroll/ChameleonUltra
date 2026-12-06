@@ -10,6 +10,7 @@
 #include "t55xx.h"
 #include "tag_base_type.h"
 #include "wiegand.h"
+#include "fsktrim.h"
 
 #define HIDPROX_SOF (0x1d)
 #define HIDPROX_T55XX_BLOCK_COUNT (4)
@@ -23,7 +24,7 @@
 #define LF_FSK2a_PWM_HI_FREQ_LOOP (6)
 #define LF_FSK2a_PWM_HI_FREQ_TOP_VALUE (8)
 
-static nrf_pwm_values_wave_form_t m_hidprox_pwm_seq_vals[HIDPROX_RAW_SIZE * 6] = {};
+static nrf_pwm_values_wave_form_t m_hidprox_pwm_seq_vals[HIDPROX_RAW_SIZE * 7] = {};  // exact bits take up to 7 periods
 
 nrf_pwm_sequence_t m_hidprox_pwm_seq = {
     .values.p_wave_form = m_hidprox_pwm_seq_vals,
@@ -161,10 +162,12 @@ void hidprox_raw_data(wiegand_card_t *card, uint32_t *hi, uint32_t *mid, uint32_
     *hi = 0;
     *mid = 0;
     *bot = 0;
-    uint64_t data = pack(card);
-    if (data == 0) {
+    // An unknown format (e.g. an empty slot) has nothing to send. A known
+    // format can pack to 0 (P10004 with zero fields) and is still a frame.
+    if (!wiegand_format_supported(card->format)) {
         return;
     }
+    uint64_t data = pack(card);
     *hi = HIDPROX_SOF;
     for (uint8_t i = 0; i < 44; i++) {
         uint32_t *blk;
@@ -184,7 +187,8 @@ void hidprox_raw_data(wiegand_card_t *card, uint32_t *hi, uint32_t *mid, uint32_
     }
 }
 
-// fsk2a modulator
+// fsk2a modulator. Tops in 16 MHz ticks (carrier cycles x 128); lf_tag_em.c applies the trim (utils/fsktrim.c) before
+// playing.
 const nrf_pwm_sequence_t *hidprox_modulator(hidprox_codec *d, uint8_t *buf) {
     uint64_t cn = buf[5];
     cn = (cn << 32) | (bytes_to_num(buf + 6, 4));
@@ -198,7 +202,8 @@ const nrf_pwm_sequence_t *hidprox_modulator(hidprox_codec *d, uint8_t *buf) {
 
     uint32_t hi, mid, bot;
     hidprox_raw_data(&card, &hi, &mid, &bot);
-    int k = 0;
+    uint16_t k = 0;
+    lf_fsk_bitclock_t clk = {0};
     for (int i = 0; i < HIDPROX_RAW_SIZE; i++) {
         bool bit = false;
         if (i < 32) {
@@ -209,17 +214,9 @@ const nrf_pwm_sequence_t *hidprox_modulator(hidprox_codec *d, uint8_t *buf) {
             bit = (bot >> (95 - i)) & 1;
         }
         if (!bit) {
-            for (int j = 0; j < LF_FSK2a_PWM_HI_FREQ_LOOP; j++) {
-                m_hidprox_pwm_seq_vals[k].channel_0 = LF_FSK2a_PWM_HI_FREQ_TOP_VALUE / 2;
-                m_hidprox_pwm_seq_vals[k].counter_top = LF_FSK2a_PWM_HI_FREQ_TOP_VALUE;
-                k++;
-            }
+            lf_fsk_emit_bit(m_hidprox_pwm_seq_vals, &k, &clk, LF_FSK2a_PWM_HI_FREQ_TOP_VALUE, LF_FSK2a_PWM_HI_FREQ_LOOP, 50);
         } else {
-            for (int j = 0; j < LF_FSK2a_PWM_LO_FREQ_LOOP; j++) {
-                m_hidprox_pwm_seq_vals[k].channel_0 = LF_FSK2a_PWM_LO_FREQ_TOP_VALUE / 2;
-                m_hidprox_pwm_seq_vals[k].counter_top = LF_FSK2a_PWM_LO_FREQ_TOP_VALUE;
-                k++;
-            }
+            lf_fsk_emit_bit(m_hidprox_pwm_seq_vals, &k, &clk, LF_FSK2a_PWM_LO_FREQ_TOP_VALUE, LF_FSK2a_PWM_LO_FREQ_LOOP, 50);
         }
     }
     m_hidprox_pwm_seq.length = k * 4;

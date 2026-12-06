@@ -17,6 +17,10 @@
 
 static float m_y[SELFTRIM_N_MAX];   // mean-removed, Hann-windowed samples
 
+float *selftrim_work(void) {
+    return m_y;
+}
+
 #ifndef NOISE_STRIDE
 #define NOISE_STRIDE (2)    // noise median over every 2nd bin: the same decisions as every bin, half the work
 #endif

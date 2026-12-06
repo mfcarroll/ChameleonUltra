@@ -29,5 +29,9 @@ void lf_selftrim_apply(const nrf_pwm_sequence_t *seq, bool psk1);
 void lf_selftrim_process(bool emulating, bool psk1);
 void lf_selftrim_abort(void);
 void lf_selftrim_get_status(lf_selftrim_status_t *s);
+// The capture buffer, LF_SELFTRIM_CAPTURE_SAMPLES samples. Free unless a PSK1 slot is emulating with the self-trim on:
+// FSK quick learn uses it too (lf_tag_em.c).
+#define LF_SELFTRIM_CAPTURE_SAMPLES (4096)
+int16_t *lf_selftrim_capture_buf(void);
 
 #endif

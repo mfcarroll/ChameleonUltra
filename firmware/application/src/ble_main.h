@@ -26,5 +26,6 @@ void register_lf_adc_callback_input(lf_adc_callback_t cb, nrf_saadc_input_t inpu
 void unregister_lf_adc_callback(void);
 void lf_adc_claim(void);
 void lf_adc_release(void);
+bool lf_adc_claimed(void);
 
 #endif

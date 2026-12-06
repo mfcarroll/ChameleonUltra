@@ -1349,6 +1349,8 @@ int main(void) {
         data_frame_process();
         // PSK1 self-trim measurement, while emulating with the setting on
         lf_tag_em_selftrim_process();
+        // FSK quick learn: a field's measurement (lf_tag_em.c)
+        lf_tag_em_quick_process();
         // Log print process
         while (NRF_LOG_PROCESS());
         // USB event process

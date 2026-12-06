@@ -19,7 +19,8 @@ NRF_LOG_MODULE_REGISTER();
 
 #define CAPTURE_CC        800                     // 16 MHz / 800 = 20 kHz
 #define CAPTURE_ACQ       NRF_SAADC_ACQTIME_40US
-#define CAPTURE_SAMPLES   SELFTRIM_N_MAX          // 4096: 205 ms
+#define CAPTURE_SAMPLES   LF_SELFTRIM_CAPTURE_SAMPLES  // 4096: 205 ms
+_Static_assert(CAPTURE_SAMPLES <= SELFTRIM_N_MAX, "the detector takes the whole capture");
 #define RETRY_MS          300                     // after an invalid result, while the field lasts
 #define REMEASURE_MS      5000                    // once settled, while the field lasts
 #define AGREE_STEPS       3                       // two results within this many steps agree
@@ -29,6 +30,10 @@ NRF_LOG_MODULE_REGISTER();
 #define PPM_PER_STEP      (1e6f / 262144.0f)      // one 16 MHz tick per 1024-cycle frame
 
 static int16_t m_buf[CAPTURE_SAMPLES];
+
+int16_t *lf_selftrim_capture_buf(void) {
+    return m_buf;
+}
 static volatile size_t m_len;
 static volatile bool m_capturing;
 static volatile bool m_ready;

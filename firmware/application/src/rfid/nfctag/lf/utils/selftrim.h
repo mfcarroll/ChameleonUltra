@@ -42,6 +42,10 @@ typedef struct {
 
 // x: n raw samples (n <= SELFTRIM_N_MAX), sampled at fs Hz. self_ppm: our own applied trim in ppm
 // (our lines move with it). carrier: nominal reader carrier, Hz.
+// The detector's work buffer, SELFTRIM_N_MAX floats. Free outside selftrim_detect(): FSK quick learn, which never
+// measures while a PSK1 slot emulates, uses it too (lf_tag_em.c).
+float *selftrim_work(void);
+
 void selftrim_detect(const int16_t *x, uint16_t n, float fs, float carrier, float self_ppm,
                      selftrim_result_t *r);
 

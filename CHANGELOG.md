@@ -4,6 +4,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
 
 ## [unreleased][unreleased]
  - Fix LF reader carrier uses crystal (HFXO) not internal RC oscillator. More accurate 125 kHz field allows reading PSK emulation from a second Chameleon (@mfcarroll)
+ - Fix pauses in LF emulation that made readers decode a wrong card or none (@mfcarroll)
  - Fix setting another slot's tag type replacing what the active slot emulates (@mfcarroll)
  - Fix frequent gaps in LF emulation that cost reads (@mfcarroll)
  - Fix LF emulation playing at the wrong speed after changing a slot's type while emulating (@mfcarroll)
