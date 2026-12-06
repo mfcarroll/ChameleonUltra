@@ -157,6 +157,10 @@ bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t 
     return true;
 }
 
+bool lf_emu_trim_active(void) {
+    return m_trim.active;
+}
+
 bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     if (!m_trim.active) {
         return false;

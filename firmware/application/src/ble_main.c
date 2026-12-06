@@ -22,6 +22,7 @@
 #include "ble_main.h"
 #include "dataframe.h"
 #include "hw_connect.h"
+#include "lf_tag_em.h"
 #include "settings.h"
 
 #define NRF_LOG_MODULE_NAME ble_main
@@ -771,6 +772,10 @@ static void battery_level_meas_timeout_handler(void *p_context) {
     // To avoid corrupt LF samples, here we ignore battery level measure timer for a while.
     // The same goes for a measurement in tag mode that has borrowed the SAADC.
     if (m_lf_adc_callback != NULL || m_lf_adc_lent) {
+        return;
+    }
+    // The LF emulator's field watch has the ADC while it runs
+    if (lf_field_watch_adc_busy()) {
         return;
     }
 

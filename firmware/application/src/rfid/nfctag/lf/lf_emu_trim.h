@@ -28,6 +28,8 @@ bool lf_emu_mode_supported(uint8_t mode);
 // The loader calls this after every load. mod is the loaded card's description, or NULL for a type without one, which
 // can't be trimmed. Returns true if the card plays trimmed. The loader must then render *plan before anything plays.
 bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t *mod, lf_emu_plan_t *plan);
+// Whether the loaded card plays trimmed
+bool lf_emu_trim_active(void);
 // Before a field's first burst. Returns true if the player must render *plan first.
 bool lf_emu_trim_on_field(lf_emu_plan_t *plan);
 // Before every burst, after the render. If it returns true, the player must start the burst with
