@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "app_status.h"
 #include "app_timer.h"
 #include "app_util_platform.h"
 #include "ble_main.h"
@@ -185,6 +186,70 @@ static struct {
 APP_TIMER_DEF(m_watch_timer);
 static bool m_watch_timer_created = false;
 
+// ---------------------------------------------------------------- U1 field diagnostics (exp/u1-field-diag)
+// A research build's records of what the field line does while the emulator plays, on U1 and on LF_MOD, for a field
+// test that works under U1 (PLAN-u1-field-detect in the research notes). Command 3132 reads them; RAM only.
+// - Every watch window: its min, max, mean and spread, at the watch's SAADC setting (gain 1/6, internal 0.6 V: 3.6 V
+//   full scale) and, every other window, at the widest one (gain 1/6, VDD/4: 1.5 VDD full scale), which shows whether
+//   the pin or the ADC saturates. Only the first setting's windows decide anything.
+// - Every field check (each U1 check, and each LF_MOD burst or watch check): the line from the moment the PWM stops,
+//   at 50 kHz, 20.48 ms on U1 and 2.56 ms on LF_MOD, at the wide setting, so the start isn't clipped. In VDD/4 counts
+//   LPCOMP's VDD/16 reference is 683 whatever VDD is.
+// - Knobs: the U1 check interval (LF_U1_CHECK_MS), the U1 check's settle (passive: LF_U1_SETTLE_MS as the port;
+//   dump: LF_MOD on for dump_us, which empties the detector through its 220 ohm load, then off for rise_us, then the
+//   LPCOMP check), whether to record traces, whether to alternate window settings, and LF_MOD held on during U1 play.
+#define UD_WIN_N (256)
+#define UD_TRACE_U1_N (1024)   // 20.48 ms at 50 kHz
+#define UD_TRACE_MOD_N (128)   // 2.56 ms
+#define UD_TRACES (4)
+#define UD_SETTLE_PASSIVE (0)
+#define UD_SETTLE_DUMP (1)
+#define UD_TRACE_U1 (0x01)
+#define UD_TRACE_LFMOD (0x02)
+#define UD_W_WIDE (0x01)       // the window used the wide setting
+#define UD_W_U1 (0x02)         // U1 drove
+#define UD_W_HOLD (0x04)       // LF_MOD held on during U1 play
+#define UD_W_FIRST (0x08)      // the first window since the play (re)started
+typedef struct {
+    uint32_t ms;               // since the clear
+    uint8_t flags;             // UD_W_*
+    uint8_t field;             // the field record's number (3130), low byte
+    int16_t min, max, mean;
+    uint16_t sd;
+} ud_win_t;
+typedef struct {
+    uint32_t ms;
+    uint8_t settle;            // UD_SETTLE_*
+    uint8_t u1;
+    uint8_t present;           // the check's result (LPCOMP)
+    uint8_t field;
+    uint8_t why;               // FL_END_* the pause came from
+    uint8_t hold;
+    uint16_t dump_us, rise_us;
+    uint16_t n;                // samples
+    int16_t s[UD_TRACE_U1_N];
+} ud_trace_t;
+static struct {
+    uint16_t check_ms;         // a U1 field's check interval
+    uint8_t settle;
+    uint16_t dump_us, rise_us;
+    uint8_t trace;             // UD_TRACE_*
+    uint8_t alt;               // alternate window settings
+    uint8_t hold;              // LF_MOD held on during U1 play
+} m_ud_cfg = {.check_ms = 2000, .settle = UD_SETTLE_PASSIVE, .dump_us = 500, .rise_us = 200,
+              .trace = UD_TRACE_U1 | UD_TRACE_LFMOD, .alt = 1, .hold = 0};
+static ud_win_t m_ud_win[UD_WIN_N];
+static uint32_t m_ud_win_total;
+static ud_trace_t m_ud_trace[UD_TRACES];
+static uint32_t m_ud_trace_total;
+static uint32_t m_ud_ms;       // the clock records carry
+static uint32_t m_ud_cnt;      // app timer ticks at the last m_ud_ms update
+static uint32_t m_ud_frac;     // ticks not yet counted as a whole ms
+static bool m_ud_wide;         // the window being taken uses the wide setting
+static bool m_ud_first;        // the next window is the first since the play started
+static nrf_saadc_value_t m_ud_buf[UD_TRACE_U1_N];
+static uint8_t fl_number(void);
+
 // The battery measurement shares the SAADC. It skips its reading while the watch runs.
 bool lf_field_watch_adc_busy(void) {
     return m_watch.on;
@@ -207,19 +272,65 @@ static void watch_capture_stop(void) {
     }
 }
 
-// Returns the window's largest sample, or -1 if the window isn't complete.
-static int32_t watch_capture_max(void) {
+typedef struct {
+    int32_t min, max, mean;
+    uint32_t sd;
+} ud_stats_t;
+
+static uint32_t ud_isqrt(uint64_t v) {
+    uint64_t r = 0, bit = 1ull << 62;
+    while (bit > v) {
+        bit >>= 2;
+    }
+    while (bit != 0) {
+        if (v >= r + bit) {
+            v -= r + bit;
+            r = (r >> 1) + bit;
+        } else {
+            r >>= 1;
+        }
+        bit >>= 2;
+    }
+    return (uint32_t)r;
+}
+
+static void ud_stats(const nrf_saadc_value_t *x, uint32_t n, ud_stats_t *st) {
+    int32_t mn = INT16_MAX, mx = INT16_MIN;
+    int64_t sum = 0, sq = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const int32_t v = x[i];
+        mn = v < mn ? v : mn;
+        mx = v > mx ? v : mx;
+        sum += v;
+        sq += (int64_t)v * v;
+    }
+    st->min = mn;
+    st->max = mx;
+    st->mean = (int32_t)(sum / (int64_t)n);
+    const int64_t var = (sq - sum * sum / (int64_t)n) / (int64_t)n;
+    st->sd = var > 0 ? ud_isqrt((uint64_t)var) : 0;
+}
+
+// The records' clock, in ms since the clear. Called at least every few minutes while anything plays; a longer idle
+// loses the time between (the app timer's counter wraps at 512 s).
+static uint32_t ud_now(void) {
+    const uint32_t c = app_timer_cnt_get();
+    m_ud_frac += app_timer_cnt_diff_compute(c, m_ud_cnt);
+    m_ud_cnt = c;
+    const uint32_t ms = (uint32_t)(((uint64_t)m_ud_frac * 1000u) / APP_TIMER_CLOCK_FREQ);
+    m_ud_frac -= (uint32_t)(((uint64_t)ms * APP_TIMER_CLOCK_FREQ) / 1000u);
+    m_ud_ms += ms;
+    return m_ud_ms;
+}
+
+// Returns the window's largest sample, or -1 if the window isn't complete; its statistics in st.
+static int32_t watch_capture_max(ud_stats_t *st) {
     if (!nrf_saadc_event_check(NRF_SAADC_EVENT_END)) {
         return -1;
     }
     watch_capture_stop();
-    int32_t max = INT16_MIN;
-    for (int i = 0; i < LF_WATCH_SAMPLES; i++) {
-        if (m_watch_buf[i] > max) {
-            max = m_watch_buf[i];
-        }
-    }
-    return max;
+    ud_stats(m_watch_buf, LF_WATCH_SAMPLES, st);
+    return st->max;
 }
 
 static void watch_stop(void) {
@@ -266,6 +377,33 @@ static void watch_take_saadc(void) {
     nrf_saadc_channel_init(0, &ch);
     nrf_saadc_continuous_mode_enable(LF_WATCH_SAADC_CC);
     nrf_saadc_enable();
+    m_ud_wide = false;
+}
+
+// The SAADC setting for the next capture: the watch's (3.6 V full scale), or the wide one (1.5 VDD). Only while the
+// SAADC is the watch's and stopped.
+static void ud_set_wide(bool wide) {
+    nrf_saadc_channel_config_t ch = NRFX_SAADC_DEFAULT_CHANNEL_CONFIG_SE(LF_WATCH_INPUT);
+    ch.acq_time = NRF_SAADC_ACQTIME_5US;
+    if (wide) {
+        ch.reference = NRF_SAADC_REFERENCE_VDD4;
+    }
+    nrf_saadc_channel_init(0, &ch);
+    m_ud_wide = wide;
+}
+
+static void ud_window(const ud_stats_t *st, bool wide) {
+    ud_win_t *w = &m_ud_win[m_ud_win_total % UD_WIN_N];
+    w->ms = ud_now();
+    w->flags = (wide ? UD_W_WIDE : 0) | (fsk_on_u1() ? UD_W_U1 : 0) |
+               (fsk_on_u1() && m_ud_cfg.hold ? UD_W_HOLD : 0) | (m_ud_first ? UD_W_FIRST : 0);
+    w->field = fl_number();
+    w->min = (int16_t)st->min;
+    w->max = (int16_t)st->max;
+    w->mean = (int16_t)st->mean;
+    w->sd = (uint16_t)(st->sd > 0xFFFF ? 0xFFFF : st->sd);
+    m_ud_win_total++;
+    m_ud_first = false;
 }
 
 // True if something else has set up the SAADC since the watch took it: the battery meter's nrfx_saadc_init(), when
@@ -299,27 +437,37 @@ static void watch_tick(void *ctx) {
     // Every tick counts, with a window or without, so nothing can keep the emulator from the pausing check
     m_watch.since_check_ms += LF_WATCH_TICK_MS;
     int32_t max = -1;
+    ud_stats_t st;
+    const bool wide = m_ud_wide;
     if (watch_saadc_lost()) {
         // Take it back. The new settings are the ones watch_stop() puts back, so the battery meter keeps its own.
         watch_capture_stop();
         watch_take_saadc();
     } else {
-        max = watch_capture_max();  // -1: the window isn't complete
+        max = watch_capture_max(&st);  // -1: the window isn't complete
     }
-    fl_window(max);
-    if (max >= LF_WATCH_PRESENT) {
-        m_watch.absent = 0;
-        m_watch.since_sure_ms = 0;
-        m_watch.misses = 0;
-    } else {
+    if (max >= 0) {
+        ud_window(&st, wide);
+    }
+    if (wide && max >= 0) {
+        // A wide window is only recorded: the watch's thresholds are in the other setting's counts
         m_watch.since_sure_ms += LF_WATCH_TICK_MS;
-        // Only a complete window can say the field is gone
-        m_watch.absent = (max >= 0 && max < LF_WATCH_ABSENT) ? m_watch.absent + 1 : 0;
+    } else {
+        fl_window(max);
+        if (max >= LF_WATCH_PRESENT) {
+            m_watch.absent = 0;
+            m_watch.since_sure_ms = 0;
+            m_watch.misses = 0;
+        } else {
+            m_watch.since_sure_ms += LF_WATCH_TICK_MS;
+            // Only a complete window can say the field is gone
+            m_watch.absent = (max >= 0 && max < LF_WATCH_ABSENT) ? m_watch.absent + 1 : 0;
+        }
     }
     const bool absent = m_watch.absent >= LF_WATCH_ABSENT_WINDOWS;
     const bool not_sure = m_watch.since_sure_ms >= LF_WATCH_RECHECK_MS;
     const bool backstop = m_watch.since_check_ms >= LF_WATCH_BACKSTOP_MS;
-    if (absent || not_sure || backstop || (fsk_on_u1() && m_watch.since_check_ms >= LF_U1_CHECK_MS)) {
+    if (absent || not_sure || backstop || (fsk_on_u1() && m_watch.since_check_ms >= m_ud_cfg.check_ms)) {
         // Pause to confirm: pwm_handler() checks the field once the PWM has stopped
         m_fl_pause = absent ? FL_END_ABSENT : not_sure ? FL_END_NOT_SURE : backstop ? FL_END_BACKSTOP : FL_END_U1_CHECK;
         m_watch.paused = true;
@@ -330,6 +478,7 @@ static void watch_tick(void *ctx) {
     if (max < 0) {
         watch_capture_stop();  // start the next window afresh
     }
+    ud_set_wide(m_ud_cfg.alt && !wide);
     watch_capture_start();
 }
 
@@ -347,11 +496,13 @@ static void lf_play(void) {
     if (m_watch.trusted && !fsk_flag(LF_FSK_NO_WATCH)) {
         // An even count, so the PWM's loop plays the same frame from both of its sequences
         nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, 2, NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED);
+        m_ud_first = true;
         if (m_watch.on) {
             m_watch.paused = false;
             m_watch.absent = 0;
             m_watch.since_sure_ms = 0;
             m_watch.since_check_ms = 0;
+            ud_set_wide(false);  // a trace may have left the wide setting
             watch_capture_start();
         } else {
             watch_start();
@@ -359,6 +510,9 @@ static void lf_play(void) {
     } else {
         watch_stop();
         nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, m_frames_per_burst, NRFX_PWM_FLAG_STOP);
+    }
+    if (fsk_on_u1() && m_ud_cfg.hold) {
+        nrf_gpio_pin_set(LF_MOD);  // diagnostics: LF_MOD held on while U1 plays; pwm_handler() releases it
     }
 }
 
@@ -459,6 +613,72 @@ static void lpcomp_init(void) {
     APP_ERROR_CHECK(err_code);
 }
 
+static void ud_wait_end(void) {
+    for (uint32_t us = 0; us < 30000u && !nrf_saadc_event_check(NRF_SAADC_EVENT_END); us += 10u) {
+        bsp_delay_us(10);
+    }
+}
+
+// The field check once the PWM has stopped, with the diagnostics' settle and trace (see "U1 field diagnostics").
+// With the defaults (passive settle) it decides as the port does: LF_U1_SETTLE_MS on U1, LF_SETTLE_MS on LF_MOD; a
+// trace stretches those to its own length (20.48 ms, 2.56 ms).
+static bool ud_check(void) {
+    const bool u1 = fsk_on_u1();
+    const bool dump = u1 && m_ud_cfg.settle == UD_SETTLE_DUMP;
+    const bool trace = m_watch.on && !watch_saadc_lost() && (m_ud_cfg.trace & (u1 ? UD_TRACE_U1 : UD_TRACE_LFMOD)) != 0;
+    const uint32_t n = u1 ? UD_TRACE_U1_N : UD_TRACE_MOD_N;
+    if (trace) {
+        watch_capture_stop();
+        ud_set_wide(true);
+        nrf_saadc_buffer_init(m_ud_buf, n);
+        nrf_saadc_event_clear(NRF_SAADC_EVENT_STARTED);
+        nrf_saadc_event_clear(NRF_SAADC_EVENT_END);
+        nrf_saadc_task_trigger(NRF_SAADC_TASK_START);
+        for (int i = 0; i < 1000 && !nrf_saadc_event_check(NRF_SAADC_EVENT_STARTED); i++) {
+        }
+        nrf_saadc_task_trigger(NRF_SAADC_TASK_SAMPLE);
+    }
+    const uint32_t t0 = ud_now();
+    bool present;
+    if (dump) {
+        nrf_gpio_pin_set(LF_MOD);  // the detector empties through LF_MOD's load
+        bsp_delay_us(m_ud_cfg.dump_us);
+        ANT_NO_MOD();
+        bsp_delay_us(m_ud_cfg.rise_us);  // a reader's field charges it again within a few carrier cycles
+        present = is_lf_field_exists();
+        if (trace) {
+            ud_wait_end();
+        }
+    } else if (trace) {
+        ud_wait_end();
+        present = is_lf_field_exists();
+    } else {
+        // let peak detector drain: ~2 ms time constant on LF_RSSI, longer after the U1 drive's own signal
+        bsp_delay_ms(u1 ? LF_U1_SETTLE_MS : LF_SETTLE_MS);
+        present = is_lf_field_exists();
+    }
+    if (trace) {
+        watch_capture_stop();
+        uint32_t got = NRF_SAADC->RESULT.AMOUNT;
+        got = got > n ? n : got;
+        ud_trace_t *r = &m_ud_trace[m_ud_trace_total % UD_TRACES];
+        r->ms = t0;
+        r->settle = dump ? UD_SETTLE_DUMP : UD_SETTLE_PASSIVE;
+        r->u1 = u1;
+        r->present = present;
+        r->field = fl_number();
+        r->why = m_fl_pause;
+        r->hold = u1 && m_ud_cfg.hold;
+        r->dump_us = dump ? m_ud_cfg.dump_us : 0;
+        r->rise_us = dump ? m_ud_cfg.rise_us : 0;
+        r->n = (uint16_t)got;
+        memcpy(r->s, m_ud_buf, got * sizeof(int16_t));
+        m_ud_trace_total++;
+        ud_set_wide(false);
+    }
+    return present;
+}
+
 static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
     if (event_type != NRFX_PWM_EVT_STOPPED) {
         return;
@@ -466,9 +686,7 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
     // PWM has fully stopped — LF_MOD is released back to GPIO.
     // Now ANT_NO_MOD() and the settle delay are effective.
     ANT_NO_MOD();
-    // let peak detector drain: ~2 ms time constant on LF_RSSI, longer after the U1 drive's own signal
-    bsp_delay_ms(fsk_on_u1() ? LF_U1_SETTLE_MS : LF_SETTLE_MS);
-    if (is_lf_field_exists()) {
+    if (ud_check()) {
         // Field still present. If the watch had seen none too often, it can't be trusted in this field.
         if (m_watch.on && m_watch.paused && m_watch.stop_was_absent && ++m_watch.misses >= LF_WATCH_MISSES) {
             m_watch.trusted = false;
@@ -558,6 +776,7 @@ static void lf_sense_disable(void) {
     m_ql_pending = false;  // a measurement due in the main loop belongs to this field and this slot
     m_ql_measuring = false;
     nrfx_pwm_uninit(&m_broadcast);
+    ANT_NO_MOD();  // the diagnostics' hold may have left LF_MOD on
     nrfx_lpcomp_uninit();
     // Keep m_pwm_seq: lf_sense_enable() doesn't load it again
     m_is_lf_emulating = false;
@@ -582,6 +801,7 @@ static bool lf_emulation_stop(void) {
     m_ql_measuring = false;
     nrfx_pwm_stop(&m_broadcast, true);
     nrfx_pwm_uninit(&m_broadcast);
+    ANT_NO_MOD();  // the diagnostics' hold may have left LF_MOD on
     m_is_lf_emulating = false;
     return was_emulating;
 }
@@ -1340,6 +1560,10 @@ static void fl_init(void) {
     }
 }
 
+static uint8_t fl_number(void) {
+    return m_fl.magic == FL_MAGIC ? (uint8_t)m_fl.total : 0;
+}
+
 static void fl_open(void) {
     fl_init();
     fl_t *r = &m_fl.r[m_fl.total % FL_N];
@@ -1484,4 +1708,113 @@ void lf_tag_em_fsk_state(lf_tag_em_fsk_state_t *st) {
     st->trim_req = m_fsk_trim_req;
     st->trim_act = m_fsk_trim_act;
     st->frame_ticks = m_fsk_frame_ticks;
+}
+
+// ---------------------------------------------------------------- command 3132: the U1 field diagnostics
+#define UD_VER (1)
+#define UD_PAGE (64)
+
+uint16_t lf_tag_em_u1_diag(const uint8_t *req, uint16_t len, uint8_t *o, uint16_t *status) {
+    *status = STATUS_SUCCESS;
+    const uint8_t op = len > 0 ? req[0] : 0x00;
+    uint16_t n = 0;
+    if (op == 0x01) {
+        if (len != 11) {
+            *status = STATUS_PAR_ERR;
+            return 0;
+        }
+        const uint16_t check_ms = (uint16_t)((req[1] << 8) | req[2]);
+        const uint16_t dump_us = (uint16_t)((req[4] << 8) | req[5]);
+        const uint16_t rise_us = (uint16_t)((req[6] << 8) | req[7]);
+        if (check_ms < LF_WATCH_TICK_MS || req[3] > UD_SETTLE_DUMP || dump_us > 20000u || rise_us > 20000u) {
+            *status = STATUS_PAR_ERR;
+            return 0;
+        }
+        CRITICAL_REGION_ENTER();
+        m_ud_cfg.check_ms = check_ms;
+        m_ud_cfg.settle = req[3];
+        m_ud_cfg.dump_us = dump_us;
+        m_ud_cfg.rise_us = rise_us;
+        m_ud_cfg.trace = req[8] & (UD_TRACE_U1 | UD_TRACE_LFMOD);
+        m_ud_cfg.alt = req[9] != 0;
+        m_ud_cfg.hold = req[10] != 0;
+        CRITICAL_REGION_EXIT();
+    } else if (op == 0xC1) {
+        CRITICAL_REGION_ENTER();
+        m_ud_win_total = 0;
+        m_ud_trace_total = 0;
+        m_ud_ms = 0;
+        m_ud_frac = 0;
+        m_ud_cnt = app_timer_cnt_get();
+        CRITICAL_REGION_EXIT();
+    } else if (op == 0x02 && len == 5) {
+        const uint32_t from = ((uint32_t)req[1] << 24) | ((uint32_t)req[2] << 16) | ((uint32_t)req[3] << 8) | req[4];
+        o[n++] = UD_VER;
+        CRITICAL_REGION_ENTER();
+        const uint32_t total = m_ud_win_total;
+        const uint32_t oldest = total > UD_WIN_N ? total - UD_WIN_N : 0;
+        const uint32_t first = from < oldest ? oldest : from;
+        const uint32_t count = first >= total ? 0 : (total - first > UD_PAGE ? UD_PAGE : total - first);
+        n = put_u32(o, n, total);
+        n = put_u32(o, n, first);
+        o[n++] = (uint8_t)count;
+        for (uint32_t k = 0; k < count; k++) {
+            const ud_win_t *w = &m_ud_win[(first + k) % UD_WIN_N];
+            n = put_u32(o, n, w->ms);
+            o[n++] = w->flags;
+            o[n++] = w->field;
+            n = put_u16(o, n, (uint16_t)w->min);
+            n = put_u16(o, n, (uint16_t)w->max);
+            n = put_u16(o, n, (uint16_t)w->mean);
+            n = put_u16(o, n, w->sd);
+        }
+        CRITICAL_REGION_EXIT();
+        return n;
+    } else if (op == 0x03 && len == 5) {
+        const uint32_t idx = ((uint32_t)req[1] << 24) | ((uint32_t)req[2] << 16) | ((uint32_t)req[3] << 8) | req[4];
+        o[n++] = UD_VER;
+        CRITICAL_REGION_ENTER();
+        const uint32_t total = m_ud_trace_total;
+        const bool have = idx < total && idx + UD_TRACES >= total;
+        const ud_trace_t *r = &m_ud_trace[idx % UD_TRACES];
+        n = put_u32(o, n, total);
+        n = put_u32(o, n, idx);
+        n = put_u32(o, n, have ? r->ms : 0);
+        o[n++] = have ? r->settle : 0;
+        o[n++] = have ? r->u1 : 0;
+        o[n++] = have ? r->present : 0;
+        o[n++] = have ? r->field : 0;
+        o[n++] = have ? r->why : 0;
+        o[n++] = have ? r->hold : 0;
+        n = put_u16(o, n, have ? r->dump_us : 0);
+        n = put_u16(o, n, have ? r->rise_us : 0);
+        const uint16_t cnt = have ? r->n : 0;
+        n = put_u16(o, n, cnt);
+        for (uint16_t i = 0; i < cnt; i++) {
+            n = put_u16(o, n, (uint16_t)r->s[i]);
+        }
+        CRITICAL_REGION_EXIT();
+        return n;
+    } else if (op != 0x00) {
+        *status = STATUS_PAR_ERR;
+        return 0;
+    }
+    o[n++] = UD_VER;
+    n = put_u16(o, n, m_ud_cfg.check_ms);
+    o[n++] = m_ud_cfg.settle;
+    n = put_u16(o, n, m_ud_cfg.dump_us);
+    n = put_u16(o, n, m_ud_cfg.rise_us);
+    o[n++] = m_ud_cfg.trace;
+    o[n++] = m_ud_cfg.alt;
+    o[n++] = m_ud_cfg.hold;
+    CRITICAL_REGION_ENTER();
+    n = put_u32(o, n, m_ud_win_total);
+    n = put_u32(o, n, m_ud_trace_total);
+    n = put_u32(o, n, ud_now());
+    CRITICAL_REGION_EXIT();
+    fl_init();
+    n = put_u32(o, n, m_fl.total);
+    o[n++] = fsk_on_u1();
+    o[n++] = m_is_lf_emulating;
+    return n;
 }

@@ -3244,6 +3244,14 @@ static data_frame_tx_t *cmd_processor_lf_fsk_quick(uint16_t cmd, uint16_t status
     return data_frame_make(cmd, STATUS_SUCCESS, n, out);
 }
 
+// Research: the field line while the emulator plays, and the U1 field test's knobs (lf_tag_em.h)
+static data_frame_tx_t *cmd_processor_lf_u1_diag(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    static uint8_t out[2100];
+    uint16_t st;
+    uint16_t n = lf_tag_em_u1_diag(data, length, out, &st);
+    return data_frame_make(cmd, st, n, out);
+}
+
 static cmd_data_map_t m_data_cmd_map[] = {
     {    DATA_CMD_GET_APP_VERSION,              NULL,                        cmd_processor_get_app_version,               NULL                   },
     {    DATA_CMD_CHANGE_DEVICE_MODE,           NULL,                        cmd_processor_change_device_mode,            NULL                   },
@@ -3409,6 +3417,7 @@ static cmd_data_map_t m_data_cmd_map[] = {
     {    DATA_CMD_SEOS_WRITE_EMU_KEYS,            NULL,                      cmd_processor_seos_write_emu_keys,           NULL                   },
     {    DATA_CMD_LF_FSK_PRESET,                  NULL,                      cmd_processor_lf_fsk_preset,                 NULL                   },
     {    DATA_CMD_LF_FSK_QUICK,                   NULL,                      cmd_processor_lf_fsk_quick,                  NULL                   },
+    {    DATA_CMD_LF_U1_DIAG,                     NULL,                      cmd_processor_lf_u1_diag,                    NULL                   },
 
     /* ISO14443-4 T=CL emulation */
 #if defined(PROJECT_CHAMELEON_ULTRA)

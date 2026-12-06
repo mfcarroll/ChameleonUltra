@@ -216,5 +216,6 @@
 #define DATA_CMD_LF_SNIFF                       (3031)
 #define DATA_CMD_LF_FSK_PRESET                  (3120)  /* FSK presets per slot (lf_fsk_preset.h) */
 #define DATA_CMD_LF_FSK_QUICK                   (3130)  /* FSK quick learn per slot, and the last fields (lf_tag_em.h) */
+#define DATA_CMD_LF_U1_DIAG                     (3132)  /* research: the field line under U1 and LF_MOD (lf_tag_em.h) */
 
 #endif

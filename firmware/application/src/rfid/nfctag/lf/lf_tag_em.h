@@ -57,3 +57,16 @@ typedef struct {
     uint32_t frame_ticks;
 } lf_tag_em_fsk_state_t;
 void lf_tag_em_fsk_state(lf_tag_em_fsk_state_t *st);
+
+// Command 3132, research builds (exp/u1-field-diag): what the field line does while the emulator plays, and the knobs
+// for a U1 field test. Request (big-endian): none or 0x00, status; 0x01 check_ms u16, settle u8 (0 passive, 1 dump),
+// dump_us u16, rise_us u16, trace u8 (bit 0 U1 checks, bit 1 LF_MOD checks), alt u8, hold u8 (RAM only); 0x02 from
+// u32, up to 64 watch windows from that number; 0x03 index u32, one field-check trace; 0xC1, clear the records.
+// Status reply: version u8 (1), the knobs as set (10 bytes), windows written u32, traces written u32, the records'
+// clock in ms u32, field records written u32 (3130), U1 driving now u8, emulating u8. Windows reply: version, written
+// u32, first u32, count u8, then 14 bytes each: ms u32, flags u8 (1 wide setting, 2 U1, 4 LF_MOD held, 8 first window
+// of a play), field record number u8 (low byte), min s16, max s16, mean s16, spread u16. Trace reply: version,
+// written u32, index u32, ms u32, settle u8, U1 u8, present u8, field u8, why u8 (the 3130 end codes), hold u8,
+// dump_us u16, rise_us u16, n u16, then n samples s16 at 50 kHz from the PWM's stop, at the wide setting (n 0: not
+// kept). Up to 2073 bytes. No credential data.
+uint16_t lf_tag_em_u1_diag(const uint8_t *req, uint16_t len, uint8_t *o, uint16_t *status);
