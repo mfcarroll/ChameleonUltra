@@ -59,7 +59,7 @@ static nrf_pwm_clk_t m_pwm_clk = NRF_PWM_CLK_125kHz;
 #define IS_FSK_EMU_TYPE(t) ((t) == TAG_TYPE_HID_PROX || (t) == TAG_TYPE_IOPROX)
 #define LF_FSK_DRIVE_LFMOD (0u)
 #define LF_FSK_DRIVE_U1 (1u)  // LF_ANT_DRIVER
-static uint8_t m_fsk_preset = LF_FSK_DEFAULT_PRESET;  // the active slot's, read when its data loaded
+static uint8_t m_fsk_preset = LF_FSK_STOCK;  // the active slot's, read when its data loaded
 static uint8_t m_fsk_drive = LF_FSK_DRIVE_LFMOD;      // the pin pwm_init() gave PWM0
 static int16_t m_fsk_trim_req = 0;                    // the trim wanted, in ticks per frame (> 0: faster)
 static int16_t m_fsk_trim_built = 0;                  // the trim the sequence was last prepared for
