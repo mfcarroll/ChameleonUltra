@@ -16,7 +16,9 @@
 #include "line_fit.h"
 #include "nrf_gpio.h"
 #include "nrf_soc.h"
+#include "nrf_timer.h"
 #include "nrfx_lpcomp.h"
+#include "nrfx_ppi.h"
 #include "nrfx_pwm.h"
 #include "nrfx_saadc.h"
 #include "protocols/em410x.h"
@@ -97,7 +99,8 @@ static inline bool fsk_on_u1(void) {
 // reader leave. A field played on U1 plays in bursts of LF_U1_BURST_FRAMES frames instead, with a field check after
 // each burst. The check first empties the detector: LF_MOD on for LF_U1_DUMP_US discharges LF_RSSI through its load.
 // LF_U1_RISE_US after LF_MOD's release, a reader's field has charged the line again, and without one it stays near
-// zero. Waiting for U1's residual to decay instead would make each gap many times as long.
+// zero. Waiting for U1's residual to decay instead would make each gap many times as long. The next burst starts in
+// phase with the last (u1_restart()).
 // LF_U1_BURST_FRAMES must stay at 2 or more. A reader that checks a frame by the next frame's preamble needs two frames
 // with no gap between them.
 #define LF_SETTLE_MS 2
@@ -344,6 +347,140 @@ static void watch_init(void) {
     }
 }
 
+// U1's strength depends on its phase against the reader's carrier. A burst that starts at an arbitrary time after the
+// last one can work against the reader's field where the last one added to it, and play weak. So after the first burst
+// of a field, each burst starts a whole number of the reader's carrier periods after the last one ended, where the
+// waveform would have been had it played on. TIMER3 counts at 16 MHz from the same clock as the PWM. PPI captures the
+// count when a burst stops (U1_CC_STOP) and starts the next burst when the count reaches U1_CC_START. The busy-waits
+// in pwm_handler() and any interrupt during them then don't move the restart.
+#define U1_TIMER NRF_TIMER3
+#define U1_CC_START NRF_TIMER_CC_CHANNEL0
+#define U1_CC_STOP NRF_TIMER_CC_CHANNEL1
+#define U1_CC_NOW NRF_TIMER_CC_CHANNEL2
+// u1_restart() picks the first start at least this far ahead of the count it reads, so it can arm the start in time
+#define U1_ARM_TICKS (2u * LF_FSK_TICKS_PER_CYCLE)
+// The PPI start and the STOPPED capture lag the waveform by a fixed count. A measured lag outside this isn't used.
+#define U1_LAG_MAX 1023
+static struct {
+    bool ready;               // the PPI channels are allocated and assigned
+    nrf_ppi_channel_t stop;   // PWM0 STOPPED -> capture U1_CC_STOP
+    nrf_ppi_channel_t start;  // compare U1_CC_START -> PWM0 SEQSTART[0]
+    bool armed;               // the start channel is on, and the next burst starts or started at start_cc
+    uint32_t start_cc;        // the count that starts that burst
+    uint32_t burst_ticks;     // the length of that burst
+    int32_t lag;              // the count from U1_CC_START to the burst's start, plus from its end to U1_CC_STOP
+} m_u1;
+static void fl_u1_restart(uint32_t periods, bool late);
+static void fl_u1_lag(int32_t lag);
+static void lf_play(void);
+
+static uint32_t u1_now(void) {
+    nrf_timer_task_trigger(U1_TIMER, nrf_timer_capture_task_get(U1_CC_NOW));
+    return nrf_timer_cc_read(U1_TIMER, U1_CC_NOW);
+}
+
+// Starts the count afresh for a field's first burst on U1, which the CPU starts
+static void u1_timer_start(void) {
+    if (!m_u1.ready) {
+        APP_ERROR_CHECK(nrfx_ppi_channel_alloc(&m_u1.stop));
+        APP_ERROR_CHECK(nrfx_ppi_channel_alloc(&m_u1.start));
+        APP_ERROR_CHECK(nrfx_ppi_channel_assign(
+            m_u1.stop, nrfx_pwm_event_address_get(&m_broadcast, NRF_PWM_EVENT_STOPPED),
+            (uint32_t)nrf_timer_task_address_get(U1_TIMER, nrf_timer_capture_task_get(U1_CC_STOP))));
+        APP_ERROR_CHECK(nrfx_ppi_channel_assign(
+            m_u1.start, (uint32_t)nrf_timer_event_address_get(U1_TIMER, nrf_timer_compare_event_get(U1_CC_START)),
+            nrfx_pwm_task_address_get(&m_broadcast, NRF_PWM_TASK_SEQSTART0)));
+        m_u1.ready = true;
+    }
+    nrfx_ppi_channel_disable(m_u1.start);
+    m_u1.armed = false;
+    nrf_timer_task_trigger(U1_TIMER, NRF_TIMER_TASK_STOP);
+    nrf_timer_mode_set(U1_TIMER, NRF_TIMER_MODE_TIMER);
+    nrf_timer_bit_width_set(U1_TIMER, NRF_TIMER_BIT_WIDTH_32);
+    nrf_timer_frequency_set(U1_TIMER, NRF_TIMER_FREQ_16MHz);
+    nrf_timer_task_trigger(U1_TIMER, NRF_TIMER_TASK_CLEAR);
+    nrf_timer_task_trigger(U1_TIMER, NRF_TIMER_TASK_START);
+    nrfx_ppi_channel_enable(m_u1.stop);
+}
+
+// Returns true if a start was armed and the PWM hadn't started. The PWM then raises no STOPPED for a stop to wait on.
+static bool u1_timer_stop(void) {
+    if (!m_u1.ready) {
+        return false;
+    }
+    nrfx_ppi_channel_disable(m_u1.start);
+    nrfx_ppi_channel_disable(m_u1.stop);
+    nrf_timer_task_trigger(U1_TIMER, NRF_TIMER_TASK_STOP);
+    const bool pending = m_u1.armed && !nrf_pwm_event_check(m_broadcast.p_registers, NRF_PWM_EVENT_SEQSTARTED0);
+    m_u1.armed = false;
+    return pending;
+}
+
+// pwm_handler() runs this when a U1 burst stops. If the timer started the burst, the burst's end gives the lag.
+static void u1_burst_end(void) {
+    if (!m_u1.ready) {
+        return;
+    }
+    nrfx_ppi_channel_disable(m_u1.start);
+    if (m_u1.armed) {
+        const int32_t lag = (int32_t)(nrf_timer_cc_read(U1_TIMER, U1_CC_STOP) - m_u1.start_cc - m_u1.burst_ticks);
+        fl_u1_lag(lag);
+        if (lag >= 0 && lag <= U1_LAG_MAX) {
+            m_u1.lag = lag;
+        }
+    }
+    m_u1.armed = false;
+}
+
+// The number of the reader's carrier periods from base to the first start at least U1_ARM_TICKS after now. The
+// reader's carrier period is LF_FSK_TICKS_PER_CYCLE x frame / nominal ticks, so the trim keeps the reader's phase.
+static uint32_t u1_periods(uint32_t base, uint32_t now, uint32_t frame, uint32_t nominal) {
+    const uint64_t ahead = (uint64_t)(now + U1_ARM_TICKS - base);
+    const uint64_t per = (uint64_t)LF_FSK_TICKS_PER_CYCLE * frame;
+    return (uint32_t)((ahead * nominal + per - 1u) / per);
+}
+
+// Starts the next U1 burst a whole number of the reader's carrier periods after the last one ended
+static void u1_restart(void) {
+    m_fl_pause = FL_END_OTHER;
+    fsk_sync();
+    const uint32_t frame = m_fsk_frame_ticks;
+    const uint32_t nominal = (uint32_t)((int32_t)frame + m_fsk_trim_act);  // whole carrier cycles
+    if (!m_u1.ready || frame == 0) {
+        lf_play();
+        return;
+    }
+    // Where the last burst's waveform ended, on the count that U1_CC_START compares
+    const uint32_t base = nrf_timer_cc_read(U1_TIMER, U1_CC_STOP) - (uint32_t)m_u1.lag;
+    nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, LF_U1_BURST_FRAMES,
+                             NRFX_PWM_FLAG_STOP | NRFX_PWM_FLAG_START_VIA_TASK);
+    nrf_pwm_event_clear(m_broadcast.p_registers, NRF_PWM_EVENT_SEQSTARTED0);
+    // The start channel goes on while U1_CC_START holds a count just passed, which matches again only after a wrap
+    // (268 s). Once it is on, a match always starts the PWM.
+    nrf_timer_cc_write(U1_TIMER, U1_CC_START, u1_now() - 1u);
+    nrf_timer_event_clear(U1_TIMER, nrf_timer_compare_event_get(U1_CC_START));
+    nrfx_ppi_channel_enable(m_u1.start);
+    bool late = false;
+    uint32_t now = u1_now();
+    uint32_t periods = u1_periods(base, now, frame, nominal);
+    uint32_t cc;
+    for (;;) {
+        cc = base + (uint32_t)(((uint64_t)periods * LF_FSK_TICKS_PER_CYCLE * frame + nominal / 2u) / nominal);
+        nrf_timer_cc_write(U1_TIMER, U1_CC_START, cc);
+        now = u1_now();
+        if ((int32_t)(cc - now) > 0 || nrf_timer_event_check(U1_TIMER, nrf_timer_compare_event_get(U1_CC_START))) {
+            break;
+        }
+        // An interrupt held this function until the count passed cc: the next start in phase
+        late = true;
+        periods = u1_periods(base, now, frame, nominal);
+    }
+    m_u1.start_cc = cc;
+    m_u1.burst_ticks = LF_U1_BURST_FRAMES * frame;
+    m_u1.armed = true;
+    fl_u1_restart(periods, late);
+}
+
 // Plays the waveform: without a break while the watch is trusted, else in bursts with a field check after each. U1
 // always plays in bursts of LF_U1_BURST_FRAMES.
 static void lf_play(void) {
@@ -351,6 +488,7 @@ static void lf_play(void) {
     fsk_sync();
     if (fsk_on_u1()) {
         watch_stop();
+        u1_timer_start();
         nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, LF_U1_BURST_FRAMES, NRFX_PWM_FLAG_STOP);
     } else if (m_watch.trusted && !fsk_flag(LF_FSK_NO_WATCH)) {
         // An even count, so the PWM's loop plays the same frame from both of its sequences
@@ -372,6 +510,7 @@ static void lf_play(void) {
 
 static void lf_field_lost(void) {
     watch_stop();
+    u1_timer_stop();
     if (fsk_loaded()) {
         ql_field_end();
         fl_close();
@@ -476,6 +615,7 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
     ANT_NO_MOD();
     bool present;
     if (fsk_on_u1()) {
+        u1_burst_end();
         // Empty the detector, then let a reader's field charge it again (LF_U1_DUMP_US)
         nrf_gpio_pin_set(LF_MOD);
         bsp_delay_us(LF_U1_DUMP_US);
@@ -495,7 +635,11 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
         // Turn LPCOMP off again, as lpcomp_event_handler() does. In a weak field the load's switching crosses its
         // threshold every subcarrier period, and each crossing interrupts.
         nrfx_lpcomp_disable();
-        lf_play();
+        if (fsk_on_u1()) {
+            u1_restart();
+        } else {
+            lf_play();
+        }
     } else {
         // Field gone — clean up.
         lf_field_lost();
@@ -576,6 +720,7 @@ static void lf_sense_disable(void) {
     watch_stop();
     m_ql_pending = false;  // a measurement due in the main loop belongs to this field and this slot
     m_ql_measuring = false;
+    u1_timer_stop();
     nrfx_pwm_uninit(&m_broadcast);
     nrfx_lpcomp_uninit();
     // Keep m_pwm_seq: lf_sense_enable() doesn't load it again
@@ -599,7 +744,7 @@ static bool lf_emulation_stop(void) {
     watch_stop();  // the interrupt masks above don't cover the watch's timer
     m_ql_pending = false;  // a measurement due in the main loop: lf_emulation_resume() starts the field again
     m_ql_measuring = false;
-    nrfx_pwm_stop(&m_broadcast, true);
+    nrfx_pwm_stop(&m_broadcast, !u1_timer_stop());
     nrfx_pwm_uninit(&m_broadcast);
     m_is_lf_emulating = false;
     return was_emulating;
@@ -1338,6 +1483,9 @@ typedef struct {
     uint8_t flags;     // FL_*
     int32_t ppm10;     // quick learn's last result in the field, 0 none
     uint16_t ms;       // field start to its end (saturates)
+    // A field on U1 has no watch windows. These five fields then hold the bursts u1_restart() started, the longest gap
+    // in the reader's carrier periods, the bursts an interrupt delayed past their first start, and the lowest and
+    // highest lag in ticks (int16).
     uint16_t windows;  // field watch windows complete
     uint16_t sure;     // ... that reached LF_WATCH_PRESENT
     uint16_t empty;    // ... below LF_WATCH_ABSENT
@@ -1353,6 +1501,7 @@ static __attribute__((section(".noinit_fieldrec"))) struct {
 static fl_t *m_fl_cur = NULL;
 static uint32_t m_fl_t0;
 static uint8_t m_fl_end_flags;
+static bool m_fl_u1_lag_seen;  // fl_u1_lag() has set lo and hi in this field
 
 static void fl_init(void) {
     if (m_fl.magic != FL_MAGIC) {
@@ -1371,6 +1520,7 @@ static void fl_open(void) {
     m_fl_t0 = app_timer_cnt_get();
     m_fl_pause = FL_END_OTHER;
     m_fl_end_flags = 0;
+    m_fl_u1_lag_seen = false;
     m_fl_cur = r;
 }
 
@@ -1414,6 +1564,35 @@ static void fl_window(int32_t max) {
     }
 }
 
+static void fl_u1_restart(uint32_t periods, bool late) {
+    fl_t *r = m_fl_cur;
+    if (r == NULL) {
+        return;
+    }
+    ql_count(&r->windows);
+    if (periods > r->sure) {
+        r->sure = (uint16_t)(periods > 0xFFFF ? 0xFFFF : periods);
+    }
+    if (late) {
+        ql_count(&r->empty);
+    }
+}
+
+static void fl_u1_lag(int32_t lag) {
+    fl_t *r = m_fl_cur;
+    if (r == NULL) {
+        return;
+    }
+    const int16_t v = (int16_t)(lag > INT16_MAX ? INT16_MAX : lag < INT16_MIN ? INT16_MIN : lag);
+    if (!m_fl_u1_lag_seen || v < (int16_t)r->lo) {
+        r->lo = (uint16_t)v;
+    }
+    if (!m_fl_u1_lag_seen || v > (int16_t)r->hi) {
+        r->hi = (uint16_t)v;
+    }
+    m_fl_u1_lag_seen = true;
+}
+
 static void fl_close(void) {
     fl_t *r = m_fl_cur;
     if (r == NULL) {
@@ -1423,7 +1602,7 @@ static void fl_close(void) {
     const uint32_t ms = QL_MS(app_timer_cnt_diff_compute(app_timer_cnt_get(), m_fl_t0));
     r->ms = (uint16_t)(ms > 0xFFFF ? 0xFFFF : ms);
     r->end = m_fl_pause | m_fl_end_flags;
-    if (r->lo == 0xFFFF) {
+    if (r->lo == 0xFFFF && !m_fl_u1_lag_seen) {
         r->lo = 0;
     }
 }
