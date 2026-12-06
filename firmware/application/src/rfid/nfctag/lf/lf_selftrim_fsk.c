@@ -1057,11 +1057,27 @@ void lf_selftrim_fsk_process(void) {
                 abort_measure();
             }
             if (i.trim_only) {
-                // EXPERIMENT LF_EXP_FSK_EMULATE_FIRST: no measurement in this field. ph_process() hasn't seen its
-                // detection, so the next measured field starts as a new field.
+                // EXPERIMENT LF_EXP_FSK_EMULATE_FIRST: no measurement in this field. Its event is logged now, with the
+                // trim it plays (before, ph_process() logged it after the field, with whatever trim was set then), and
+                // the next measured field is a new detection.
                 if (m_ph != PH_IDLE || m_ph_pending) {
                     ph_stop();
                     m_ph_pending = false;
+                }
+                if (i.det != m_ph_det_seen) {
+                    m_ph_det_seen = i.det;
+                    uint16_t g;
+                    if (lf_tag_em_cont_auto(&g)) {
+                        uint8_t slot;
+                        uint16_t type;
+                        keep9_active(&slot, &type);
+                        double kept = 0.0;
+                        if (slot < KEEP9_SLOTS && keep9_ok() && m_keep9.slot[slot].valid &&
+                            m_keep9.slot[slot].type == type) {
+                            kept = (m_keep9.slot[slot].fp_mhz / 1000.0 - 5000.0) / 0.125;
+                        }
+                        wlog(7, slot, &i, trim_ppm(&i, i.trim_act), kept, 0.0);  // own: the trim it plays
+                    }
                 }
                 return;
             }

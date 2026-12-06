@@ -27,10 +27,13 @@ static __attribute__((section(".noinit_expfsk"))) struct {
 
 static bool preset_ok(uint8_t p) {
     const uint8_t flags = LF_EXP_FSK_EXACT_BITS | LF_EXP_FSK_NO_WATCH | LF_EXP_FSK_FAST_START |
-                          LF_EXP_FSK_EMULATE_FIRST | LF_EXP_FSK_QUICK_LEARN;
+                          LF_EXP_FSK_EMULATE_FIRST | LF_EXP_FSK_QUICK_LEARN | LF_EXP_FSK_QUICK_RECHECK;
     const uint8_t mode = p & LF_EXP_FSK_MODE_MASK;
     if ((p & LF_EXP_FSK_QUICK_LEARN) && mode != LF_EXP_FSK_SELFTRIM) {
         return false;  // a learned trim is self-trim's
+    }
+    if ((p & LF_EXP_FSK_QUICK_RECHECK) && !(p & LF_EXP_FSK_QUICK_LEARN)) {
+        return false;  // the recheck is quick learn's
     }
     return mode <= LF_EXP_FSK_SELFTRIM && (p & ~(LF_EXP_FSK_MODE_MASK | flags)) == 0;
 }
