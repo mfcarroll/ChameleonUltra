@@ -22,6 +22,7 @@
 #include "ble_main.h"
 #include "dataframe.h"
 #include "hw_connect.h"
+#include "lf_tag_em.h"
 #include "settings.h"
 
 #define NRF_LOG_MODULE_NAME ble_main
@@ -744,6 +745,10 @@ static void battery_level_meas_timeout_handler(void *p_context) {
     // When LF sample is enabled, PWM triggers ADC samples through PPI, at 125khz sample rate.
     // To avoid corrupt LF samples, here we ignore battery level measure timer for a while.
     if (m_lf_adc_callback != NULL) {
+        return;
+    }
+    // The LF emulator's field watch has the ADC while it runs
+    if (lf_field_watch_adc_busy()) {
         return;
     }
 
