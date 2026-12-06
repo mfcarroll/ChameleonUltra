@@ -116,6 +116,10 @@ static ret_code_t fds_write_record_nogc(uint16_t id, uint16_t key, uint16_t data
 bool fds_write_sync(uint16_t id, uint16_t key, uint16_t length, void *buffer) {
     // Make only one task running
     APP_ERROR_CHECK_BOOL(!fds_operation_info.waiting);
+    // Nothing to write: return before marking a task as waiting, which only a reboot would clear
+    if (length == 0) {
+        return true;
+    }
     // write result
     bool ret = true;
     // write or update record info cache
@@ -124,9 +128,6 @@ bool fds_write_sync(uint16_t id, uint16_t key, uint16_t length, void *buffer) {
     fds_operation_info.success = false;
     fds_operation_info.waiting = true;
     // compute needed words
-    if (length == 0) {
-        return ret;
-    }
     uint16_t data_length_words = ((length - 1) / 4) + 1;
 
     // CCall the write implementation function without automatic GC
