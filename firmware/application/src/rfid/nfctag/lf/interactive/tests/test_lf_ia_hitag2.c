@@ -27,6 +27,13 @@ static const uint8_t PAGES[LF_HITAG2_DATA_SIZE] = {
     0x04, 0x04, 0x04, 0x04, 0x05, 0x05, 0x05, 0x05, 0x06, 0x06, 0x06, 0x06, 0x07, 0x07, 0x07, 0x07,
 };
 
+// The module writes into the pages it's given, so each test loads a copy.
+static uint8_t m_buf[LF_HITAG2_DATA_SIZE];
+static const lf_ia_module_t *load(const uint8_t *pages) {
+    memcpy(m_buf, pages, sizeof(m_buf));
+    return lf_ia_hitag2_load(m_buf);
+}
+
 // Sends a command of n bits (MSB first in v) the way the engine would: the reader's 160/240 µs intervals, decoded.
 static lf_ia_verdict_t send(const lf_ia_module_t *m, uint64_t v, size_t n, lf_ia_response_t *rsp) {
     uint8_t sent[8] = {0}, bits[16] = {0};
@@ -58,6 +65,22 @@ static uint32_t payload(const lf_ia_response_t *rsp) {
     return p;
 }
 
+// The 10 bits of an answer that echoes a command, after checking its framing.
+static uint32_t payload10(const lf_ia_response_t *rsp) {
+    if (rsp->n_bits != 15 || rsp->coding != LF_IA_CODING_MANCHESTER || rsp->bit_fc != 32) {
+        return 0xDEADu;
+    }
+    uint32_t p = 0;
+    for (size_t i = 5; i < 15; i++) {
+        p = p << 1 | lf_ia_bit_get(rsp->bits, i);
+    }
+    return p;
+}
+
+static uint32_t write_cmd(uint32_t n) {
+    return 2u << 8 | n << 5 | 1u << 3 | (~n & 7u);
+}
+
 static uint32_t read_cmd(uint32_t n, int inverted) {
     const uint32_t a = inverted ? 1u : 3u, b = inverted ? 2u : 0u;
     return a << 8 | n << 5 | b << 3 | (~n & 7u);
@@ -85,7 +108,7 @@ static void test_crypto(void) {
         0x49, 0x43, 0x57, 0x69, 0x4D, 0x49, 0x4B, 0x52, 0x00, 0x00, 0x4F, 0x4E, 0x0E, 0x0E, 0x0F, 0x10,
         0x04, 0x04, 0x04, 0x04, 0x05, 0x05, 0x05, 0x05, 0x06, 0x06, 0x06, 0x06, 0x07, 0x07, 0x07, 0x07,
     };
-    const lf_ia_module_t *m = lf_ia_hitag2_load(CPAGES);
+    const lf_ia_module_t *m = load(CPAGES);
     lf_ia_response_t rsp;
     m->field_on(m->ctx);
     const uint32_t nonce = 0x656E4572u;
@@ -112,6 +135,15 @@ static void test_crypto(void) {
         const uint32_t got = payload(&rsp) ^ lf_ia_ht2_cipher_bits(&r, 32);
         CHECK(v == LF_IA_RESPOND && got == (inv ? ~want : want), "crypto: read page %u%s", n, inv ? " inverted" : "");
     }
+    // WRITE PAGE in crypto mode: the command, its echo and the data each take their keystream
+    {
+        const uint32_t cmd = write_cmd(6) ^ lf_ia_ht2_cipher_bits(&r, 10);
+        CHECK(send(m, cmd, 10, &rsp) == LF_IA_RESPOND &&
+              (payload10(&rsp) ^ lf_ia_ht2_cipher_bits(&r, 10)) == write_cmd(6), "crypto: write echoed");
+        CHECK(send(m, 0xCAFEF00Du ^ lf_ia_ht2_cipher_bits(&r, 32), 32, &rsp) == LF_IA_IGNORE, "crypto: data unanswered");
+        CHECK(send(m, read_cmd(6, 0) ^ lf_ia_ht2_cipher_bits(&r, 10), 10, &rsp) == LF_IA_RESPOND &&
+              (payload(&rsp) ^ lf_ia_ht2_cipher_bits(&r, 32)) == 0xCAFEF00Du, "crypto: page 6 reads back");
+    }
     // A command in the clear deciphers to something else, but still takes its keystream (and an answer's, if the
     // result happens to be a read)
     lf_ia_ht2_cipher_t peek = r;
@@ -131,7 +163,7 @@ static void test_crypto(void) {
     CHECK(send(m, read_cmd(4, 0) ^ 0x155u, 10, &rsp) == LF_IA_IGNORE, "crypto: no reads after START_AUTH");
 
     // A password tag ignores a crypto authentication
-    m = lf_ia_hitag2_load(PAGES);
+    m = load(PAGES);
     m->field_on(m->ctx);
     CHECK(send(m, 0x18, 5, &rsp) == LF_IA_RESPOND, "password tag: START_AUTH");
     CHECK(send(m, auth, 64, &rsp) == LF_IA_IGNORE, "password tag: 64 bits are ignored");
@@ -140,7 +172,7 @@ static void test_crypto(void) {
 }
 
 int main(void) {
-    const lf_ia_module_t *m = lf_ia_hitag2_load(PAGES);
+    const lf_ia_module_t *m = load(PAGES);
     lf_ia_response_t rsp;
     m->field_on(m->ctx);
 
@@ -161,6 +193,21 @@ int main(void) {
         CHECK(send(m, read_cmd(n, 1), 10, &rsp) == LF_IA_RESPOND && payload(&rsp) == ~want, "inverted page %u", n);
     }
     CHECK(send(m, (read_cmd(4, 0) & ~1u), 10, &rsp) == LF_IA_IGNORE, "read with a bad complement");
+
+    // WRITE PAGE: the echo, then the data, unanswered; the page reads back and is in the slot's data
+    CHECK(send(m, write_cmd(4), 10, &rsp) == LF_IA_RESPOND && payload10(&rsp) == write_cmd(4), "write: page 4 echoed");
+    CHECK(send(m, 0x11223344u, 32, &rsp) == LF_IA_IGNORE, "write: the data is unanswered");
+    CHECK(send(m, read_cmd(4, 0), 10, &rsp) == LF_IA_RESPOND && payload(&rsp) == 0x11223344u, "write: page 4 reads back");
+    CHECK(m_buf[16] == 0x11 && m_buf[19] == 0x44, "write: the slot's data holds it");
+    CHECK(send(m, write_cmd(0), 10, &rsp) == LF_IA_IGNORE, "write: page 0 (the UID) is read-only");
+    CHECK(send(m, 0x55667788u, 32, &rsp) == LF_IA_IGNORE, "write: data without an echoed command is ignored");
+    CHECK(send(m, read_cmd(0, 0), 10, &rsp) == LF_IA_RESPOND && payload(&rsp) == 0x01020304u, "write: page 0 unchanged");
+    CHECK(send(m, write_cmd(5) ^ 1u, 10, &rsp) == LF_IA_IGNORE, "write: a bad complement is ignored");
+    CHECK(send(m, write_cmd(5), 10, &rsp) == LF_IA_RESPOND, "write: page 5 echoed");
+    CHECK(send(m, read_cmd(5, 0), 10, &rsp) == LF_IA_RESPOND && payload(&rsp) == 0x05050505u,
+          "write: a command instead of the data drops the write");
+    CHECK(send(m, 0x99999999u, 32, &rsp) == LF_IA_IGNORE, "write: late data is ignored");
+    CHECK(send(m, read_cmd(5, 0), 10, &rsp) == LF_IA_RESPOND && payload(&rsp) == 0x05050505u, "write: page 5 unchanged");
 
     m->field_off(m->ctx);
     m->field_on(m->ctx);
@@ -195,7 +242,7 @@ int main(void) {
         uint8_t pages[LF_HITAG2_DATA_SIZE];
         memcpy(pages, PAGES, sizeof(pages));
         memset(&pages[4], SAME[i] ? 0xFF : 0x00, 4);
-        m = lf_ia_hitag2_load(pages);
+        m = load(pages);
         m->field_on(m->ctx);
         CHECK(send(m, 0x18, 5, &rsp) == LF_IA_RESPOND, "same-bit password %08X: START_AUTH", SAME[i]);
         CHECK(send(m, ~SAME[i], 32, &rsp) == LF_IA_IGNORE, "same-bit password %08X: the opposite is wrong", SAME[i]);
