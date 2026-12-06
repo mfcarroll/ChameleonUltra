@@ -156,6 +156,9 @@ float line_fit(const int16_t *x, uint32_t n, uint32_t nfft, float fs, float min_
     }
     // The zero-padded FFT samples the same windowed spectrum as the Goertzel over the used samples, so the scales match.
     const float noise = cnt ? median_f(work, cnt) : 0.0f;
-    *snr_db = noise > 0.0f ? 20.0f * log10f(pk / noise) : 99.0f;
+    if (noise <= 0.0f) {
+        return 0.0f;  // a constant input: no line, whatever the peak search found
+    }
+    *snr_db = 20.0f * log10f(pk / noise);
     return fp;
 }

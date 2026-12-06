@@ -4,14 +4,15 @@
 // switching slots, with no computer:
 //   0 stock:       LF_MOD drive, no trim
 //   1 drive:       U1 drive (LF_ANT_DRIVER), no trim
-//   2 quick learn: U1 drive, at a trim learned from the reader's carrier in 41 ms (lf_tag_em.c), kept per slot
-// plus flags. LF_FSK_EXACT_BITS: HID Prox bits at exactly RF/50 on average (utils/fsktrim.h). LF_FSK_NO_WATCH: bursts
+//   2 quick learn: U1 drive, at a trim learned from the reader's carrier in 40 ms (lf_tag_em.c), kept per slot
+// plus flags. LF_FSK_EXACT_BITS: HID Prox bits at exactly RF/50 and ioProx at RF/64 with fc/10 for a 1, as a T5577,
+// on average (utils/fsktrim.h). Without it both play main's waveform, tick for tick. LF_FSK_NO_WATCH: bursts
 // with a field check after each, instead of the field watch's play without a break. LF_FSK_FAST_START: the field's
 // first frame about 2.1 ms after field-on, as a T5577's. LF_FSK_RECHECK, with quick learn: one 20 ms measurement at a
 // field's start, so another reader is relearned at once.
 // The bit values are the research presets' (command 3120 on test/fsk-selftrim-watch-faststart), so a slot set up there
 // keeps its meaning: 0x20 (emulate first) and 0x40 (quick learn) are what mode 2 always does here. Unset slots are
-// stock.
+// stock. On the Lite, which has no U1, modes 1 and 2 drive LF_MOD.
 
 #include <stdint.h>
 

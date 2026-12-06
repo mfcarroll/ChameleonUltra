@@ -13,7 +13,7 @@
 #define PRESET_FDS_RECORD_KEY (0x1)
 #define PRESET_REPLY_VERSION (1u)
 
-static uint8_t m_presets[PRESET_SLOTS];  // 0xFF: unset
+static uint8_t m_presets[PRESET_SLOTS] __ALIGN(4);  // 0xFF: unset
 static bool m_presets_loaded = false;
 
 // Fields detected per slot since a cold power-on or a clear, kept through sleep, so a tester can see afterwards whether

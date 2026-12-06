@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "app_timer.h"
+#include "app_util_platform.h"
 #include "ble_main.h"
 #include "bsp_delay.h"
 #include "bsp_wdt.h"
@@ -76,6 +77,16 @@ static inline bool fsk_flag(uint8_t flag) {
 
 static inline bool fsk_quick(void) {
     return fsk_loaded() && (m_fsk_preset & LF_FSK_MODE_MASK) == LF_FSK_QUICK;
+}
+
+// The preset asks for the U1 drive. The Lite has no U1 (no LF_ANT_DRIVER), so there every preset drives LF_MOD; trim
+// and quick learn still apply.
+static inline bool fsk_wants_u1(void) {
+#if defined(PROJECT_CHAMELEON_ULTRA)
+    return fsk_loaded() && (m_fsk_preset & LF_FSK_MODE_MASK) != LF_FSK_STOCK;
+#else
+    return false;
+#endif
 }
 
 static inline bool fsk_on_u1(void) {
@@ -402,6 +413,7 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
         fl_open();
         measure = fsk_quick() && ql_field_start();  // sets the trim, or measures first
     }
+    m_ql_measuring = measure;
 
     sleep_timer_stop();  // turn off dormant delay
     // Disable LPCOMP during emulation — LF_RSSI fluctuates during load
@@ -483,10 +495,12 @@ static void pwm_init(void) {
     }
     // HID Prox and ioProx: the preset's drive. LF_MOD stays low while U1 drives.
     m_fsk_drive = LF_FSK_DRIVE_LFMOD;
-    if (fsk_loaded() && (m_fsk_preset & LF_FSK_MODE_MASK) != LF_FSK_STOCK) {
+#if defined(PROJECT_CHAMELEON_ULTRA)
+    if (fsk_wants_u1()) {
         m_fsk_drive = LF_FSK_DRIVE_U1;
         cfg.output_pins[0] = LF_ANT_DRIVER;
     }
+#endif
     cfg.irq_priority = APP_IRQ_PRIORITY_LOW;
     // Base clock depends on the currently-loaded tag type. Legacy ASK
     // protocols (EM410x, Viking, PAC) use 125kHz base so that
@@ -541,6 +555,8 @@ static void lf_sense_enable(void) {
 
 static void lf_sense_disable(void) {
     watch_stop();
+    m_ql_pending = false;  // a measurement due in the main loop belongs to this field and this slot
+    m_ql_measuring = false;
     nrfx_pwm_uninit(&m_broadcast);
     nrfx_lpcomp_uninit();
     // Keep m_pwm_seq: lf_sense_enable() doesn't load it again
@@ -1032,7 +1048,12 @@ static int16_t ql_trim(void) {
     if (n <= 0) {
         return 0;
     }
-    return (int16_t)lround(n * (1.0 - 1.0 / (1.0 + (double)ppm10 * 1e-7)));
+    // Clamped before the cast: lf_fsk_prepare() would clamp it too, but a cast first can flip its sign
+    const double lim = n * (LF_FSK_TRIM_MAX_PPM * 1e-6);
+    double t = n * (1.0 - 1.0 / (1.0 + (double)ppm10 * 1e-7));
+    t = t > lim ? lim : t < -lim ? -lim : t;
+    t = t > INT16_MAX ? INT16_MAX : t < INT16_MIN ? INT16_MIN : t;
+    return (int16_t)lround(t);
 }
 
 // This field follows a pulse of the same reader
@@ -1156,13 +1177,13 @@ static void ql_longest_on(const int16_t *x, uint32_t n, uint32_t *at, uint32_t *
 
 // One measurement of want samples, in the main loop. False if there was no line to fit.
 static bool ql_measure(uint32_t want, uint32_t min_n, int32_t *ppm10, int16_t *snr10) {
-    if (lf_adc_claimed()) {
-        return false;  // the SAADC is someone else's
+    if (lf_adc_claimed() || m_watch.on) {
+        return false;  // the SAADC is someone else's, or the field watch's: this field is already playing
     }
     nrf_gpio_pin_set(LF_MOD);  // a constant load
     bsp_delay_ms(1);
     m_ql_len = 0;
-    register_lf_adc_callback_input(ql_adc_cb, NRF_SAADC_INPUT_AIN0, NRF_SAADC_ACQTIME_5US);
+    register_lf_adc_callback_input(ql_adc_cb, LF_WATCH_INPUT, NRF_SAADC_ACQTIME_5US);
     nrf_saadc_continuous_mode_enable(QL_CC);
     nrf_saadc_task_trigger(NRF_SAADC_TASK_SAMPLE);
     const uint32_t ms_max = want / 100u + 20u;
@@ -1187,6 +1208,9 @@ static bool ql_measure(uint32_t want, uint32_t min_n, int32_t *ppm10, int16_t *s
         return false;
     }
     *ppm10 = (int32_t)lround((((double)QL_FS + a) / 125000.0 - 1.0) * 1e7);
+    if (labs(*ppm10) > (long)LF_FSK_TRIM_MAX_PPM * 10) {
+        return false;  // further off than the trim reaches: not a reader we can follow, or not a carrier
+    }
     *snr10 = (int16_t)lrintf(snr * 10.0f);
     return true;
 }
@@ -1255,7 +1279,13 @@ void lf_tag_em_quick_process(void) {
         ql_count(&e->lost);
         m_ql_measuring = false;
         m_fl_pause = FL_END_MEASURING;
+        // lf_field_lost() and lf_play() are written for the LPCOMP, PWM and app timer interrupts' priority, where none
+        // interrupts another. Here in the main loop they would, so those interrupts wait: a field that comes back
+        // during lf_field_lost() is seen once it has re-armed LPCOMP, and the battery timer can't take the SAADC
+        // halfway through watch_start().
+        CRITICAL_REGION_ENTER();
         lf_field_lost();
+        CRITICAL_REGION_EXIT();
         return;
     }
     if (!m_ql_agreed && m_ql_tries < QL_TRIES) {
@@ -1272,7 +1302,9 @@ void lf_tag_em_quick_process(void) {
     m_ql_played_learned = e->learned && !m_ql_use_last;
     m_ql_play_t0 = app_timer_cnt_get();  // the hold rule counts the play, not the measurement
     m_ql_measuring = false;
+    CRITICAL_REGION_ENTER();  // as for lf_field_lost() above
     lf_play();
+    CRITICAL_REGION_EXIT();
 }
 
 // ---------------------------------------------------------------- field records
@@ -1447,8 +1479,7 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
 }
 
 void lf_tag_em_fsk_state(lf_tag_em_fsk_state_t *st) {
-    st->drive_req = (fsk_loaded() && (m_fsk_preset & LF_FSK_MODE_MASK) != LF_FSK_STOCK) ? LF_FSK_DRIVE_U1
-                                                                                        : LF_FSK_DRIVE_LFMOD;
+    st->drive_req = fsk_wants_u1() ? LF_FSK_DRIVE_U1 : LF_FSK_DRIVE_LFMOD;
     st->drive_act = m_fsk_drive;
     st->trim_req = m_fsk_trim_req;
     st->trim_act = m_fsk_trim_act;
