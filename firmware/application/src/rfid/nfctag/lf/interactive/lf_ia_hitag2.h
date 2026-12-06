@@ -5,7 +5,8 @@
 #include "lf_ia.h"
 
 // The slot data of a Hitag 2 tag: its eight 32-bit pages, page 0 first, each most significant byte first. Page 0 is
-// the UID, page 1 the reader password, page 3 the configuration byte and the tag password.
+// the UID, page 1 the reader password, page 3 the configuration byte and the tag password. In crypto mode (bit 3 of
+// the configuration byte) the key is page 2's last two bytes, then page 1.
 #define LF_HITAG2_PAGES     (8u)
 #define LF_HITAG2_DATA_SIZE (4u * LF_HITAG2_PAGES)
 
