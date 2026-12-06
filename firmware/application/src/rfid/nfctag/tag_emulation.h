@@ -13,6 +13,9 @@
 #define TAG_MAX_SLOT_NUM 8
 
 extern bool g_is_tag_emulating;
+// Marks one band (TAG_SENSE_HF or TAG_SENSE_LF) as emulating or not. g_is_tag_emulating is true while either is, so
+// a field that leaves one band doesn't let the other band's emulation sleep.
+void tag_emulation_set_emulating(tag_sense_type_t band, bool emulating);
 
 // Tag data buffer
 typedef struct {

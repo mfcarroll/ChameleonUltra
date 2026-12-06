@@ -42,12 +42,12 @@ const nrf_pwm_sequence_t *m_pwm_seq = NULL;
 
 static void lf_field_lost(void) {
     // Open the incident interruption, so that the next event can be in and out normally
-    g_is_tag_emulating = false;  // Reset the flag in the emulation
+    tag_emulation_set_emulating(TAG_SENSE_LF, false);  // Reset the flag in the emulation
     m_is_lf_emulating = false;
     TAG_FIELD_LED_OFF()  // Make sure the indicator light of the LF field status
     // Re-arm LPCOMP so the next field appearance triggers lpcomp_event_handler.
     NRF_LPCOMP->INTENSET = LPCOMP_INTENSET_UP_Msk;
-    // call sleep_timer_start *after* unsetting g_is_tag_emulating
+    // call sleep_timer_start *after* this: it starts only if HF isn't emulating either
     sleep_timer_start(SLEEP_DELAY_MS_FIELD_125KHZ_LOST);  // Start the timer to enter the sleep
     NRF_LOG_INFO("LF FIELD LOST");
 }
@@ -84,7 +84,7 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
 
     // set the emulation status logo bit
     m_is_lf_emulating = true;
-    g_is_tag_emulating = true;
+    tag_emulation_set_emulating(TAG_SENSE_LF, true);
     // turn off USB light effect when emulating cards
     g_usb_led_marquee_enable = false;
 

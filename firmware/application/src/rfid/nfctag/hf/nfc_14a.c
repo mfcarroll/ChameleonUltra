@@ -658,7 +658,7 @@ void nfc_tag_14a_event_callback(nrfx_nfct_evt_t const *p_event) {
         case NRFX_NFCT_EVT_FIELD_DETECTED: {
             sleep_timer_stop();
 
-            g_is_tag_emulating = true;
+            tag_emulation_set_emulating(TAG_SENSE_HF, true);
             g_usb_led_marquee_enable = false;
 
             set_slot_light_color(RGB_GREEN);
@@ -681,8 +681,8 @@ void nfc_tag_14a_event_callback(nrfx_nfct_evt_t const *p_event) {
             break;
         }
         case NRFX_NFCT_EVT_FIELD_LOST: {
-            g_is_tag_emulating = false;
-            // call sleep_timer_start *after* unsetting g_is_tag_emulating
+            tag_emulation_set_emulating(TAG_SENSE_HF, false);
+            // call sleep_timer_start *after* this: it starts only if LF isn't emulating either
             sleep_timer_start(SLEEP_DELAY_MS_FIELD_NFC_LOST);
 
             TAG_FIELD_LED_OFF()
