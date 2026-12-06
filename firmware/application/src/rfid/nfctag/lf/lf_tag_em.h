@@ -41,13 +41,14 @@ bool lf_field_watch_adc_busy(void);
 void lf_tag_em_quick_process(void);
 // Forget what every slot learned, and the field records.
 void lf_tag_em_quick_clear(void);
-// Command 3130. Request: none, or 0xC1 to clear (with the field records). Reply (big-endian): version u8 (2), active
-// slot u8, then per slot (8 x 27 bytes): preset u8, learned u8, have_last u8, learned ppm x10 s32, last ppm x10 s32,
-// last SNR x10 s16, measures u16, fails u16, fields lost while measured u16, fields played on a guess u16, rechecks
-// that matched u16, rechecks that found another reader u16, rechecks with no line u16; then field records written
-// since the clear u32, and 8 records of 20 bytes, oldest first: slot u8, flags u8, last result ppm x10 s32, ms u16,
-// watch windows u16, sure u16, empty u16, lowest window max u16, highest u16, end u8, results u8. ppm: the reader
-// against 125 kHz on this unit's crystal. Up to 382 bytes.
+// Command 3130. Request: none, 0xC1 to clear (with the field records), or 0x0F s16 to add an offset in ppm x10 to
+// every quick-learn trim from the next field on, for a bench sweep of how far off a reader still reads (RAM only).
+// Reply (big-endian): version u8 (2), active slot u8, then per slot (8 x 27 bytes): preset u8, learned u8, have_last
+// u8, learned ppm x10 s32, last ppm x10 s32, last SNR x10 s16, measures u16, fails u16, fields lost while measured
+// u16, fields played on a guess u16, rechecks that matched u16, rechecks that found another reader u16, rechecks with
+// no line u16; then field records written since the clear u32, and 8 records of 20 bytes, oldest first: slot u8,
+// flags u8, last result ppm x10 s32, ms u16, watch windows u16, sure u16, empty u16, lowest window max u16, highest
+// u16, end u8, results u8. ppm: the reader against 125 kHz on this unit's crystal. Up to 382 bytes.
 uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o);
 
 typedef struct {

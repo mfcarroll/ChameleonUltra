@@ -988,6 +988,7 @@ static bool m_ql_recheck;           // this field's next measurement is the rech
 static bool m_ql_played;            // this field has played
 static bool m_ql_played_learned;    // ... at the learned trim
 static bool m_ql_relearn;           // the last field was held: this one learns afresh
+static int16_t m_ql_offset_ppm10;   // a bench offset added to every quick-learn trim (3130 0x0F), RAM only
 static uint32_t m_ql_field_t0;      // app timer ticks
 static uint32_t m_ql_play_t0;
 static struct {
@@ -1015,10 +1016,11 @@ static ql_slot_t *ql_slot(void) {
 // The trim (ticks per frame) for the slot's learned ppm, or the best guess
 static int16_t ql_trim(void) {
     const ql_slot_t *e = ql_slot();
-    const int32_t ppm10 = (m_ql_use_last && e->have_last) ? e->last_ppm10
-                          : e->learned                     ? e->ppm10
-                          : e->have_last                   ? e->last_ppm10
-                                                           : 0;
+    const int32_t ppm10 = ((m_ql_use_last && e->have_last) ? e->last_ppm10
+                           : e->learned                     ? e->ppm10
+                           : e->have_last                   ? e->last_ppm10
+                                                            : 0) +
+                          m_ql_offset_ppm10;
     if (ppm10 == 0) {
         return 0;
     }
@@ -1396,6 +1398,8 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
     fl_init();
     if (len == 1 && req[0] == 0xC1) {
         lf_tag_em_quick_clear();
+    } else if (len == 3 && req[0] == 0x0F) {
+        m_ql_offset_ppm10 = (int16_t)((req[1] << 8) | req[2]);  // applies from the next field
     }
     uint16_t n = 0;
     o[n++] = 2;
