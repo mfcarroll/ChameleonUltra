@@ -93,12 +93,17 @@ static inline bool fsk_on_u1(void) {
     return fsk_loaded() && m_fsk_drive == LF_FSK_DRIVE_U1;
 }
 
-// The U1 drive's own signal on the field line can keep the field watch from seeing the reader leave, and its residual
-// hides a 2 ms check. A field played on U1 pauses every LF_U1_CHECK_MS to check, and every check there waits
-// LF_U1_SETTLE_MS. In a field test without the pause, emulation stayed on after the reader went.
+// The U1 drive's own signal charges the field line to the top with or without a reader, so the field watch can't see a
+// reader leave. A field played on U1 plays in bursts of LF_U1_BURST_FRAMES frames instead, with a field check after
+// each burst. The check first empties the detector: LF_MOD on for LF_U1_DUMP_US discharges LF_RSSI through its load.
+// LF_U1_RISE_US after LF_MOD's release, a reader's field has charged the line again, and without one it stays near
+// zero. Waiting for U1's residual to decay instead would make each gap many times as long.
+// LF_U1_BURST_FRAMES must stay at 2 or more. A reader that checks a frame by the next frame's preamble needs two frames
+// with no gap between them.
 #define LF_SETTLE_MS 2
-#define LF_U1_SETTLE_MS 20
-#define LF_U1_CHECK_MS 2000
+#define LF_U1_BURST_FRAMES 2
+#define LF_U1_DUMP_US 500
+#define LF_U1_RISE_US 200
 // LF_FSK_FAST_START: a T5577 starts its frame about 2.2 ms after the field comes on, and a reader that listens from
 // soon after field-on can miss a frame that starts earlier. The Chameleon sees the field about 0.1 ms after it comes on.
 #define LF_START_DELAY_US 2100
@@ -121,11 +126,10 @@ static void fsk_sync(void) {
 }
 
 // The field records (fl_*, below): what ended a field
-#define FL_END_OTHER 0      // a burst's field check, or not known
+#define FL_END_OTHER 0      // a burst's field check (every U1 field ends here), or not known
 #define FL_END_ABSENT 1     // the watch saw no field for LF_WATCH_ABSENT_WINDOWS windows, and the check agreed
 #define FL_END_NOT_SURE 2   // no sure window for LF_WATCH_RECHECK_MS
 #define FL_END_BACKSTOP 3   // LF_WATCH_BACKSTOP_MS
-#define FL_END_U1_CHECK 4   // a U1 field's LF_U1_CHECK_MS check
 #define FL_END_MEASURING 5  // the field went while quick learn measured
 #define FL_END_PULSE_SKIP 0x40  // with the above: the field skipped the recheck, as a pulsed reader's
 static uint8_t m_fl_pause = FL_END_OTHER;  // why the watch last paused the play
@@ -319,9 +323,9 @@ static void watch_tick(void *ctx) {
     const bool absent = m_watch.absent >= LF_WATCH_ABSENT_WINDOWS;
     const bool not_sure = m_watch.since_sure_ms >= LF_WATCH_RECHECK_MS;
     const bool backstop = m_watch.since_check_ms >= LF_WATCH_BACKSTOP_MS;
-    if (absent || not_sure || backstop || (fsk_on_u1() && m_watch.since_check_ms >= LF_U1_CHECK_MS)) {
+    if (absent || not_sure || backstop) {
         // Pause to confirm: pwm_handler() checks the field once the PWM has stopped
-        m_fl_pause = absent ? FL_END_ABSENT : not_sure ? FL_END_NOT_SURE : backstop ? FL_END_BACKSTOP : FL_END_U1_CHECK;
+        m_fl_pause = absent ? FL_END_ABSENT : not_sure ? FL_END_NOT_SURE : FL_END_BACKSTOP;
         m_watch.paused = true;
         m_watch.stop_was_absent = absent;
         nrfx_pwm_stop(&m_broadcast, false);
@@ -340,11 +344,15 @@ static void watch_init(void) {
     }
 }
 
-// Plays the waveform: without a break while the watch is trusted, else in bursts with a field check after each.
+// Plays the waveform: without a break while the watch is trusted, else in bursts with a field check after each. U1
+// always plays in bursts of LF_U1_BURST_FRAMES.
 static void lf_play(void) {
     m_fl_pause = FL_END_OTHER;  // a burst's own check, unless the watch pauses this play
     fsk_sync();
-    if (m_watch.trusted && !fsk_flag(LF_FSK_NO_WATCH)) {
+    if (fsk_on_u1()) {
+        watch_stop();
+        nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, LF_U1_BURST_FRAMES, NRFX_PWM_FLAG_STOP);
+    } else if (m_watch.trusted && !fsk_flag(LF_FSK_NO_WATCH)) {
         // An even count, so the PWM's loop plays the same frame from both of its sequences
         nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, 2, NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED);
         if (m_watch.on) {
@@ -466,9 +474,20 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
     // PWM has fully stopped — LF_MOD is released back to GPIO.
     // Now ANT_NO_MOD() and the settle delay are effective.
     ANT_NO_MOD();
-    // let peak detector drain: ~2 ms time constant on LF_RSSI, longer after the U1 drive's own signal
-    bsp_delay_ms(fsk_on_u1() ? LF_U1_SETTLE_MS : LF_SETTLE_MS);
-    if (is_lf_field_exists()) {
+    bool present;
+    if (fsk_on_u1()) {
+        // Empty the detector, then let a reader's field charge it again (LF_U1_DUMP_US)
+        nrf_gpio_pin_set(LF_MOD);
+        bsp_delay_us(LF_U1_DUMP_US);
+        ANT_NO_MOD();
+        bsp_delay_us(LF_U1_RISE_US);
+        present = is_lf_field_exists();
+    } else {
+        // let peak detector drain: ~2 ms time constant on LF_RSSI
+        bsp_delay_ms(LF_SETTLE_MS);
+        present = is_lf_field_exists();
+    }
+    if (present) {
         // Field still present. If the watch had seen none too often, it can't be trusted in this field.
         if (m_watch.on && m_watch.paused && m_watch.stop_was_absent && ++m_watch.misses >= LF_WATCH_MISSES) {
             m_watch.trusted = false;
