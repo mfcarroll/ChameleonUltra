@@ -1,6 +1,11 @@
 // Host test for lf_ia_carrier: the reader's carrier from synthetic field-line samples at 100 kHz.
 
 #include <math.h>
+
+// -std=c99 hides M_PI in glibc's <math.h> (macOS shows it)
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 
