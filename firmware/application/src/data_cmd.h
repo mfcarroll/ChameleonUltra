@@ -214,5 +214,7 @@
 #define DATA_CMD_EM4X05_SCAN                    (3030)
 #define DATA_CMD_EM4X05_READSNIFF               (3032)
 #define DATA_CMD_LF_SNIFF                       (3031)
+#define DATA_CMD_LF_FSK_PRESET                  (3120)  /* FSK presets per slot (lf_fsk_preset.h) */
+#define DATA_CMD_LF_FSK_QUICK                   (3130)  /* FSK quick learn per slot, and the last fields (lf_tag_em.h) */
 
 #endif

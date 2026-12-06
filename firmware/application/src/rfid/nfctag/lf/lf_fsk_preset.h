@@ -1,0 +1,36 @@
+#pragma once
+
+// FSK emulation presets (HID Prox, ioProx), one per slot, saved to flash, so a tester can compare them at a reader by
+// switching slots, with no computer:
+//   0 stock:       LF_MOD drive, no trim
+//   1 drive:       U1 drive (LF_ANT_DRIVER), no trim
+//   2 quick learn: U1 drive, at a trim learned from the reader's carrier in 41 ms (lf_tag_em.c), kept per slot
+// plus flags. LF_FSK_EXACT_BITS: HID Prox bits at exactly RF/50 on average (utils/fsktrim.h). LF_FSK_NO_WATCH: bursts
+// with a field check after each, instead of the field watch's play without a break. LF_FSK_FAST_START: the field's
+// first frame about 2.1 ms after field-on, as a T5577's. LF_FSK_RECHECK, with quick learn: one 20 ms measurement at a
+// field's start, so another reader is relearned at once.
+// The bit values are the research presets' (command 3120 on test/fsk-selftrim-watch-faststart), so a slot set up there
+// keeps its meaning: 0x20 (emulate first) and 0x40 (quick learn) are what mode 2 always does here. Unset slots are
+// stock.
+
+#include <stdint.h>
+
+#define LF_FSK_STOCK (0u)
+#define LF_FSK_DRIVE (1u)
+#define LF_FSK_QUICK (2u)
+#define LF_FSK_MODE_MASK (0x03u)
+#define LF_FSK_EXACT_BITS (0x04u)
+#define LF_FSK_NO_WATCH (0x08u)
+#define LF_FSK_FAST_START (0x10u)
+#define LF_FSK_EMULATE_FIRST (0x20u)  // accepted with mode 2, which always does it
+#define LF_FSK_QUICK_LEARN (0x40u)    // accepted with mode 2, which always does it
+#define LF_FSK_RECHECK (0x80u)
+#define LF_FSK_DEFAULT_PRESET LF_FSK_STOCK
+
+// A slot's preset (lf_tag_em.c applies the active slot's when an FSK slot's data loads).
+uint8_t lf_fsk_preset(uint8_t slot);
+// A field was detected while emulating the active slot.
+void lf_fsk_note_field(void);
+// Command 3120. Request: none (query), 0xC1 (clear what the slots learned and saw), or slot u8 (0-7), preset u8 (0xFF:
+// unset): saved; the caller reloads the slot if it is the active one. Reply: see lf_fsk_preset.c.
+uint16_t lf_fsk_preset_command(const uint8_t *req, uint16_t len, uint8_t *out, uint16_t *status);
