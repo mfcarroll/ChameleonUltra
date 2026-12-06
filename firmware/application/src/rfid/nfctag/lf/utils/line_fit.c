@@ -3,6 +3,9 @@
 #include <math.h>
 
 #define PI_F (3.14159265358979f)
+// The window and the FFT's twiddles turn by a fixed angle each step: rotated, and set exactly every RESYNC steps so
+// float error can't build up. cosf() and sinf() on every sample and bin took most of a fit's time on the device.
+#define RESYNC 32
 
 static float mean16(const int16_t *x, uint32_t n) {
     float m = 0.0f;
@@ -30,9 +33,17 @@ static void fft_complex(float *z, int m) {
     }
     for (int len = 2; len <= m; len <<= 1) {
         const int h = len >> 1;
+        const float step = -2.0f * PI_F / len, sr = cosf(step), si = sinf(step);
+        float wr = 1.0f, wi = 0.0f;
         for (int k = 0; k < h; k++) {
-            const float a = -2.0f * PI_F * k / len;
-            const float wr = cosf(a), wi = sinf(a);
+            if (k % RESYNC == 0) {
+                wr = cosf(step * k);
+                wi = sinf(step * k);
+            } else {
+                const float t = wr * sr - wi * si;
+                wi = wr * si + wi * sr;
+                wr = t;
+            }
             for (int i = k; i < m; i += len) {
                 float *p = z + 2 * i, *q = z + 2 * (i + h);
                 const float tr = q[0] * wr - q[1] * wi, ti = q[0] * wi + q[1] * wr;
@@ -45,11 +56,11 @@ static void fft_complex(float *z, int m) {
     }
 }
 
-// |X[k]| of the N-point real DFT, from Z, the N / 2-point complex DFT of the samples packed as (even, odd).
-static float real_bin(float ar, float ai, float br, float bi, int k, int nfft) {
+// |X[k]| of the N-point real DFT, from Z, the N / 2-point complex DFT of the samples packed as (even, odd); (c, s) is
+// the angle 2 pi k / N.
+static float real_bin(float ar, float ai, float br, float bi, float c, float s) {
     const float er = 0.5f * (ar + br), ei = 0.5f * (ai - bi);
     const float or_ = 0.5f * (ai + bi), oi = -0.5f * (ar - br);
-    const float a = 2.0f * PI_F * k / nfft, c = cosf(a), s = sinf(a);
     const float xr = er + c * or_ + s * oi, xi = ei + c * oi - s * or_;
     return sqrtf(xr * xr + xi * xi);
 }
@@ -58,18 +69,38 @@ static float real_bin(float ar, float ai, float br, float bi, int k, int nfft) {
 static void mags(const int16_t *x, uint32_t n, uint32_t nfft, float *work) {
     if (n > nfft) n = nfft;
     const float m = mean16(x, n);
+    const float wstep = 2.0f * PI_F / (float)(n - 1), wcr = cosf(wstep), wsr = sinf(wstep);
+    float wc = 1.0f, ws = 0.0f;
     for (uint32_t i = 0; i < n; i++) {
-        work[i] = (x[i] - m) * (0.5f - 0.5f * cosf(2.0f * PI_F * i / (n - 1)));
+        if (i % RESYNC == 0) {
+            wc = cosf(wstep * i);
+            ws = sinf(wstep * i);
+        } else {
+            const float t = wc * wcr - ws * wsr;
+            ws = wc * wsr + ws * wcr;
+            wc = t;
+        }
+        work[i] = (x[i] - m) * (0.5f - 0.5f * wc);
     }
     for (uint32_t i = n; i < nfft; i++) {
         work[i] = 0.0f;
     }
     const int half = (int)nfft / 2;
     fft_complex(work, half);
+    const float bstep = 2.0f * PI_F / (float)nfft, bcr = cosf(bstep), bsr = sinf(bstep);
+    float c = 1.0f, s = 0.0f;
     for (int k = 1; k <= half / 2; k++) {
-        const int j = half - k;
+        if (k % RESYNC == 1) {
+            c = cosf(bstep * k);
+            s = sinf(bstep * k);
+        } else {
+            const float t = c * bcr - s * bsr;
+            s = c * bsr + s * bcr;
+            c = t;
+        }
+        const int j = half - k;  // its angle is pi minus k's
         const float ar = work[2 * k], ai = work[2 * k + 1], br = work[2 * j], bi = work[2 * j + 1];
-        const float mk = real_bin(ar, ai, br, bi, k, (int)nfft), mj = real_bin(br, bi, ar, ai, j, (int)nfft);
+        const float mk = real_bin(ar, ai, br, bi, c, s), mj = real_bin(br, bi, ar, ai, -c, s);
         work[2 * k] = mk;
         work[2 * j] = mj;
     }
@@ -99,17 +130,46 @@ static float goertzel(const int16_t *x, uint32_t n, float f, float fs) {
     return sqrtf(re * re + im * im);
 }
 
-static float median_f(float *v, int n) {
-    for (int i = 1; i < n; i++) {
-        const float t = v[i];
-        int j = i - 1;
-        while (j >= 0 && v[j] > t) {
-            v[j + 1] = v[j];
-            j--;
+// The k-th smallest of v[0..n) (0-based), reordering v: Hoare's selection, linear on average. An insertion sort of
+// the ~2000 bins took ~80 ms on the device.
+static float select_k(float *v, int n, int k) {
+    int lo = 0, hi = n - 1;
+    while (lo < hi) {
+        const float pivot = v[lo + (hi - lo) / 2];
+        int i = lo, j = hi;
+        while (i <= j) {
+            while (v[i] < pivot) i++;
+            while (v[j] > pivot) j--;
+            if (i <= j) {
+                const float t = v[i];
+                v[i] = v[j];
+                v[j] = t;
+                i++;
+                j--;
+            }
         }
-        v[j + 1] = t;
+        if (k <= j) {
+            hi = j;
+        } else if (k >= i) {
+            lo = i;
+        } else {
+            break;
+        }
     }
-    return (n & 1) ? v[n / 2] : 0.5f * (v[n / 2 - 1] + v[n / 2]);
+    return v[k];
+}
+
+static float median_f(float *v, int n) {
+    const float upper = select_k(v, n, n / 2);
+    if (n & 1) {
+        return upper;
+    }
+    // v[0..n/2) now holds the n/2 smallest: the lower middle value is their largest
+    float lower = v[0];
+    for (int i = 1; i < n / 2; i++) {
+        if (v[i] > lower) lower = v[i];
+    }
+    return 0.5f * (lower + upper);
 }
 
 float line_fit(const int16_t *x, uint32_t n, uint32_t nfft, float fs, float min_hz, float *work, float *snr_db) {
