@@ -42,15 +42,24 @@ static void presets_load(void) {
     m_presets_loaded = true;
 }
 
+uint8_t lf_fsk_default_preset(uint8_t slot) {
+    if (slot >= PRESET_SLOTS) {
+        return LF_FSK_DEFAULT_OTHER;
+    }
+    tag_slot_specific_type_t types;
+    tag_emulation_get_specific_types_by_slot(slot, &types);
+    return types.tag_lf == TAG_TYPE_HID_PROX ? LF_FSK_DEFAULT_HIDPROX : LF_FSK_DEFAULT_OTHER;
+}
+
 uint8_t lf_fsk_preset(uint8_t slot) {
     if (!m_presets_loaded) {
         if (__get_IPSR() != 0) {
-            return LF_FSK_DEFAULT_PRESET;  // flash reads only from thread mode (the load callback runs first)
+            return lf_fsk_default_preset(slot);  // flash reads only from thread mode (the load callback runs first)
         }
         presets_load();
     }
     if (slot >= PRESET_SLOTS || !preset_ok(m_presets[slot])) {
-        return LF_FSK_DEFAULT_PRESET;
+        return lf_fsk_default_preset(slot);
     }
     return m_presets[slot];
 }
@@ -78,7 +87,7 @@ static uint16_t put_u32(uint8_t *o, uint16_t n, uint32_t v) {
 }
 
 // Reply (big-endian), the research reply's layout so its pages read it, with mode 9's parts zero:
-//   version u8 (1), active slot u8, default preset u8, 0 u8,
+//   version u8 (1), active slot u8, the active slot's default preset u8, 0 u8,
 //   drive requested u8, drive active u8 (0 LF_MOD, 1 U1), trim requested s16, trim applied s16, frame ticks u32,
 //   14 u8 + 14 zero bytes,
 //   then per slot (8 x 18 bytes): stored preset u8 (0xFF unset), preset in use u8, the slot's LF type u16,
@@ -109,7 +118,7 @@ uint16_t lf_fsk_preset_command(const uint8_t *req, uint16_t len, uint8_t *o, uin
     uint16_t n = 0;
     o[n++] = PRESET_REPLY_VERSION;
     o[n++] = tag_emulation_get_slot();
-    o[n++] = LF_FSK_DEFAULT_PRESET;
+    o[n++] = lf_fsk_default_preset(tag_emulation_get_slot());  // the active slot's
     o[n++] = 0;
     lf_tag_em_fsk_state_t st;
     lf_tag_em_fsk_state(&st);
