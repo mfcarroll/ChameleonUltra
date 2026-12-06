@@ -6768,9 +6768,7 @@ def _hitag2_print_pages(pages: bytes):
         )
     config = pages[12]
     mode = "crypto" if config & 0x08 else "password"
-    print(
-        f"   Config 0x{config:02X}: {mode} mode. The emulation answers password mode only."
-    )
+    print(f"   Config 0x{config:02X}: {mode} mode (bit 3)")
 
 
 def _hex_arg(value: str, nbytes: int, name: str) -> bytes:
