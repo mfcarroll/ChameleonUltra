@@ -1,12 +1,19 @@
-// Hitag 2 in password mode, as an interactive engine module.
+// Hitag 2 in password mode and crypto mode, as an interactive engine module.
 //
 // The reader codes its bits by pulse length (a 0 is 20 carrier periods from gap to gap, a 1 is 30) and ends each
 // command with a stop gap, so a command of n bits is n + 1 gaps and the engine's standard decode gives the n bits. The
 // tag answers in Manchester at RF/32, behind five start-of-frame ones.
 //
-// The exchange: START_AUTH (5 bits, 11000) gets the UID. The reader then sends its 32-bit password. If it matches
-// page 1, the tag answers with page 3 (the configuration byte and the tag password) and then serves READ PAGE commands
-// (10 bits). Crypto mode and writes are not handled.
+// The exchange: START_AUTH (5 bits, 11000) gets the UID. In password mode the reader then sends its 32-bit password.
+// If it matches page 1, the tag answers with page 3 (the configuration byte and the tag password) and then serves READ
+// PAGE commands (10 bits). Writes are not handled.
+//
+// Bit 3 of the configuration byte (page 3's first byte) selects crypto mode, as on a genuine tag: 0x06 is password
+// mode, 0x0E crypto. In crypto mode the reader answers the UID with 64 bits: a nonce, then the first 32 bits of the
+// keystream inverted. The keystream is the Hitag 2 cipher's (lf_ia_hitag2_cipher.h) from the key (page 2's last two
+// bytes, then page 1), the UID and the nonce. If the 32 bits match, the tag answers with page 3 and serves READ PAGE,
+// and from then on every command and every answer is XORed with the keystream, bit by bit, in the order sent. A crypto
+// tag ignores a 32-bit password, and a password tag ignores 64 bits, as the Proxmark3's simulated tag does.
 //
 // The HT2 datasheet (rev 2.1, 4.2.2) says a second START_AUTH resets the tag's state machine, so a genuine tag
 // answers only every second one. With LF_IA_MODE_ALT_PROTOCOL the module does the same: a START_AUTH that arrives
@@ -16,6 +23,8 @@
 #include "lf_ia_hitag2.h"
 
 #include <string.h>
+
+#include "lf_ia_hitag2_cipher.h"
 
 #define HT2_EOF_US    (300u)   // longer than a 1 bit's field-on time (30 - 6 periods, 192 µs)
 // Carrier periods from the end of the reader's stop gap to the start of the answer. Shorter than the datasheet's
@@ -33,6 +42,10 @@ typedef enum {
 
 static uint8_t m_pages[LF_HITAG2_DATA_SIZE];
 static ht2_state_t m_state;
+static bool m_crypto;  // authenticated in crypto mode: commands and answers go through m_cipher
+static lf_ia_ht2_cipher_t m_cipher;
+
+#define HT2_CONFIG_CRYPTO (0x08u)  // in page 3's first byte
 
 static uint32_t bits_value(const uint8_t *bits, size_t first, size_t n) {
     uint32_t v = 0;
@@ -64,14 +77,36 @@ static lf_ia_verdict_t answer(lf_ia_response_t *rsp, uint32_t value) {
     return LF_IA_RESPOND;
 }
 
+static void reset(void) {
+    m_state = HT2_IDLE;
+    m_crypto = false;
+}
+
 static void field_on(void *ctx) {
     (void)ctx;
-    m_state = HT2_IDLE;
+    reset();
 }
 
 static void field_off(void *ctx) {
     (void)ctx;
-    m_state = HT2_IDLE;
+    reset();
+}
+
+static bool crypto_tag(void) {
+    return (m_pages[12] & HT2_CONFIG_CRYPTO) != 0;
+}
+
+// The key, page 2's last two bytes then page 1, as lf_ia_hitag2_cipher.h takes it.
+static uint64_t key48(void) {
+    return (uint64_t)m_pages[10] << 40 | (uint64_t)m_pages[11] << 32 | page(1);
+}
+
+// An answer, enciphered once crypto mode has authenticated.
+static lf_ia_verdict_t answer_page(lf_ia_response_t *rsp, uint32_t value) {
+    if (m_crypto) {
+        value ^= lf_ia_ht2_cipher_bits(&m_cipher, 32);
+    }
+    return answer(rsp, value);
 }
 
 static lf_ia_verdict_t on_command(void *ctx, const lf_ia_command_t *cmd, lf_ia_response_t *rsp) {
@@ -80,21 +115,38 @@ static lf_ia_verdict_t on_command(void *ctx, const lf_ia_command_t *cmd, lf_ia_r
         return LF_IA_IGNORE;
     }
 
-    // A Hitag 2 reader frame is 5, 10, 32 or 64 bits. Other lengths are noise, and must not move the state.
+    // A Hitag 2 reader frame is 5, 10, 32 or 64 bits. Other lengths are noise, and must not move the state (nor, in
+    // crypto mode, the cipher).
     switch (cmd->n_bits) {
         case 5:
             if (bits_value(cmd->bits, 0, 5) != 0x18u) {  // START_AUTH, 11000
                 return LF_IA_IGNORE;
             }
             if ((cmd->mode & LF_IA_MODE_ALT_PROTOCOL) && m_state != HT2_IDLE) {
-                m_state = HT2_IDLE;
+                reset();
                 return LF_IA_IGNORE;
             }
+            reset();  // START_AUTH is always in the clear, and ends a crypto session
             m_state = HT2_UID_SENT;
             return answer(rsp, page(0));
 
+        case 64: {
+            if (m_state != HT2_UID_SENT || !crypto_tag()) {
+                return LF_IA_IGNORE;
+            }
+            const uint32_t nonce = bits_value(cmd->bits, 0, 32);
+            lf_ia_ht2_cipher_init(&m_cipher, key48(), page(0), nonce);
+            if (bits_value(cmd->bits, 32, 32) != ~lf_ia_ht2_cipher_bits(&m_cipher, 32)) {
+                reset();
+                return LF_IA_IGNORE;
+            }
+            m_state = HT2_AUTHENTICATED;
+            m_crypto = true;
+            return answer_page(rsp, page(3));
+        }
+
         case 32:
-            if (m_state != HT2_UID_SENT) {
+            if (m_state != HT2_UID_SENT || crypto_tag()) {
                 return LF_IA_IGNORE;
             }
             if (bits_value(cmd->bits, 0, 32) != page(1)) {
@@ -108,17 +160,22 @@ static lf_ia_verdict_t on_command(void *ctx, const lf_ia_command_t *cmd, lf_ia_r
             if (m_state != HT2_AUTHENTICATED) {
                 return LF_IA_IGNORE;
             }
-            // READ PAGE is 11 nnn 00 ~nnn, and READ PAGE INVERTED is 01 nnn 10 ~nnn.
-            const uint32_t op = bits_value(cmd->bits, 0, 2) << 2 | bits_value(cmd->bits, 5, 2);
-            const uint32_t n = bits_value(cmd->bits, 2, 3);
-            if (bits_value(cmd->bits, 7, 3) != (~n & 7u)) {
+            // READ PAGE is 11 nnn 00 ~nnn, and READ PAGE INVERTED is 01 nnn 10 ~nnn. In crypto mode every command
+            // takes its 10 bits of keystream, answered or not, as a genuine tag's cipher clocks on each bit received.
+            uint32_t v = bits_value(cmd->bits, 0, 10);
+            if (m_crypto) {
+                v ^= lf_ia_ht2_cipher_bits(&m_cipher, 10);
+            }
+            const uint32_t op = (v >> 8) << 2 | ((v >> 3) & 3u);
+            const uint32_t n = (v >> 5) & 7u;
+            if ((v & 7u) != (~n & 7u)) {
                 return LF_IA_IGNORE;
             }
             if (op == 0xCu) {
-                return answer(rsp, page(n));
+                return answer_page(rsp, page(n));
             }
             if (op == 0x6u) {
-                return answer(rsp, ~page(n));
+                return answer_page(rsp, ~page(n));
             }
             return LF_IA_IGNORE;
         }
@@ -147,6 +204,6 @@ static const lf_ia_module_t m_hitag2 = {
 
 const lf_ia_module_t *lf_ia_hitag2_load(const uint8_t *pages) {
     memcpy(m_pages, pages, sizeof(m_pages));
-    m_state = HT2_IDLE;
+    reset();
     return &m_hitag2;
 }

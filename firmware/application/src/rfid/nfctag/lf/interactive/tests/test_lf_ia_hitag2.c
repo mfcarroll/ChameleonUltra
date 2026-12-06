@@ -1,9 +1,11 @@
 // Host test for the Hitag 2 module: reader commands go in as gap intervals, through the engine's standard decode.
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "../lf_ia_hitag2.h"
+#include "../lf_ia_hitag2_cipher.h"
 
 static int m_failed = 0;
 static int m_checks = 0;
@@ -59,6 +61,82 @@ static uint32_t payload(const lf_ia_response_t *rsp) {
 static uint32_t read_cmd(uint32_t n, int inverted) {
     const uint32_t a = inverted ? 1u : 3u, b = inverted ? 2u : 0u;
     return a << 8 | n << 5 | b << 3 | (~n & 7u);
+}
+
+// Crypto mode, with the reader's side from this cipher. tests/test_lf_ia_hitag2_pm3.c runs the reader's side from the
+// Proxmark3's own.
+static void test_crypto(void) {
+    // The cipher's published vector (hitag2_crypto.c in the Proxmark3, from I.C. Wiener's): key "ONMIKR", serial
+    // 49435769, nonce 656E4572, and the first 16 bytes of keystream.
+    static const uint32_t KS[4] = {0xD7237FCEu, 0x8CD037A9u, 0x5749C1E6u, 0x48008AB6u};
+    lf_ia_ht2_cipher_t c;
+    lf_ia_ht2_cipher_init(&c, 0x4F4E4D494B52ull, 0x49435769u, 0x656E4572u);
+    for (size_t i = 0; i < 4; i++) {
+        const uint32_t k = lf_ia_ht2_cipher_bits(&c, 32);
+        CHECK(k == KS[i], "keystream word %zu: %08X, want %08X", i, k, KS[i]);
+    }
+    lf_ia_ht2_cipher_init(&c, 0x4F4E4D494B52ull, 0x49435769u, 0x656E4572u);
+    uint32_t a = lf_ia_ht2_cipher_bits(&c, 10) << 22;
+    a |= lf_ia_ht2_cipher_bits(&c, 22);
+    CHECK(a == KS[0], "10 bits then 22 give the same keystream");
+
+    // A crypto tag: configuration 0x0E, the key "ONMIKR" in page 1 and page 2's last two bytes, the UID of the vector
+    static const uint8_t CPAGES[LF_HITAG2_DATA_SIZE] = {
+        0x49, 0x43, 0x57, 0x69, 0x4D, 0x49, 0x4B, 0x52, 0x00, 0x00, 0x4F, 0x4E, 0x0E, 0x0E, 0x0F, 0x10,
+        0x04, 0x04, 0x04, 0x04, 0x05, 0x05, 0x05, 0x05, 0x06, 0x06, 0x06, 0x06, 0x07, 0x07, 0x07, 0x07,
+    };
+    const lf_ia_module_t *m = lf_ia_hitag2_load(CPAGES);
+    lf_ia_response_t rsp;
+    m->field_on(m->ctx);
+    const uint32_t nonce = 0x656E4572u;
+    const uint64_t auth = (uint64_t)nonce << 32 | (uint32_t)~KS[0];
+    CHECK(send(m, auth, 64, &rsp) == LF_IA_IGNORE, "crypto: authentication before START_AUTH");
+    CHECK(send(m, 0x18, 5, &rsp) == LF_IA_RESPOND && payload(&rsp) == 0x49435769u, "crypto: START_AUTH gives the UID");
+    CHECK(send(m, 0x4D494B52u, 32, &rsp) == LF_IA_IGNORE, "crypto: a 32-bit password is ignored");
+    CHECK(send(m, auth ^ 1u, 64, &rsp) == LF_IA_IGNORE, "crypto: a wrong authenticator");
+    CHECK(send(m, auth, 64, &rsp) == LF_IA_IGNORE, "crypto: the right one after a wrong one needs START_AUTH");
+    CHECK(send(m, 0x18, 5, &rsp) == LF_IA_RESPOND, "crypto: START_AUTH");
+    CHECK(send(m, auth, 64, &rsp) == LF_IA_RESPOND && payload(&rsp) == (0x0E0E0F10u ^ KS[1]),
+          "crypto: authentication gives page 3, enciphered");
+    // The reader's cipher, in step with the tag's: past the authenticator and page 3
+    lf_ia_ht2_cipher_t r;
+    lf_ia_ht2_cipher_init(&r, 0x4F4E4D494B52ull, 0x49435769u, nonce);
+    lf_ia_ht2_cipher_bits(&r, 32);
+    lf_ia_ht2_cipher_bits(&r, 32);
+    for (uint32_t n = 0; n < 8; n++) {
+        const uint32_t want = (uint32_t)CPAGES[4 * n] << 24 | CPAGES[4 * n + 1] << 16 | CPAGES[4 * n + 2] << 8 |
+                              CPAGES[4 * n + 3];
+        const int inv = n & 1u;
+        const uint32_t cmd = read_cmd(n, inv) ^ lf_ia_ht2_cipher_bits(&r, 10);
+        const lf_ia_verdict_t v = send(m, cmd, 10, &rsp);
+        const uint32_t got = payload(&rsp) ^ lf_ia_ht2_cipher_bits(&r, 32);
+        CHECK(v == LF_IA_RESPOND && got == (inv ? ~want : want), "crypto: read page %u%s", n, inv ? " inverted" : "");
+    }
+    // A command in the clear deciphers to something else, but still takes its keystream (and an answer's, if the
+    // result happens to be a read)
+    lf_ia_ht2_cipher_t peek = r;
+    const uint32_t d = read_cmd(4, 0) ^ lf_ia_ht2_cipher_bits(&peek, 10);
+    const uint32_t dn = (d >> 5) & 7u, dop = (d >> 8) << 2 | ((d >> 3) & 3u);
+    const bool reads = (d & 7u) == (~dn & 7u) && (dop == 0xCu || dop == 0x6u);
+    const lf_ia_verdict_t v = send(m, read_cmd(4, 0), 10, &rsp);
+    CHECK(v == (reads ? LF_IA_RESPOND : LF_IA_IGNORE), "crypto: a read in the clear deciphers as the reader's would");
+    lf_ia_ht2_cipher_bits(&r, 10);
+    if (reads) {
+        lf_ia_ht2_cipher_bits(&r, 32);
+    }
+    CHECK(send(m, read_cmd(5, 0) ^ lf_ia_ht2_cipher_bits(&r, 10), 10, &rsp) == LF_IA_RESPOND &&
+          (payload(&rsp) ^ lf_ia_ht2_cipher_bits(&r, 32)) == 0x05050505u, "crypto: in step after it");
+    CHECK(send(m, 0x18, 5, &rsp) == LF_IA_RESPOND && payload(&rsp) == 0x49435769u,
+          "crypto: START_AUTH in the clear ends the session");
+    CHECK(send(m, read_cmd(4, 0) ^ 0x155u, 10, &rsp) == LF_IA_IGNORE, "crypto: no reads after START_AUTH");
+
+    // A password tag ignores a crypto authentication
+    m = lf_ia_hitag2_load(PAGES);
+    m->field_on(m->ctx);
+    CHECK(send(m, 0x18, 5, &rsp) == LF_IA_RESPOND, "password tag: START_AUTH");
+    CHECK(send(m, auth, 64, &rsp) == LF_IA_IGNORE, "password tag: 64 bits are ignored");
+    CHECK(send(m, 0x0A0B0C0D, 32, &rsp) == LF_IA_RESPOND && payload(&rsp) == 0x060E0F10, "password tag: password");
+    m->field_off(m->ctx);
 }
 
 int main(void) {
@@ -126,6 +204,8 @@ int main(void) {
               "same-bit password %08X gives page 3", SAME[i]);
         m->field_off(m->ctx);
     }
+
+    test_crypto();
 
     printf("%d checks, %d failed\n", m_checks, m_failed);
     return m_failed ? 1 : 0;

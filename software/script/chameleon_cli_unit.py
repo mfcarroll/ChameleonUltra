@@ -6751,8 +6751,8 @@ class LFADCGenericRead(ReaderRequiredUnit):
 # Page 2 is not used in password mode. In crypto mode its last two bytes and page 1 hold the 48-bit key.
 HITAG2_PAGE_NAMES = (
     "UID",
-    "Password (reader's)",
-    "Key, high bytes (crypto mode only)",
+    "Password (reader's); crypto: key bytes 3-6",
+    "Crypto: key bytes 1-2 (last two bytes)",
     "Config + tag password",
     "User",
     "User",
@@ -6848,9 +6848,15 @@ class LFHitag2Econfig(SlotIndexArgsAndGoUnit):
             "--pwd", metavar="<hex8>", help="page 1, the password the reader must send"
         )
         parser.add_argument(
+            "--key",
+            metavar="<hex12>",
+            help="crypto mode: the 48-bit key, in the order the Proxmark3 takes it (lf hitag -k): its first two bytes "
+            "go in page 2's last two bytes, the other four in page 1",
+        )
+        parser.add_argument(
             "--config",
             metavar="<hex2>",
-            help="the configuration byte, page 3's first byte",
+            help="the configuration byte, page 3's first byte: 06 password mode, 0E crypto mode",
         )
         parser.add_argument(
             "--tag-pwd",
@@ -6886,6 +6892,11 @@ class LFHitag2Econfig(SlotIndexArgsAndGoUnit):
             changed = True
         if args.pwd is not None:
             pages[4:8] = _hex_arg(args.pwd, 4, "--pwd")
+            changed = True
+        if args.key is not None:
+            key = _hex_arg(args.key, 6, "--key")
+            pages[10:12] = key[0:2]
+            pages[4:8] = key[2:6]
             changed = True
         if args.config is not None:
             pages[12:13] = _hex_arg(args.config, 1, "--config")
