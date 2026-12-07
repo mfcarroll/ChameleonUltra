@@ -375,11 +375,15 @@ static struct {
 } m_u1;
 // Test only, in RAM, all off at a restart; set by 3130 request 0x50. phase_start: a field whose quick learn measured the
 // reader's carrier phase starts its first burst offset ticks after a carrier crest (ql_phase_note()). step: each timed
-// restart lands step ticks after the in-phase start, so one long field plays at every phase in turn.
+// restart lands step ticks after the in-phase start, so one long field plays at every phase in turn. short16: the phase
+// comes from the first short16 x 16 samples of the capture only (0: the whole stretch the fit used). every_field: a
+// learned quick-learn slot measures at every field's start, as LF_FSK_RECHECK does, with no pulse skip.
 static struct {
     bool phase_start;
     uint8_t offset;
     uint8_t step;
+    uint8_t short16;
+    bool every_field;
 } m_u1_test;
 // The last measurement's carrier crest on the U1 count, for the field it was taken in
 static struct {
@@ -1334,8 +1338,8 @@ static bool ql_field_start(void) {
     m_ql_field_t0 = app_timer_cnt_get();
     uint8_t flags = FL_TRIM_ONLY | FL_QUICK;
     bool measure = !e->learned;
-    if (e->learned && (m_fsk_preset & LF_FSK_RECHECK)) {
-        if (ql_pulsed()) {
+    if (e->learned && ((m_fsk_preset & LF_FSK_RECHECK) || m_u1_test.every_field)) {
+        if (ql_pulsed() && !m_u1_test.every_field) {
             fl_end_flag(FL_END_PULSE_SKIP);
         } else {
             m_ql_recheck = true;
@@ -1492,7 +1496,8 @@ static bool ql_measure(uint32_t want, uint32_t min_n, int32_t *ppm10, int16_t *s
     }
     *snr10 = (int16_t)lrintf(snr * 10.0f);
     if (timed) {
-        ql_phase_note(t0, m_ql_cap, at, n, a);
+        const uint32_t short_n = m_u1_test.short16 * 16u;
+        ql_phase_note(t0, m_ql_cap, at, short_n != 0 && short_n < n ? short_n : n, a);
     }
     return true;
 }
@@ -1751,11 +1756,13 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
         lf_tag_em_quick_clear();
     } else if (len == 3 && req[0] == 0x0F) {
         m_ql_offset_ppm10 = (int16_t)((req[1] << 8) | req[2]);  // applies from the next field
-    } else if (len == 4 && req[0] == 0x50) {
+    } else if (len == 6 && req[0] == 0x50) {
         // Test only: m_u1_test, from the next field
         m_u1_test.phase_start = req[1] != 0;
         m_u1_test.offset = req[2];
         m_u1_test.step = req[3];
+        m_u1_test.short16 = req[4];
+        m_u1_test.every_field = req[5] != 0;
         memset(&m_u1_dbg, 0, sizeof(m_u1_dbg));
     }
     uint16_t n = 0;
@@ -1807,6 +1814,8 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
     n = put_u16(o, n, m_u1_dbg.ahead10);
     n = put_u16(o, n, (uint16_t)(m_ql_phase.ok ? lround(m_ql_phase.period * 100.0) : 0));
     n = put_u16(o, n, (uint16_t)m_u1.lag);
+    o[n++] = m_u1_test.short16;
+    o[n++] = m_u1_test.every_field;
     return n;
 }
 
