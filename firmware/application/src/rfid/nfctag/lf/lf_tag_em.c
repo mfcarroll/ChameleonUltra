@@ -366,9 +366,12 @@ static void watch_init(void) {
 #define U1_CC_SAMPLE NRF_TIMER_CC_CHANNEL3  // the SAADC's capture starts here (u1_capture(), ql_measure())
 // u1_restart() picks the first start at least this far ahead of the count it reads, so it can arm the start in time
 #define U1_ARM_TICKS (2u * LF_FSK_TICKS_PER_CYCLE)
-// The same for a start from a crest. Its double arithmetic runs in software (the FPU is single precision) and takes
-// longer than U1_ARM_TICKS.
+// The same for a field's first burst from a crest. Its double arithmetic runs in software (the FPU is single precision)
+// and takes longer than U1_ARM_TICKS. A later burst's start is worked out during the wait before the field check
+// (u1_plan()), so only arming is left after it.
 #define U1_CREST_ARM_TICKS (8u * LF_FSK_TICKS_PER_CYCLE)
+// The field check after the wait: is_lf_field_exists()'s 30 us and the PWM handler's own time
+#define U1_CHECK_US 40u
 // The PPI start and the STOPPED capture lag the waveform by a fixed count. A measured lag outside this isn't used.
 #define U1_LAG_MAX 1023
 static struct {
@@ -379,6 +382,12 @@ static struct {
     nrf_ppi_channel_t sample; // compare U1_CC_SAMPLE -> SAADC SAMPLE
     bool armed;               // the start channel is on, and the next burst starts or started at start_cc
     uint32_t t_on;            // the count when the field started
+    bool plan_ok;             // u1_plan() has the next burst's start
+    double plan_slot;         // ... at this count, or a whole number of plan_period later
+    double plan_period;
+    uint32_t plan_periods;    // ... that many of the reader's carrier periods after the last burst's end
+    bool plan_phased;         // ... from a crest
+    int32_t plan_shift16;     // ... which asked for this move against the last burst's phase, in sixteenths of a tick
     uint32_t walk;            // test only: m_u1_test.step times the bursts restarted in this field
     uint32_t start_cc;        // the count that starts that burst
     uint32_t burst_ticks;     // the length of that burst
@@ -395,7 +404,7 @@ static struct {
 #define LF_U1_PHASE_OFFSET 48
 #define LF_U1_START_SETTLE_US 300  // LF_MOD on before the capture at a field's start
 #define LF_U1_START_N 64           // that capture: 0.63 ms
-#define LF_U1_RING_US 200          // LF_MOD on after a burst before the dump's capture: U1's own ring dies away first
+#define LF_U1_RING_US 150          // LF_MOD on after a burst before the dump's capture: U1's own ring dies away first
 #define LF_U1_GAP_N 32             // the dump's capture: 0.31 ms
 // A later burst follows its dump's crest only if that moves its start this little from the last burst's phase, in
 // sixteenths of a tick. In a steady field the crests move a start by 1.5 ticks at most and correct the trim's drift. A
@@ -417,7 +426,9 @@ static struct {
     uint8_t step;
     bool offset_set;
     uint8_t offset;
-    uint8_t off;  // bit 0: no capture at a field's start; bit 1: none in the dump; bit 2: a later burst ignores its crest
+    // bit 0: no capture at a field's start; bit 1: none in the dump; bit 2: a later burst ignores its crest;
+    // bit 3: a later burst starts in phase with the last, moved by its crest 1 tick at most
+    uint8_t off;
 } m_u1_test;
 // Test only, read through 3130: captures that placed a crest and those that didn't, and the last and longest delay from
 // a field's start to its first burst, in microseconds
@@ -428,6 +439,10 @@ static struct {
     uint16_t first_max_us;
 } m_u1_dbg;
 static bool u1_capture(uint32_t n, double period);
+static bool u1_capture_into(int16_t *buf, uint32_t n, uint32_t *t0);
+static void u1_crest(const int16_t *x, uint32_t n, uint32_t t0, double period);
+static inline void ql_count(uint16_t *c);
+static int16_t m_u1_cap[LF_U1_START_N];  // the captures at a field's start and in each dump
 static double u1_period(void);
 static void fl_u1_restart(uint32_t periods, bool phased, int32_t shift16);
 static void lf_play(void);
@@ -556,11 +571,11 @@ static double u1_phase_slot(uint32_t earliest) {
     return from + ceil(((double)earliest - from) / p) * p;
 }
 
-// Arms a start at slot, a count from u1_phase_slot(), or a whole number of periods later if the count passes it first
-static uint32_t u1_arm_slot(double slot) {
+// Arms a start at slot, or a whole number of periods later if the count passes it first
+static uint32_t u1_arm_slot(double slot, double period) {
     uint32_t cc = (uint32_t)llround(slot);
     while (!u1_arm_try(cc)) {
-        slot += m_u1_phase.period;
+        slot += period;
         cc = (uint32_t)llround(slot);
     }
     return cc;
@@ -580,7 +595,7 @@ static void u1_start_first(void) {
         u1_arm_begin();
         const uint32_t soon = u1_now() + U1_CREST_ARM_TICKS;
         const uint32_t min = (int32_t)(soon - (m_u1.t_on + delay)) > 0 ? soon : m_u1.t_on + delay;
-        cc = u1_arm_slot(u1_phase_slot(min));
+        cc = u1_arm_slot(u1_phase_slot(min), m_u1_phase.period);
         u1_arm_done(cc);
     }
     const uint32_t us = (cc - m_u1.t_on) / U1_TICKS_US;
@@ -590,52 +605,59 @@ static void u1_start_first(void) {
     }
 }
 
-// Starts the next U1 burst at the phase the dump's capture gave, else a whole number of the reader's carrier periods
-// after the last one ended, as if it had played on
-static void u1_restart(void) {
-    m_fl_pause = FL_END_OTHER;
+// Works out the next burst's start, while pwm_handler() waits before its field check: at the phase the dump's crest
+// gives, else a whole number of the reader's carrier periods after the last burst ended, as if it had played on. The
+// start is at or after earliest.
+static void u1_plan(uint32_t earliest) {
+    m_u1.plan_ok = false;
     fsk_sync();
     const uint32_t frame = m_fsk_frame_ticks;
     const uint32_t nominal = (uint32_t)((int32_t)frame + m_fsk_trim_act);  // whole carrier cycles
     if (!m_u1.ready || frame == 0) {
-        lf_play();
         return;
     }
     // Where the last burst's waveform ended, on the count that U1_CC_START compares
     const uint32_t base = nrf_timer_cc_read(U1_TIMER, U1_CC_STOP) - (uint32_t)m_u1.lag;
-    u1_arm_begin();
-    m_u1.walk += m_u1_test.step;
-    uint32_t cc, periods = 0;
-    int32_t shift16 = 0;
-    bool phased = false;
+    const uint32_t periods = u1_periods(base, earliest - U1_ARM_TICKS, frame, nominal);
+    const double period = (double)LF_FSK_TICKS_PER_CYCLE * frame / nominal;
+    const double in_phase = (double)base + (double)periods * period;
+    double move = 0.0;
+    m_u1.plan_phased = false;
+    m_u1.plan_shift16 = 0;
     if (m_u1_phase.ok) {
-        const uint32_t now = u1_now();
-        const double slot = u1_phase_slot(now + U1_CREST_ARM_TICKS);
-        // How far the crest moved the start from the last burst's phase, within half a period
-        periods = u1_periods(base, now, frame, nominal);
-        const uint32_t in_phase =
-            base + (uint32_t)(((uint64_t)periods * LF_FSK_TICKS_PER_CYCLE * frame + nominal / 2u) / nominal);
-        double d = fmod(slot - (double)in_phase, m_u1_phase.period);
+        // How far the crest moves the start from the last burst's phase, within half a period
+        double d = fmod(u1_phase_slot(earliest) - in_phase, m_u1_phase.period);
         if (d > m_u1_phase.period / 2.0) {
             d -= m_u1_phase.period;
         } else if (d < -m_u1_phase.period / 2.0) {
             d += m_u1_phase.period;
         }
-        shift16 = (int32_t)lround(d * 16.0);
-        phased = labs(shift16) <= LF_U1_SHIFT_MAX16;
+        m_u1.plan_shift16 = (int32_t)lround(d * 16.0);
+        if (m_u1_test.off & 8u) {
+            move = d > 1.0 ? 1.0 : d < -1.0 ? -1.0 : d;
+            m_u1.plan_phased = true;
+        } else if (labs(m_u1.plan_shift16) <= LF_U1_SHIFT_MAX16) {
+            move = d;
+            m_u1.plan_phased = true;
+        }
     }
-    if (phased) {
-        cc = u1_arm_slot(u1_phase_slot(u1_now() + U1_CREST_ARM_TICKS) + m_u1.walk);
-    } else {
-        do {
-            periods = u1_periods(base, u1_now(), frame, nominal);
-            cc = base + (uint32_t)(((uint64_t)periods * LF_FSK_TICKS_PER_CYCLE * frame + nominal / 2u) / nominal) +
-                 m_u1.walk;
-        } while (!u1_arm_try(cc));
+    m_u1.walk += m_u1_test.step;
+    m_u1.plan_slot = in_phase + move + m_u1.walk;
+    m_u1.plan_period = period;
+    m_u1.plan_periods = periods;
+    m_u1.plan_ok = true;
+}
+
+// Starts the next U1 burst where u1_plan() put it
+static void u1_restart(void) {
+    m_fl_pause = FL_END_OTHER;
+    if (!m_u1.plan_ok) {
+        lf_play();
+        return;
     }
-    u1_arm_done(cc);
-    fl_u1_restart((uint32_t)((double)(cc - base) * nominal / ((double)LF_FSK_TICKS_PER_CYCLE * frame)), phased,
-                  shift16);
+    u1_arm_begin();
+    u1_arm_done(u1_arm_slot(m_u1.plan_slot, m_u1.plan_period));
+    fl_u1_restart(m_u1.plan_periods, m_u1.plan_phased, m_u1.plan_shift16);
 }
 
 // Plays the waveform: without a break while the watch is trusted, else in bursts with a field check after each. U1
@@ -793,18 +815,22 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
         const uint32_t t_dump = u1_now();
         nrf_gpio_pin_set(LF_MOD);
         bsp_delay_us(LF_U1_RING_US);
-        if (!(m_u1_test.off & 2u)) {
-            u1_capture(LF_U1_GAP_N, u1_period());
-        } else {
-            m_u1_phase.ok = false;
-        }
-        if (m_u1_test.off & 4u) {
-            m_u1_phase.ok = false;
-        }
+        uint32_t t0 = 0;
+        const bool captured = !(m_u1_test.off & 2u) && u1_capture_into(m_u1_cap, LF_U1_GAP_N, &t0);
         while (u1_now() - t_dump < LF_U1_DUMP_US * U1_TICKS_US) {
         }
         ANT_NO_MOD();
-        bsp_delay_us(LF_U1_RISE_US);
+        // The crest and the next start, during the wait before the check
+        const uint32_t t_rise = u1_now();
+        m_u1_phase.ok = false;
+        if (captured && !(m_u1_test.off & 4u)) {
+            u1_crest(m_u1_cap, LF_U1_GAP_N, t0, u1_period());
+        } else if (!(m_u1_test.off & 2u)) {
+            ql_count(&m_u1_dbg.misses);
+        }
+        u1_plan(t_rise + (LF_U1_RISE_US + U1_CHECK_US) * U1_TICKS_US + U1_ARM_TICKS);
+        while (u1_now() - t_rise < LF_U1_RISE_US * U1_TICKS_US) {
+        }
         present = is_lf_field_exists();
     } else {
         // let peak detector drain: ~2 ms time constant on LF_RSSI
@@ -1525,8 +1551,6 @@ static void ql_longest_on(const int16_t *x, uint32_t n, uint32_t *at, uint32_t *
     }
 }
 
-static inline void ql_count(uint16_t *c);
-
 // The reader's carrier period in ticks, from the trim in the sequence: a frame of nominal whole carrier cycles plays in
 // m_fsk_frame_ticks ticks
 static double u1_period(void) {
@@ -1545,32 +1569,37 @@ static void u1_crest(const int16_t *x, uint32_t n, uint32_t t0, double period) {
     ql_count(&m_u1_dbg.phases);
 }
 
-// n samples of LF_RSSI at QL_FS, for u1_crest(). The caller holds LF_MOD on. Runs in the LPCOMP and PWM handlers, which
-// the battery timer doesn't interrupt, and puts the SAADC back as it found it. Clears m_u1_phase.ok if it can't take
+// n samples of LF_RSSI at QL_FS into buf, sample 0 at count *t0. The caller holds LF_MOD on. Runs in the LPCOMP and PWM
+// handlers, which the battery timer doesn't interrupt, and puts the SAADC back as it found it. False if it can't take
 // the SAADC or the capture doesn't finish.
-static int16_t m_u1_cap[LF_U1_START_N];
-static bool u1_capture(uint32_t n, double period) {
-    m_u1_phase.ok = false;
-    if (lf_adc_claimed() || m_watch.on || n > LF_U1_START_N) {
-        ql_count(&m_u1_dbg.misses);
+static bool u1_capture_into(int16_t *buf, uint32_t n, uint32_t *t0) {
+    if (lf_adc_claimed() || m_watch.on) {
         return false;
     }
     watch_take_saadc();
     nrf_saadc_continuous_mode_enable(QL_CC);
-    nrf_saadc_buffer_init(m_u1_cap, n);
+    nrf_saadc_buffer_init(buf, n);
     nrf_saadc_event_clear(NRF_SAADC_EVENT_STARTED);
     nrf_saadc_event_clear(NRF_SAADC_EVENT_END);
     nrf_saadc_task_trigger(NRF_SAADC_TASK_START);
     for (int i = 0; i < 1000 && !nrf_saadc_event_check(NRF_SAADC_EVENT_STARTED); i++) {
     }
-    const uint32_t t0 = u1_sample_at();
-    // t0 is still ahead of the count here
-    while (!nrf_saadc_event_check(NRF_SAADC_EVENT_END) && (int32_t)(u1_now() - t0) < (int32_t)((n + 8u) * QL_CC)) {
+    *t0 = u1_sample_at();
+    // *t0 is still ahead of the count here
+    while (!nrf_saadc_event_check(NRF_SAADC_EVENT_END) &&
+           (int32_t)(u1_now() - *t0) < (int32_t)((n + 8u) * QL_CC)) {
     }
     const bool done = nrf_saadc_event_check(NRF_SAADC_EVENT_END);
     nrfx_ppi_channel_disable(m_u1.sample);
     watch_put_saadc();
-    if (!done) {
+    return done;
+}
+
+// A capture of n samples for u1_crest() at period. Sets m_u1_phase, or clears m_u1_phase.ok if the capture fails.
+static bool u1_capture(uint32_t n, double period) {
+    m_u1_phase.ok = false;
+    uint32_t t0;
+    if (n > LF_U1_START_N || !u1_capture_into(m_u1_cap, n, &t0)) {
         ql_count(&m_u1_dbg.misses);
         return false;
     }
