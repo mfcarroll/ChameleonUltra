@@ -356,10 +356,12 @@ static void watch_init(void) {
 // U1's strength depends on its phase against the reader's carrier: a burst at the wrong phase works against the reader's
 // field and plays weak. So each burst starts at a chosen phase (m_u1_phase, below). If a capture finds no crest, a burst
 // starts a whole number of the reader's carrier periods after the last one ended, where the waveform would have been
-// had it played on. TIMER3 counts at 16 MHz from the same clock as the PWM. PPI captures the count when a burst stops
+// had it played on. TIMER1 counts at 16 MHz from the same clock as the PWM. PPI captures the count when a burst stops
 // (U1_CC_STOP) and starts the next burst when the count reaches U1_CC_START. The busy-waits in pwm_handler() and any
 // interrupt during them then don't move the start.
-#define U1_TIMER NRF_TIMER3
+// TIMER1 has the four compare channels U1_CC_* need. Keep U1 off TIMER3: the interactive LF engine and the LF reader's
+// phase timer use it in builds that carry them, and u1_timer_stop() stops the timer at every field's end.
+#define U1_TIMER NRF_TIMER1
 #define U1_CC_START NRF_TIMER_CC_CHANNEL0
 #define U1_CC_STOP NRF_TIMER_CC_CHANNEL1
 #define U1_CC_NOW NRF_TIMER_CC_CHANNEL2
