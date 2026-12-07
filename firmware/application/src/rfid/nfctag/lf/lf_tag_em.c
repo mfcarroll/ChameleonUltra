@@ -357,19 +357,43 @@ static void watch_init(void) {
 #define U1_CC_START NRF_TIMER_CC_CHANNEL0
 #define U1_CC_STOP NRF_TIMER_CC_CHANNEL1
 #define U1_CC_NOW NRF_TIMER_CC_CHANNEL2
+#define U1_CC_SAMPLE NRF_TIMER_CC_CHANNEL3  // test only: quick learn's capture starts here (m_u1_test)
 // u1_restart() picks the first start at least this far ahead of the count it reads, so it can arm the start in time
 #define U1_ARM_TICKS (2u * LF_FSK_TICKS_PER_CYCLE)
 // The PPI start and the STOPPED capture lag the waveform by a fixed count. A measured lag outside this isn't used.
 #define U1_LAG_MAX 1023
 static struct {
     bool ready;               // the PPI channels are allocated and assigned
+    bool running;             // the count runs, from this field's start
     nrf_ppi_channel_t stop;   // PWM0 STOPPED -> capture U1_CC_STOP
     nrf_ppi_channel_t start;  // compare U1_CC_START -> PWM0 SEQSTART[0]
+    nrf_ppi_channel_t sample; // compare U1_CC_SAMPLE -> SAADC SAMPLE
     bool armed;               // the start channel is on, and the next burst starts or started at start_cc
     uint32_t start_cc;        // the count that starts that burst
     uint32_t burst_ticks;     // the length of that burst
     int32_t lag;              // the count from U1_CC_START to the burst's start, plus from its end to U1_CC_STOP
 } m_u1;
+// Test only, in RAM, all off at a restart; set by 3130 request 0x50. phase_start: a field whose quick learn measured the
+// reader's carrier phase starts its first burst offset ticks after a carrier crest (ql_phase_note()). step: each timed
+// restart lands step ticks after the in-phase start, so one long field plays at every phase in turn.
+static struct {
+    bool phase_start;
+    uint8_t offset;
+    uint8_t step;
+} m_u1_test;
+// The last measurement's carrier crest on the U1 count, for the field it was taken in
+static struct {
+    bool ok;
+    double crest;   // a count at which the reader's carrier crests
+    double period;  // the reader's carrier period, in ticks
+} m_ql_phase;
+// Test only, read through 3130: the measurements that gave a phase; how far a field's second crest landed from the
+// first one's, in sixteenths of a tick; how far ahead of the capture's middle the first burst started, in 0.1 ms
+static struct {
+    uint16_t n;
+    int16_t delta16;
+    uint16_t ahead10;
+} m_u1_dbg;
 static void fl_u1_restart(uint32_t periods, bool late);
 static void fl_u1_lag(int32_t lag);
 static void lf_play(void);
@@ -379,21 +403,29 @@ static uint32_t u1_now(void) {
     return nrf_timer_cc_read(U1_TIMER, U1_CC_NOW);
 }
 
-// Starts the count afresh for a field's first burst on U1, which the CPU starts
+// Starts the count for a field's first burst on U1, unless it already runs for this field
 static void u1_timer_start(void) {
     if (!m_u1.ready) {
         APP_ERROR_CHECK(nrfx_ppi_channel_alloc(&m_u1.stop));
         APP_ERROR_CHECK(nrfx_ppi_channel_alloc(&m_u1.start));
+        APP_ERROR_CHECK(nrfx_ppi_channel_alloc(&m_u1.sample));
         APP_ERROR_CHECK(nrfx_ppi_channel_assign(
             m_u1.stop, nrfx_pwm_event_address_get(&m_broadcast, NRF_PWM_EVENT_STOPPED),
             (uint32_t)nrf_timer_task_address_get(U1_TIMER, nrf_timer_capture_task_get(U1_CC_STOP))));
         APP_ERROR_CHECK(nrfx_ppi_channel_assign(
             m_u1.start, (uint32_t)nrf_timer_event_address_get(U1_TIMER, nrf_timer_compare_event_get(U1_CC_START)),
             nrfx_pwm_task_address_get(&m_broadcast, NRF_PWM_TASK_SEQSTART0)));
+        APP_ERROR_CHECK(nrfx_ppi_channel_assign(
+            m_u1.sample, (uint32_t)nrf_timer_event_address_get(U1_TIMER, nrf_timer_compare_event_get(U1_CC_SAMPLE)),
+            nrf_saadc_task_address_get(NRF_SAADC_TASK_SAMPLE)));
         m_u1.ready = true;
     }
     nrfx_ppi_channel_disable(m_u1.start);
     m_u1.armed = false;
+    if (m_u1.running) {
+        return;  // quick learn's capture started the count for this field
+    }
+    m_u1.running = true;
     nrf_timer_task_trigger(U1_TIMER, NRF_TIMER_TASK_STOP);
     nrf_timer_mode_set(U1_TIMER, NRF_TIMER_MODE_TIMER);
     nrf_timer_bit_width_set(U1_TIMER, NRF_TIMER_BIT_WIDTH_32);
@@ -410,7 +442,9 @@ static bool u1_timer_stop(void) {
     }
     nrfx_ppi_channel_disable(m_u1.start);
     nrfx_ppi_channel_disable(m_u1.stop);
+    nrfx_ppi_channel_disable(m_u1.sample);
     nrf_timer_task_trigger(U1_TIMER, NRF_TIMER_TASK_STOP);
+    m_u1.running = false;
     const bool pending = m_u1.armed && !nrf_pwm_event_check(m_broadcast.p_registers, NRF_PWM_EVENT_SEQSTARTED0);
     m_u1.armed = false;
     return pending;
@@ -465,7 +499,8 @@ static void u1_restart(void) {
     uint32_t periods = u1_periods(base, now, frame, nominal);
     uint32_t cc;
     for (;;) {
-        cc = base + (uint32_t)(((uint64_t)periods * LF_FSK_TICKS_PER_CYCLE * frame + nominal / 2u) / nominal);
+        cc = base + (uint32_t)(((uint64_t)periods * LF_FSK_TICKS_PER_CYCLE * frame + nominal / 2u) / nominal) +
+             m_u1_test.step;
         nrf_timer_cc_write(U1_TIMER, U1_CC_START, cc);
         now = u1_now();
         if ((int32_t)(cc - now) > 0 || nrf_timer_event_check(U1_TIMER, nrf_timer_compare_event_get(U1_CC_START))) {
@@ -481,6 +516,48 @@ static void u1_restart(void) {
     fl_u1_restart(periods, late);
 }
 
+// Test only (m_u1_test.phase_start): starts quick learn's capture when the count reaches a known value, so its samples
+// fall at known counts. Returns that count.
+static uint32_t u1_sample_at(void) {
+    u1_timer_start();
+    nrf_timer_cc_write(U1_TIMER, U1_CC_SAMPLE, u1_now() - 1u);  // as in u1_restart()
+    nrf_timer_event_clear(U1_TIMER, nrf_timer_compare_event_get(U1_CC_SAMPLE));
+    nrfx_ppi_channel_enable(m_u1.sample);
+    uint32_t t;
+    do {
+        t = u1_now() + U1_ARM_TICKS;
+        nrf_timer_cc_write(U1_TIMER, U1_CC_SAMPLE, t);
+    } while ((int32_t)(t - u1_now()) <= 0 &&
+             !nrf_timer_event_check(U1_TIMER, nrf_timer_compare_event_get(U1_CC_SAMPLE)));
+    return t;
+}
+
+// Test only: starts a field's first burst offset ticks after a crest of the reader's carrier, as the field's last
+// measurement placed it
+static void u1_start_at_phase(void) {
+    const double from = m_ql_phase.crest + m_u1_test.offset, p = m_ql_phase.period;
+    nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, LF_U1_BURST_FRAMES,
+                             NRFX_PWM_FLAG_STOP | NRFX_PWM_FLAG_START_VIA_TASK);
+    nrf_pwm_event_clear(m_broadcast.p_registers, NRF_PWM_EVENT_SEQSTARTED0);
+    nrf_timer_cc_write(U1_TIMER, U1_CC_START, u1_now() - 1u);  // as in u1_restart()
+    nrf_timer_event_clear(U1_TIMER, nrf_timer_compare_event_get(U1_CC_START));
+    nrfx_ppi_channel_enable(m_u1.start);
+    uint32_t cc;
+    for (;;) {
+        const double soon = (double)(u1_now() + U1_ARM_TICKS);
+        cc = (uint32_t)llround(from + ceil((soon - from) / p) * p);
+        nrf_timer_cc_write(U1_TIMER, U1_CC_START, cc);
+        if ((int32_t)(cc - u1_now()) > 0 || nrf_timer_event_check(U1_TIMER, nrf_timer_compare_event_get(U1_CC_START))) {
+            break;
+        }
+    }
+    m_u1.start_cc = cc;
+    m_u1.burst_ticks = LF_U1_BURST_FRAMES * m_fsk_frame_ticks;
+    m_u1.armed = true;
+    const double ahead = ((double)cc - m_ql_phase.crest) / 1600.0;  // 0.1 ms at 16 MHz
+    m_u1_dbg.ahead10 = (uint16_t)(ahead < 0.0 ? 0 : ahead > 65535.0 ? 65535 : lround(ahead));
+}
+
 // Plays the waveform: without a break while the watch is trusted, else in bursts with a field check after each. U1
 // always plays in bursts of LF_U1_BURST_FRAMES.
 static void lf_play(void) {
@@ -489,7 +566,11 @@ static void lf_play(void) {
     if (fsk_on_u1()) {
         watch_stop();
         u1_timer_start();
-        nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, LF_U1_BURST_FRAMES, NRFX_PWM_FLAG_STOP);
+        if (m_u1_test.phase_start && m_ql_phase.ok) {
+            u1_start_at_phase();
+        } else {
+            nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, LF_U1_BURST_FRAMES, NRFX_PWM_FLAG_STOP);
+        }
     } else if (m_watch.trusted && !fsk_flag(LF_FSK_NO_WATCH)) {
         // An even count, so the PWM's loop plays the same frame from both of its sequences
         nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, 2, NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED);
@@ -555,6 +636,7 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
     }
 
     bool measure = false;
+    m_ql_phase.ok = false;
     if (fsk_loaded()) {
         lf_fsk_note_field();
         fl_open();
@@ -1341,6 +1423,28 @@ static void ql_longest_on(const int16_t *x, uint32_t n, uint32_t *at, uint32_t *
     }
 }
 
+// Test only (m_u1_test.phase_start): places the reader's carrier crest on the U1 count from a capture whose sample 0
+// fell at count t0. The line's phase holds at the sample times, and the carrier is QL_FS above the line.
+static void ql_phase_note(uint32_t t0, const int16_t *x, uint32_t at, uint32_t n, float line_hz) {
+    const double period = 16000000.0 / ((double)QL_FS + line_hz);
+    const double mid = (double)t0 + (double)(at + (n - 1u) / 2u) * QL_CC;
+    const double crest = mid - (double)line_phase(x + at, n, line_hz, QL_FS) / 6.283185307179586 * period;
+    if (m_ql_phase.ok) {
+        // Where this crest lands against the field's last one, within half a period
+        double d = fmod(crest - m_ql_phase.crest, period);
+        if (d > period / 2.0) {
+            d -= period;
+        } else if (d < -period / 2.0) {
+            d += period;
+        }
+        m_u1_dbg.delta16 = (int16_t)lround(d * 16.0);
+    }
+    m_ql_phase.ok = true;
+    m_ql_phase.crest = crest;
+    m_ql_phase.period = period;
+    m_u1_dbg.n++;
+}
+
 // One measurement of want samples, in the main loop. False if there was no line to fit.
 static bool ql_measure(uint32_t want, uint32_t min_n, int32_t *ppm10, int16_t *snr10) {
     if (lf_adc_claimed() || m_watch.on) {
@@ -1351,13 +1455,22 @@ static bool ql_measure(uint32_t want, uint32_t min_n, int32_t *ppm10, int16_t *s
     m_ql_len = 0;
     register_lf_adc_callback_input(ql_adc_cb, LF_WATCH_INPUT, NRF_SAADC_ACQTIME_5US);
     nrf_saadc_continuous_mode_enable(QL_CC);
-    nrf_saadc_task_trigger(NRF_SAADC_TASK_SAMPLE);
+    const bool timed = m_u1_test.phase_start && fsk_on_u1();
+    uint32_t t0 = 0;
+    if (timed) {
+        t0 = u1_sample_at();
+    } else {
+        nrf_saadc_task_trigger(NRF_SAADC_TASK_SAMPLE);
+    }
     const uint32_t ms_max = want / 100u + 20u;
     for (uint32_t ms = 0; ms < ms_max && m_ql_len < want; ms++) {
         bsp_delay_ms(1);
         bsp_wdt_feed();
     }
     nrf_saadc_continuous_mode_disable();
+    if (timed) {
+        nrfx_ppi_channel_disable(m_u1.sample);
+    }
     unregister_lf_adc_callback();
     ANT_NO_MOD();
     if (m_ql_len < want) {
@@ -1378,6 +1491,9 @@ static bool ql_measure(uint32_t want, uint32_t min_n, int32_t *ppm10, int16_t *s
         return false;  // further off than the trim reaches: not a reader we can follow, or not a carrier
     }
     *snr10 = (int16_t)lrintf(snr * 10.0f);
+    if (timed) {
+        ql_phase_note(t0, m_ql_cap, at, n, a);
+    }
     return true;
 }
 
@@ -1635,6 +1751,12 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
         lf_tag_em_quick_clear();
     } else if (len == 3 && req[0] == 0x0F) {
         m_ql_offset_ppm10 = (int16_t)((req[1] << 8) | req[2]);  // applies from the next field
+    } else if (len == 4 && req[0] == 0x50) {
+        // Test only: m_u1_test, from the next field
+        m_u1_test.phase_start = req[1] != 0;
+        m_u1_test.offset = req[2];
+        m_u1_test.step = req[3];
+        memset(&m_u1_dbg, 0, sizeof(m_u1_dbg));
     }
     uint16_t n = 0;
     o[n++] = 2;
@@ -1675,6 +1797,16 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
         o[n++] = r->end;
         o[n++] = r->results;
     }
+    // Test only: m_u1_test and m_u1_dbg
+    o[n++] = 0x50;
+    o[n++] = m_u1_test.phase_start;
+    o[n++] = m_u1_test.offset;
+    o[n++] = m_u1_test.step;
+    n = put_u16(o, n, m_u1_dbg.n);
+    n = put_u16(o, n, (uint16_t)m_u1_dbg.delta16);
+    n = put_u16(o, n, m_u1_dbg.ahead10);
+    n = put_u16(o, n, (uint16_t)(m_ql_phase.ok ? lround(m_ql_phase.period * 100.0) : 0));
+    n = put_u16(o, n, (uint16_t)m_u1.lag);
     return n;
 }
 

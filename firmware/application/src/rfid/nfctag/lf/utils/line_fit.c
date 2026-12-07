@@ -222,3 +222,32 @@ float line_fit(const int16_t *x, uint32_t n, uint32_t nfft, float fs, float min_
     *snr_db = 20.0f * log10f(pk / noise);
     return fp;
 }
+
+float line_phase(const int16_t *x, uint32_t n, float f, float fs) {
+    if (n < 2) {
+        return 0.0f;
+    }
+    const float m = mean16(x, n);
+    const float w = 2.0f * PI_F * f / fs, c = (float)((n - 1) / 2);
+    const float hstep = 2.0f * PI_F / (float)(n - 1);
+    float re = 0.0f, im = 0.0f;
+    for (uint32_t i = 0; i < n; i += RESYNC) {
+        // Exact angles every RESYNC samples, rotated in between
+        const float a0 = w * ((float)i - c), h0 = hstep * (float)i;
+        float cr = cosf(a0), ci = sinf(a0), hc = cosf(h0), hs = sinf(h0);
+        const float rr = cosf(w), ri = sinf(w), hr = cosf(hstep), hi = sinf(hstep);
+        const uint32_t e = i + RESYNC < n ? i + RESYNC : n;
+        for (uint32_t k = i; k < e; k++) {
+            const float y = (x[k] - m) * (0.5f - 0.5f * hc);
+            re += y * cr;
+            im -= y * ci;
+            const float t = cr * rr - ci * ri;
+            ci = ci * rr + cr * ri;
+            cr = t;
+            const float u = hc * hr - hs * hi;
+            hs = hs * hr + hc * hi;
+            hc = u;
+        }
+    }
+    return atan2f(im, re);
+}
