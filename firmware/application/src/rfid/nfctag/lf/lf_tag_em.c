@@ -56,10 +56,10 @@ const nrf_pwm_sequence_t *m_pwm_seq = NULL;
 // The PWM base clock currently in use
 static nrf_pwm_clk_t m_pwm_clk = NRF_PWM_CLK_125kHz;
 
-// HID Prox and ioProx play at a 16 MHz base (128 ticks per carrier cycle), so the subcarrier can be trimmed by single
-// ticks to the reader's carrier, on the pin their slot's preset picks (lf_fsk_preset.h). The trim is applied to the
-// sequence only while the PWM is stopped: at pwm_init() and before each lf_play().
-#define IS_FSK_EMU_TYPE(t) ((t) == TAG_TYPE_HID_PROX || (t) == TAG_TYPE_IOPROX)
+// HID Prox, ioProx and Paradox play at a 16 MHz base (128 ticks per carrier cycle), so the subcarrier can be trimmed
+// by single ticks to the reader's carrier, on the pin their slot's preset picks (lf_fsk_preset.h). The trim is
+// applied to the sequence only while the PWM is stopped: at pwm_init() and before each lf_play().
+#define IS_FSK_EMU_TYPE(t) ((t) == TAG_TYPE_HID_PROX || (t) == TAG_TYPE_IOPROX || (t) == TAG_TYPE_PARADOX)
 #define LF_FSK_DRIVE_LFMOD (0u)
 #define LF_FSK_DRIVE_U1 (1u)  // LF_ANT_DRIVER
 static uint8_t m_fsk_preset = LF_FSK_STOCK;  // the active slot's, read when its data loaded
@@ -1059,6 +1059,7 @@ static int lf_tag_data_load(tag_specific_type_t type, tag_data_buffer_t *buffer)
 
     if (type == TAG_TYPE_PARADOX && buffer->length >= LF_PARADOX_TAG_ID_SIZE) {
         m_tag_type = type;
+        fsk_load_preset();
         void *codec = paradox.alloc();
         m_pwm_seq = paradox.modulator(codec, buffer->buffer);
         paradox.free(codec);

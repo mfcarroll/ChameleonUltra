@@ -1,6 +1,6 @@
 #pragma once
 
-// FSK emulation (HID Prox, ioProx) at a 16 MHz PWM base, with a subcarrier trim.
+// FSK emulation (HID Prox, ioProx, Paradox) at a 16 MHz PWM base, with a subcarrier trim.
 //
 // The protocol modulators write each subcarrier period as counter_top = carrier cycles x LF_FSK_TICKS_PER_CYCLE
 // (fc/8 = 1024, fc/10 = 1280) and channel_0 = counter_top / 2, so with no trim the timing is the 125 kHz base's.
