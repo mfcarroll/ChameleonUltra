@@ -1375,7 +1375,7 @@ bool lf_tag_pyramid_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
 #define QL_RECHECK_PPM10 (500)    // 50 ppm: results repeat to about 2 ppm, and one site's readers were 4 apart
 #define QL_HOLD_MS (2000)
 #define QL_PULSE_MAX_MS (300)     // a field this short may be a pulse: the watch takes 100-150 ms to see one end
-#define QL_PULSE_GAP_MS (1000)
+#define QL_PULSE_GAP_MS (2000)    // a pulsed Paradox door reader pauses up to 1.8 s between its groups of pulses
 
 typedef struct {
     int32_t ppm10;       // the reader against 125 kHz on our crystal, x10, if learned
