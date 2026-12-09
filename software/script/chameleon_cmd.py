@@ -1270,25 +1270,47 @@ class ChameleonCMD:
         return resp
 
     @expect_response(Status.SUCCESS)
-    def lf_ia_trace_read(self, first: int = 0):
+    def lf_ia_log_info(self):
         """
-        Read records of the interactive LF exchange trace, from index first (oldest kept is 0).
+        Read the interactive LF exchange log's summary (lf_ia_trace_info_t): its format and state, the
+        current boot and session since the clear, how much the stream holds in flash and RAM, and the
+        engine's counters.
 
-        :return: (records written since the clear, record size, list of raw records, first records kept, current boot)
+        :return: the raw lf_ia_trace_info_t bytes (lf_ia_trace.parse_info turns them into fields)
+        """
+        resp = self.device.send_cmd_sync(Command.LF_IA_LOG_INFO)
+        if resp.status == Status.SUCCESS:
+            resp.parsed = resp.data
+        return resp
+
+    @expect_response(Status.SUCCESS)
+    def lf_ia_log_read(self, offset: int = 0):
+        """
+        Read the interactive LF exchange log's byte stream from an offset. The stream is the saved bytes
+        in flash, then the bytes still in RAM; a byte keeps its offset as it moves from RAM to flash, so
+        reading in pieces gives one consistent stream unless a clear comes between the reads.
+
+        :param offset: the stream offset to read from (0 is the oldest kept byte)
+        :return: (offset, end-of-stream offset, the bytes read here)
         """
         resp = self.device.send_cmd_sync(
-            Command.LF_IA_TRACE_READ, struct.pack(">H", first)
+            Command.LF_IA_LOG_READ, struct.pack("<I", offset)
         )
         if resp.status == Status.SUCCESS:
-            total, size, n, keep, boot = struct.unpack_from("<IHBBH", resp.data)
-            resp.parsed = (
-                total,
-                size,
-                [resp.data[10 + i * size : 10 + (i + 1) * size] for i in range(n)],
-                keep,
-                boot,
-            )
+            got_offset, end = struct.unpack_from("<II", resp.data)
+            resp.parsed = (got_offset, end, resp.data[8:])
         return resp
+
+    def lf_ia_log_read_all(self) -> bytes:
+        """The whole interactive LF exchange log stream, read in pieces (lf_ia_log_read until the end)."""
+        data = b""
+        while True:
+            _, end, chunk = self.lf_ia_log_read(len(data))
+            if not chunk:
+                return data
+            data += chunk
+            if len(data) >= end:
+                return data
 
     @expect_response(Status.SUCCESS)
     def lf_ia_slot_modes(self, modes: list = None):

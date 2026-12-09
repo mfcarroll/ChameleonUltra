@@ -23,6 +23,7 @@ import hardnested_utils
 
 import chameleon_com
 import chameleon_cmd
+import lf_ia_trace
 from chameleon_utils import (
     ArgumentParserNoExit,
     ArgsParserError,
@@ -6901,7 +6902,6 @@ class LFHitag2Econfig(SlotIndexArgsAndGoUnit):
         _hitag2_print_pages(bytes(pages))
 
 
-LF_IA_TRACE_REC = struct.Struct("<BBBBIIIIIIHHHHIHH16s16s96HHHIIIhBBBB")
 LF_IA_MODES = {0: "baseline", 1: "scale"}
 LF_IA_MODE_NAMES = {"baseline": 0, "scale": 1}
 LF_IA_TIMING_BITS = 0x01
@@ -6927,9 +6927,11 @@ LF_IA_DECODES = {
 }
 
 
-def _lf_ia_bits(raw: bytes, n: int) -> str:
-    n = min(n, 8 * len(raw))
-    return "".join("1" if raw[i // 8] >> (7 - i % 8) & 1 else "0" for i in range(n))
+LF_IA_OUTCOMES = {
+    lf_ia_trace.OUTCOME_NONE: "no command",
+    lf_ia_trace.OUTCOME_FAILURE: "not accepted",
+    lf_ia_trace.OUTCOME_SUCCESS: "accepted",
+}
 
 
 @lf_interactive.command("trace")
@@ -6939,89 +6941,81 @@ class LFInteractiveTrace(DeviceRequiredUnit):
         parser.description = (
             "Show the exchange trace of an interactive LF emulation (such as Hitag 2): each reader command with "
             "its decoded bits, what the slot answered and when, grouped by boot and field session, with the "
-            "counters since the last clear. The trace survives sleep. A session with no command only counts in "
-            "the counters. If the trace has filled, it keeps the first 8 records and the latest 40. It shows a "
+            "counters since the last clear. The trace is a byte stream the device keeps in a flash area of its "
+            "own, so it survives sleep. A session with no command only counts in the counters. When the log is "
+            "nearly full it keeps each slot's first success and first failure and drops the rest. It shows a "
             "reader's password in full."
         )
         return parser
 
     def on_exec(self, args: argparse.Namespace):
-        recs, total, keep, boot = [], 0, 0, 0
-        while True:
-            total, size, chunk, keep, boot = self.cmd.lf_ia_trace_read(len(recs))
-            if size != LF_IA_TRACE_REC.size:
-                print(
-                    f"{color_string((CR, 'ERROR'))}: trace record size {size}, this client reads {LF_IA_TRACE_REC.size}"
-                )
-                return
-            if not chunk:
-                break
-            recs += chunk
-        c = self.cmd.lf_ia_counters()
-        print(
-            f" - {c['sessions']} field sessions, {c['commands']} commands, {c['responses']} answered, "
-            f"{c['late']} late, since the clear. This is boot {boot} since the clear."
-        )
-        lost = total - len(recs)
-        if lost > 0:
+        info = lf_ia_trace.parse_info(self.cmd.lf_ia_log_info())
+        if info["format"] != lf_ia_trace.LOG_FORMAT:
             print(
-                f" - {total} records: the first {keep} and the latest {len(recs) - keep} are kept"
+                f"{color_string((CR, 'ERROR'))}: the device's trace format is {info['format']}, "
+                f"this client reads {lf_ia_trace.LOG_FORMAT}"
             )
-        else:
-            print(f" - {total} records")
-        last_session = None
-        for i, raw in enumerate(recs):
-            if lost > 0 and i == keep:
-                print(f"   ... {lost} records overwritten ...")
-                last_session = None
-            v = LF_IA_TRACE_REC.unpack(raw)
-            (
-                kind,
-                verdict,
-                decode,
-                flags,
-                t_us,
-                t_detect,
-                t_ready,
-                t_due,
-                t_tx,
-                t_tx_end,
-            ) = v[:10]
-            n_gaps, n_bits, n_tx_bits = v[10:13]
-            bits, tx_bits = v[17], v[18]
-            rec_boot, session, t_session = v[-10:-7]
-            fc_used, fc_meas, snr10, mstat, mode, slot = v[-7:-1]
-            if (rec_boot, session) != last_session:
-                last_session = (rec_boot, session)
+            return
+        stats = info["stats"]
+        state = lf_ia_trace.LOG_STATES.get(info["state"], info["state"])
+        entries, bad = lf_ia_trace.parse_stream(self.cmd.lf_ia_log_read_all())
+        print(
+            f" - {stats['sessions']} field sessions, {stats['commands']} commands, {stats['responses']} answered, "
+            f"{stats['late']} late, since the clear. This is boot {info['boot']} since the clear."
+        )
+        print(
+            f" - log {state}, {info['saved'] + info['pending']} of {info['capacity']} bytes, "
+            f"{len(entries)} entries"
+        )
+        if info["dropped"] or info["not_kept"]:
+            print(
+                f" - {info['dropped']} entries dropped (buffer full), "
+                f"{info['not_kept']} sessions not kept (log filling)"
+            )
+        if bad:
+            print(f" - {len(bad)} unreadable run(s) in the stream, skipped")
+        for e in entries:
+            self._print_entry(e)
+
+    @staticmethod
+    def _print_entry(e: dict):
+        kind = e["type"]
+        if kind == "firmware":
+            print(f"   firmware {e['version']}")
+        elif kind == "header":
+            print(
+                f"   boot {e['boot']}, field session {e['session']}, field on at {e['t_on_us'] / 1e6:.6f} s, "
+                f"slot {e['slot']}, mode {lf_ia_mode_name(e['mode'])}"
+            )
+        elif kind == "field_off":
+            back = "  (came back)" if e["flags"] & lf_ia_trace.TRF_FIELD_BACK else ""
+            outcome = LF_IA_OUTCOMES.get(e["outcome"], e["outcome"])
+            print(
+                f"   {e['t_us'] / 1e6:12.6f} s  field off, {e['commands']} commands, {outcome}{back}"
+            )
+            if e["fc_measured_dhz"]:
                 print(
-                    f"   boot {rec_boot}, field session {session}, field on at {t_session / 1e6:.6f} s, "
-                    f"slot {slot}, mode {lf_ia_mode_name(mode)}"
+                    f"{'':18}carrier measured {e['fc_measured_dhz'] / 10:.1f} Hz ({e['snr_db10'] / 10:.0f} dB)"
                 )
-            if kind == 2:
+            elif e["meas_status"] != 255:
+                print(f"{'':18}carrier not measured (status {e['meas_status']})")
+        elif kind == "command":
+            line = f"   {e['t_us'] / 1e6:12.6f} s  command, {e['n_gaps']} gaps"
+            if e["decode"] == 0:
+                line += f", {e['n_bits']} bits {e['bits']}"
+            else:
+                line += f", decode: {LF_IA_DECODES.get(e['decode'], e['decode'])}"
+            print(line + f", {LF_IA_VERDICTS.get(e['verdict'], e['verdict'])}")
+            if e["verdict"] == 1:
+                late = color_string((CR, " LATE")) if e["flags"] & lf_ia_trace.CF_LATE else ""
+                sent = f", sent at {e['due'] + e['tx_err']} us" if e["flags"] & lf_ia_trace.CF_TX else ""
                 print(
-                    f"   {t_us / 1e6:12.6f} s  field off"
-                    + ("  (came back)" if flags & 8 else "")
+                    f"{'':18}answer {e['n_tx_bits']} bits {e['tx_bits']}, ready {e['ready']} us "
+                    f"after the command (due {e['due']}){sent}{late}"
                 )
-            elif kind == 3:
-                line = f"   {t_us / 1e6:12.6f} s  command, {n_gaps} gaps"
-                if decode == 0:
-                    line += f", {n_bits} bits {_lf_ia_bits(bits, n_bits)}"
-                else:
-                    line += f", decode: {LF_IA_DECODES.get(decode, decode)}"
-                print(line + f", {LF_IA_VERDICTS.get(verdict, verdict)}")
-                if verdict == 1:
-                    late = color_string((CR, " LATE")) if flags & 1 else ""
-                    print(
-                        f"{'':18}answer {n_tx_bits} bits {_lf_ia_bits(tx_bits, n_tx_bits)}, ready {t_ready - t_us} us "
-                        f"after the command, sent at {t_tx - t_us} us (due {t_due - t_us}){late}"
-                    )
-                    meas = (
-                        f"measured {fc_meas / 10:.1f} Hz ({snr10 / 10:.0f} dB)"
-                        if fc_meas
-                        else "not measured"
-                        + (f" (status {mstat})" if mstat != 255 else "")
-                    )
-                    print(f"{'':18}timed at {fc_used / 10:.1f} Hz, carrier {meas}")
+                meas = "carrier measured" if e["flags"] & lf_ia_trace.CF_MEASURED else "carrier not measured"
+                seen = "" if e["seen"] == 0xFFFF else f", field last seen {e['seen']} us after the command"
+                print(f"{'':18}{meas}{seen}")
 
 
 @lf_interactive.command("timing")

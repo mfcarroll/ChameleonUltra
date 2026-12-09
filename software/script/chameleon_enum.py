@@ -196,6 +196,9 @@ class Command(enum.IntEnum):
     LF_IA_TRACE_CLEAR = 3181
     LF_IA_TUNING = 3184
     LF_IA_SLOT_MODES = 3188
+    LF_IA_LOG_INFO = 3192
+    LF_IA_LOG_READ = 3193
+    LF_IA_LOG_CLEAR = 3194
 
 
 @enum.unique

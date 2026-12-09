@@ -471,7 +471,31 @@ static void test_ram_full_drops(void) {
     assert(p.bad == 0);
 }
 
-int main(void) {
+// Writes a deterministic encoded stream to a file, for the client-side decoder's regression test
+// (software/script/tests/test_lf_ia_trace.py). A clear, then presentations covering a session with no
+// command, a success, and a failure, then everything saved. No field, so no hardware: the bytes are
+// exactly what the firmware would send over USB.
+static int dump_golden(const char *path) {
+    fresh(MAX_FLASH);
+    present(1, NONE);
+    present(2, SUCCESS);
+    present(3, FAILURE);
+    lf_ia_trace_save_all();
+    const uint32_t n = read_all();
+    FILE *f = fopen(path, "wb");
+    if (!f || fwrite(g_stream, 1, n, f) != n) {
+        perror("dump_golden");
+        return 1;
+    }
+    fclose(f);
+    printf("test_lf_ia_trace: wrote %u bytes to %s\n", n, path);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 3 && strcmp(argv[1], "--dump") == 0) {
+        return dump_golden(argv[2]);
+    }
     test_crc();
     test_blank_flash_starts_ready();
     test_saves_in_order_while_quiet();
