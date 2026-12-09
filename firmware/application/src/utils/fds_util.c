@@ -58,6 +58,7 @@ bool fds_read_sync(uint16_t id, uint16_t key, uint16_t *length, uint8_t *buffer)
     fds_flash_record_t  flash_record;   // Pointing to the actual information in Flash
     fds_record_desc_t   record_desc;    // Recorded handle
     if (fds_find_record(id, key, &record_desc)) {
+        bool read_ok = false;
         err_code = fds_record_open(&record_desc, &flash_record);            //Open the record so that it is marked as the open state
         APP_ERROR_CHECK(err_code);
         if (flash_record.p_header->length_words * 4 <= *length) {        // Read the data in Flash here to the given RAM
@@ -65,12 +66,16 @@ bool fds_read_sync(uint16_t id, uint16_t key, uint16_t *length, uint8_t *buffer)
             memcpy(buffer, flash_record.p_data, flash_record.p_header->length_words * 4);
             NRF_LOG_INFO("FDS read success.");
             *length = flash_record.p_header->length_words * 4;
-            return true;
+            read_ok = true;
         } else {
             NRF_LOG_INFO("FDS buffer too small, can't run memcpy, fds size = %d, buffer size = %d", flash_record.p_header->length_words * 4, *length);
         }
+        // Close on every path, an open record blocks GC of its page
         err_code = fds_record_close(&record_desc);                          // Close the file after the operation is completed
         APP_ERROR_CHECK(err_code);
+        if (read_ok) {
+            return true;
+        }
     }
     //If the correct data is not loaded, this record may not exist
     *length = 0;
@@ -111,6 +116,10 @@ static ret_code_t fds_write_record_nogc(uint16_t id, uint16_t key, uint16_t data
 bool fds_write_sync(uint16_t id, uint16_t key, uint16_t length, void *buffer) {
     // Make only one task running
     APP_ERROR_CHECK_BOOL(!fds_operation_info.waiting);
+    // Nothing to write: return before marking a task as waiting, which only a reboot would clear
+    if (length == 0) {
+        return true;
+    }
     // write result
     bool ret = true;
     // write or update record info cache
@@ -119,9 +128,6 @@ bool fds_write_sync(uint16_t id, uint16_t key, uint16_t length, void *buffer) {
     fds_operation_info.success = false;
     fds_operation_info.waiting = true;
     // compute needed words
-    if (length == 0) {
-        return ret;
-    }
     uint16_t data_length_words = ((length - 1) / 4) + 1;
 
     // CCall the write implementation function without automatic GC
