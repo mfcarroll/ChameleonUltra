@@ -128,6 +128,28 @@ static void fsk_sync(void) {
     }
 }
 
+// Moves PWM0's output to the drive's pin, within a field. Only while PWM0 is stopped. The pin it leaves is held low.
+static void fsk_drive_set(uint8_t drive) {
+#if defined(PROJECT_CHAMELEON_ULTRA)
+    if (drive == m_fsk_drive) {
+        return;
+    }
+    const uint32_t pin = drive == LF_FSK_DRIVE_U1 ? LF_ANT_DRIVER : LF_MOD;
+    const uint32_t old = drive == LF_FSK_DRIVE_U1 ? LF_MOD : LF_ANT_DRIVER;
+    uint32_t pins[NRF_PWM_CHANNEL_COUNT] = {pin, NRF_PWM_PIN_NOT_CONNECTED, NRF_PWM_PIN_NOT_CONNECTED,
+                                            NRF_PWM_PIN_NOT_CONNECTED};
+    nrf_gpio_pin_clear(pin);
+    nrf_gpio_cfg_output(pin);
+    nrf_pwm_disable(m_broadcast.p_registers);
+    nrf_pwm_pins_set(m_broadcast.p_registers, pins);
+    nrf_pwm_enable(m_broadcast.p_registers);
+    nrf_gpio_pin_clear(old);
+    m_fsk_drive = drive;
+#else
+    (void)drive;
+#endif
+}
+
 // The field records (fl_*, below): what ended a field
 #define FL_END_OTHER 0      // a burst's field check (every U1 field ends here), or not known
 #define FL_END_ABSENT 1     // the watch saw no field for LF_WATCH_ABSENT_WINDOWS windows, and the check agreed
@@ -140,11 +162,33 @@ static void fl_open(void);
 static void fl_window(int32_t max);
 static void fl_close(void);
 
-// Quick learn (below)
-static volatile bool m_ql_pending = false;  // lf_tag_em_quick_process() measures
-static bool m_ql_measuring = false;         // this field is being measured, not played
+// Quick learn (below). A field plays from its start, and quick learn measures the reader in a pause in the play: the
+// main loop asks for the pause (m_ql_hold), pwm_handler() stops the play at its next field check, and
+// lf_tag_em_quick_process() measures, plays on, then fits the measurement.
+#define QL_HOLD_NONE 0
+#define QL_HOLD_MEASURE 1  // asked: at the next field check, stop the play and leave the field to the main loop
+#define QL_HOLD_HELD 2     // the play is stopped, the field was there, and the main loop measures
+#define QL_HOLD_APPLY 3    // asked: at the next field check, play on at m_ql_next_trim on m_ql_next_drive
+// The frames a field plays before its first measurement pauses it. A HID Prox reader that checks a frame by the next
+// frame's preamble needs two, and a reader may start listening a while after its field comes on: a Proxmark 3's
+// `lf read` samples from 50 ms, and a pause after two frames cut its reads. Between two measurements in a field, and
+// in a field that follows a field of the same slot within QL_PULSE_GAP_MS which ended with a measurement still due, the
+// field plays QL_PLAY_SHORT_FRAMES. A reader whose fields end before four frames and a capture is then still measured.
+#define QL_PLAY_MIN_FRAMES (4)
+#define QL_PLAY_SHORT_FRAMES (2)
+
+static volatile bool m_ql_pending = false;  // this field needs a measurement
+static volatile uint8_t m_ql_hold = QL_HOLD_NONE;
+static volatile uint32_t m_ql_field_seq = 0;  // counts fields, so the main loop can tell its field has ended
+static int16_t m_ql_next_trim;
+static uint8_t m_ql_next_drive;
+static uint32_t m_ql_resume_t;  // app timer ticks: when the play last started or restarted
+static uint8_t m_ql_frames;     // U1: frames played since then, counted at each burst's end
+static uint8_t m_ql_min_frames = QL_PLAY_MIN_FRAMES;  // the frames before this field's next pause
+static bool m_ql_due;           // this field has had no measurement it asked for
 static bool ql_field_start(void);
 static void ql_field_end(void);
+static void ql_apply(void);
 
 // The field check in pwm_handler() pauses the signal for about 2 ms and restarts the frame. A reader can decode the
 // pause as extra bits. While the field watch below is trusted, the emulator plays without a break and pauses only to
@@ -365,7 +409,7 @@ static void watch_init(void) {
 #define U1_CC_START NRF_TIMER_CC_CHANNEL0
 #define U1_CC_STOP NRF_TIMER_CC_CHANNEL1
 #define U1_CC_NOW NRF_TIMER_CC_CHANNEL2
-#define U1_CC_SAMPLE NRF_TIMER_CC_CHANNEL3  // the SAADC's capture starts here (u1_capture(), ql_measure())
+#define U1_CC_SAMPLE NRF_TIMER_CC_CHANNEL3  // the SAADC's capture starts here (u1_capture(), ql_capture())
 // u1_restart() picks the first start at least this far ahead of the count it reads, so it can arm the start in time
 #define U1_ARM_TICKS (2u * LF_FSK_TICKS_PER_CYCLE)
 // The same for a field's first burst from a crest. Its double arithmetic runs in software (the FPU is single precision)
@@ -406,6 +450,7 @@ static struct {
 #define LF_U1_PHASE_OFFSET 48
 #define LF_U1_START_SETTLE_US 300  // LF_MOD on before the capture at a field's start
 #define LF_U1_START_N 64           // that capture: 0.63 ms
+#define LF_U1_START_COST_US 1200   // the settle, the capture and the crest (a field's first burst came 1.2 ms in)
 #define LF_U1_RING_US 150          // LF_MOD on after a burst before the dump's capture: U1's own ring dies away first
 #define LF_U1_GAP_N 32             // the dump's capture: 0.31 ms
 // A later burst follows its dump's crest only if that moves its start this little from the last burst's phase, in
@@ -692,6 +737,8 @@ static void lf_play(void) {
 static void lf_field_lost(void) {
     watch_stop();
     u1_timer_stop();
+    m_ql_pending = false;
+    m_ql_hold = QL_HOLD_NONE;
     if (fsk_loaded()) {
         ql_field_end();
         fl_close();
@@ -735,19 +782,28 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
         return;
     }
 
-    bool measure = false;
     m_u1_phase.ok = false;
-    if (fsk_on_u1()) {
+    // The count runs for every slot that can play U1, because quick learn may move a field to U1 once it knows the
+    // reader, and its capture takes sample times from the count.
+    if (fsk_wants_u1()) {
         u1_timer_start();
         m_u1.t_on = u1_now();
         m_u1.walk = 0;
     }
+    m_ql_field_seq++;
+    m_ql_hold = QL_HOLD_NONE;
+    m_ql_pending = false;
     if (fsk_loaded()) {
         lf_fsk_note_field();
         fl_open();
-        measure = fsk_quick() && ql_field_start();  // sets the trim, or measures first
+        if (fsk_quick()) {
+            m_ql_pending = ql_field_start();  // sets the trim and drive to play at once
+            m_fsk_trim_req = m_ql_next_trim;
+            fsk_drive_set(m_ql_next_drive);
+        }
     }
-    m_ql_measuring = measure;
+    m_ql_resume_t = app_timer_cnt_get();
+    m_ql_frames = 0;
 
     sleep_timer_stop();  // turn off dormant delay
     // Disable LPCOMP during emulation — LF_RSSI fluctuates during load
@@ -769,19 +825,17 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
     // pwm_handler() once the PWM has stopped, and the field watch decides when to stop it.
     m_watch.trusted = true;
     m_watch.misses = 0;
-    if (measure) {
-        m_ql_pending = true;  // lf_tag_em_quick_process() measures in the main loop, then plays
-        return;
-    }
     if (fsk_on_u1()) {
-        // The carrier's phase, for the first burst. lf_play() waits out LF_START_DELAY_US from the count.
         fsk_sync();
-        nrf_gpio_pin_set(LF_MOD);
-        bsp_delay_us(LF_U1_START_SETTLE_US);
-        if (!(m_u1_test.off & 1u)) {
+        // The carrier's phase, for the first burst, only if the capture ends before the fast start's delay does.
+        // Without the fast start the first burst starts at once, and its dump gives the next burst its phase.
+        const uint32_t start = m_u1.t_on + (fsk_flag(LF_FSK_FAST_START) ? LF_START_DELAY_US * U1_TICKS_US : 0u);
+        if (!(m_u1_test.off & 1u) && (int32_t)(start - u1_now()) >= (int32_t)(LF_U1_START_COST_US * U1_TICKS_US)) {
+            nrf_gpio_pin_set(LF_MOD);
+            bsp_delay_us(LF_U1_START_SETTLE_US);
             u1_capture(LF_U1_START_N, u1_period());
+            ANT_NO_MOD();
         }
-        ANT_NO_MOD();
     } else if (fsk_flag(LF_FSK_FAST_START)) {
         // The field watch is off until lf_play() starts it, and Bluetooth's interrupts are above this one
         bsp_delay_us(LF_START_DELAY_US);
@@ -812,6 +866,9 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
     bool present;
     if (fsk_on_u1()) {
         u1_burst_end();
+        if (m_ql_frames < UINT8_MAX - LF_U1_BURST_FRAMES) {
+            m_ql_frames += LF_U1_BURST_FRAMES;
+        }
         // Empty the detector, then let a reader's field charge it again (LF_U1_DUMP_US). The carrier's phase for the next
         // burst comes from the dump, once U1's ring has gone.
         const uint32_t t_dump = u1_now();
@@ -847,7 +904,13 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
         // Turn LPCOMP off again, as lpcomp_event_handler() does. In a weak field the load's switching crosses its
         // threshold every subcarrier period, and each crossing interrupts.
         nrfx_lpcomp_disable();
-        if (fsk_on_u1()) {
+        if (m_ql_hold == QL_HOLD_MEASURE && (!fsk_on_u1() || m_ql_frames >= m_ql_min_frames)) {
+            watch_stop();
+            m_ql_hold = QL_HOLD_HELD;  // lf_tag_em_quick_process() measures and plays on
+        } else if (m_ql_hold == QL_HOLD_APPLY) {
+            ql_apply();
+            lf_play();
+        } else if (fsk_on_u1()) {
             u1_restart();
         } else {
             lf_play();
@@ -931,7 +994,8 @@ static void lf_sense_enable(void) {
 static void lf_sense_disable(void) {
     watch_stop();
     m_ql_pending = false;  // a measurement due in the main loop belongs to this field and this slot
-    m_ql_measuring = false;
+    m_ql_hold = QL_HOLD_NONE;
+    m_ql_field_seq++;
     u1_timer_stop();
     nrfx_pwm_uninit(&m_broadcast);
     nrfx_lpcomp_uninit();
@@ -955,7 +1019,8 @@ static bool lf_emulation_stop(void) {
     const bool was_emulating = m_is_lf_emulating;
     watch_stop();  // the interrupt masks above don't cover the watch's timer
     m_ql_pending = false;  // a measurement due in the main loop: lf_emulation_resume() starts the field again
-    m_ql_measuring = false;
+    m_ql_hold = QL_HOLD_NONE;
+    m_ql_field_seq++;
     nrfx_pwm_stop(&m_broadcast, !u1_timer_stop());
     nrfx_pwm_uninit(&m_broadcast);
     m_is_lf_emulating = false;
@@ -1328,12 +1393,16 @@ bool lf_tag_pyramid_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
 // plays at the best guess: the trim learned before, else the last result, else none, and the next field measures
 // again. Kept per slot in RAM that survives sleep, until 3120 or 3130 clears it, in ppm, so the slot's card type and
 // bit timing can change.
-// With LF_FSK_RECHECK, a slot that has learned a reader measures for QL_RECHECK_N samples at every field's start, and
-// plays at the learned trim if the result is within QL_RECHECK_PPM10 of it. Further off, it is another reader: one
-// more result that agrees learns it. No line: the learned trim. Without the recheck, a field that played for
-// QL_HOLD_MS or more was probably held because it didn't read, perhaps at another reader, so the next field learns
-// afresh.
-// A pulsed reader's field can be too short for a recheck and a frame. A field that follows a short one within
+// A field plays from its start and is never held back for a measurement: a slot that has learned a reader plays at its
+// trim on the preset's drive, and one that hasn't plays LF_MOD at no trim. A measurement pauses the play once it has
+// played QL_PLAY_MIN_FRAMES frames, for the capture only (about 41 ms, or 21 for the recheck). The fit runs while the
+// field plays, and the play moves to the trim it gives at its next field check. Results come one per pause.
+// With LF_FSK_RECHECK, a slot that has learned a reader measures QL_RECHECK_N samples in every field, and plays on at
+// the learned trim if the result is within QL_RECHECK_PPM10 of it. Further off, it is another reader: the field plays
+// LF_MOD until one more result agrees and learns it. No line: the learned trim. Without the recheck, a field that
+// played for QL_HOLD_MS or more was probably held because it didn't read, perhaps at another reader, so the next field
+// learns afresh.
+// A pulsed reader's field can be too short for two frames and a recheck. A field that follows a short one within
 // QL_PULSE_GAP_MS, on the same slot, after that one played at the learned trim, skips the recheck.
 #define QL_MAGIC (0x514C5432u)
 #define QL_SLOTS (8)
@@ -1347,7 +1416,7 @@ bool lf_tag_pyramid_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
 #define QL_MIN_SNR (20.0f)
 #define QL_AGREE_PPM10 (114)      // 11.4 ppm
 #define QL_FIELD_MIN (200)        // ADC counts: a field's level at least this
-#define QL_TRIES (4)              // results in one field before it plays on a guess (about 0.2 s)
+#define QL_TRIES (4)              // results in one field before it plays on a guess
 #define QL_RECHECK_PPM10 (500)    // 50 ppm: results repeat to about 2 ppm, and one site's readers were 4 apart
 #define QL_HOLD_MS (2000)
 #define QL_PULSE_MAX_MS (300)     // a field this short may be a pulse: the watch takes 100-150 ms to see one end
@@ -1389,6 +1458,7 @@ static uint32_t m_ql_play_t0;
 static struct {
     uint8_t slot;
     bool learned;   // it played at the learned trim
+    bool unmeasured;  // it ended with a measurement still due
     uint16_t ms;    // how long it lasted
     uint32_t end;   // app timer ticks
 } m_ql_prev = {.slot = 0xFF};
@@ -1421,7 +1491,8 @@ static int16_t ql_trim(void) {
     if (ppm10 == 0) {
         return 0;
     }
-    fsk_sync();  // the frame's length (PWM0 is stopped)
+    // The nominal frame, whatever trim the sequence holds. pwm_init() prepared the sequence, and fsk_sync() isn't safe
+    // here: the main loop calls this while the field plays.
     const double n = (double)m_fsk_frame_ticks + m_fsk_trim_act;
     if (n <= 0) {
         return 0;
@@ -1452,15 +1523,31 @@ static void fl_result(int32_t ppm10);
 #define FL_GUESS 0x40         // played on a guess
 #define FL_RECHECK_SAME 0x80  // the recheck matched the learned reader
 
-// At a field's start (LPCOMP IRQ). Sets the trim to play at, or returns true: measure first.
+// Sets the trim and drive for ql_apply() or a field's start. With a trim (learned, or the guess), the preset's drive.
+// Without one, LF_MOD at no trim: LF_MOD reads at any trim, and U1 at a trim that doesn't match the reader reads badly
+// (at no trim, nothing from a Proxmark 1 % off).
+static void ql_choose(bool trimmed) {
+    m_ql_next_trim = trimmed ? ql_trim() : 0;
+    m_ql_next_drive = trimmed && fsk_wants_u1() ? LF_FSK_DRIVE_U1 : LF_FSK_DRIVE_LFMOD;
+}
+
+// At a field check with QL_HOLD_APPLY (pwm_handler(), PWM0 stopped). The caller plays on.
+static void ql_apply(void) {
+    m_fsk_trim_req = m_ql_next_trim;
+    fsk_drive_set(m_ql_next_drive);
+    m_ql_hold = QL_HOLD_NONE;
+    m_ql_resume_t = app_timer_cnt_get();
+    m_ql_frames = 0;
+}
+
+// At a field's start (LPCOMP IRQ). Chooses what the field plays at once (ql_choose()), and returns true if the field
+// also needs a measurement.
 static bool ql_field_start(void) {
     ql_slot_t *e = ql_slot();
     m_ql_tries = 0;
     m_ql_agreed = false;
     m_ql_use_last = false;
     m_ql_recheck = false;
-    m_ql_played = false;
-    m_ql_played_learned = false;
     m_ql_field_t0 = app_timer_cnt_get();
     uint8_t flags = FL_TRIM_ONLY | FL_QUICK;
     bool measure = !e->learned;
@@ -1477,15 +1564,19 @@ static bool ql_field_start(void) {
         measure = true;
     }
     m_ql_relearn = false;
-    m_ql_measuring = measure;
     if (measure) {
         flags |= FL_MEASURED;
-    } else {
-        m_fsk_trim_req = ql_trim();
-        m_ql_played = true;
-        m_ql_played_learned = e->learned != 0;
-        m_ql_play_t0 = m_ql_field_t0;
     }
+    m_ql_due = measure;
+    m_ql_min_frames = (m_ql_prev.slot == tag_emulation_get_slot() && m_ql_prev.unmeasured &&
+                       QL_MS(app_timer_cnt_diff_compute(m_ql_field_t0, m_ql_prev.end)) <= QL_PULSE_GAP_MS)
+                          ? QL_PLAY_SHORT_FRAMES
+                          : QL_PLAY_MIN_FRAMES;
+    // A learned slot plays at its trim until a measurement says the reader is another. A slot with none plays LF_MOD.
+    ql_choose(e->learned != 0);
+    m_ql_played = true;
+    m_ql_played_learned = e->learned != 0;
+    m_ql_play_t0 = m_ql_field_t0;
     fl_flag(flags);
     return measure;
 }
@@ -1505,6 +1596,7 @@ static void ql_field_end(void) {
     m_ql_prev.learned = m_ql_played_learned;
     m_ql_prev.ms = (uint16_t)(ms > 0xFFFF ? 0xFFFF : ms);
     m_ql_prev.end = now;
+    m_ql_prev.unmeasured = m_ql_due;
 }
 
 static void ql_adc_cb(nrf_saadc_value_t *v, size_t n) {
@@ -1609,20 +1701,24 @@ static bool u1_capture(uint32_t n, double period) {
     return true;
 }
 
-// One measurement of want samples, in the main loop. False if there was no line to fit.
-static bool ql_measure(uint32_t want, uint32_t min_n, int32_t *ppm10, int16_t *snr10) {
+// want samples of LF_RSSI at QL_FS into m_ql_cap, in the main loop, with LF_MOD on (a constant load) and the play
+// stopped. If the slot can play U1, sample 0 is at count *t0. Sets *at and *n to the longest stretch with the field on.
+// False if the SAADC is someone else's or the field watch's, or the capture didn't finish.
+static bool ql_capture(uint32_t want, uint32_t *t0, uint32_t *at, uint32_t *n) {
+    *t0 = 0;
+    *at = 0;
+    *n = 0;
     if (lf_adc_claimed() || m_watch.on) {
-        return false;  // the SAADC is someone else's, or the field watch's: this field is already playing
+        return false;
     }
-    nrf_gpio_pin_set(LF_MOD);  // a constant load
+    nrf_gpio_pin_set(LF_MOD);
     bsp_delay_ms(1);
     m_ql_len = 0;
     register_lf_adc_callback_input(ql_adc_cb, LF_WATCH_INPUT, NRF_SAADC_ACQTIME_5US);
     nrf_saadc_continuous_mode_enable(QL_CC);
-    const bool timed = fsk_on_u1();  // the first burst starts from this capture's crest
-    uint32_t t0 = 0;
+    const bool timed = fsk_wants_u1();  // a burst can start from this capture's crest
     if (timed) {
-        t0 = u1_sample_at();
+        *t0 = u1_sample_at();
     } else {
         nrf_saadc_task_trigger(NRF_SAADC_TASK_SAMPLE);
     }
@@ -1640,8 +1736,13 @@ static bool ql_measure(uint32_t want, uint32_t min_n, int32_t *ppm10, int16_t *s
     if (m_ql_len < want) {
         return false;
     }
-    uint32_t at, n;
-    ql_longest_on(m_ql_cap, want, &at, &n);
+    ql_longest_on(m_ql_cap, want, at, n);
+    return true;
+}
+
+// Fits the reader's carrier in m_ql_cap[at, at + n), in the main loop while the field plays. Sets *hz to the line's
+// frequency. False if there was no line to fit.
+static bool ql_fit(uint32_t at, uint32_t n, uint32_t min_n, int32_t *ppm10, int16_t *snr10, float *hz) {
     if (n < min_n) {
         return false;
     }
@@ -1655,9 +1756,7 @@ static bool ql_measure(uint32_t want, uint32_t min_n, int32_t *ppm10, int16_t *s
         return false;  // further off than the trim reaches: not a reader we can follow, or not a carrier
     }
     *snr10 = (int16_t)lrintf(snr * 10.0f);
-    if (timed) {
-        u1_crest(m_ql_cap + at, n, t0 + at * QL_CC, 16000000.0 / ((double)QL_FS + a));
-    }
+    *hz = a;
     return true;
 }
 
@@ -1676,38 +1775,80 @@ static inline void ql_count(uint16_t *c) {
     }
 }
 
-void lf_tag_em_quick_process(void) {
-    if (!m_ql_pending) {
+// Asks the play to stop at its next field check, in pwm_handler(), for hold. Call with interrupts masked. A
+// measurement waits until the field has played m_ql_min_frames frames. U1 plays in bursts, and pwm_handler()
+// counts their frames and stops at the first burst's end that reaches it. LF_MOD plays without an end while the
+// watch is trusted, so it is stopped here once its time has passed, and at once for QL_HOLD_APPLY.
+static void ql_ask_locked(uint8_t hold) {
+    if (!m_is_lf_emulating || m_ql_hold != QL_HOLD_NONE) {
         return;
     }
-    m_ql_pending = false;
-    if (m_lf_sense_state != LF_SENSE_STATE_ENABLE || !m_ql_measuring) {
-        m_ql_measuring = false;
+    if (fsk_on_u1()) {
+        m_ql_hold = hold;
         return;
     }
-    ql_slot_t *e = ql_slot();
-    const bool recheck = m_ql_recheck;
-    m_ql_recheck = false;
-    int32_t ppm10;
-    int16_t snr10;
-    if (ql_measure(recheck ? QL_RECHECK_N : QL_N, recheck ? QL_RECHECK_MIN_N : QL_MIN_N, &ppm10, &snr10)) {
+    const uint32_t played_ms = QL_MS(app_timer_cnt_diff_compute(app_timer_cnt_get(), m_ql_resume_t));
+    if (hold == QL_HOLD_MEASURE && played_ms < m_ql_min_frames * m_fsk_frame_ticks / 16000u + 1u) {
+        return;
+    }
+    m_ql_hold = hold;
+    if (m_watch.on && !m_watch.paused) {
+        m_watch.paused = true;  // the watch leaves the stop to pwm_handler()
+        m_watch.stop_was_absent = false;
+    }
+    // Only a PWM that is still playing: a stopped one raises no STOPPED, and pwm_handler() already has one to handle
+    if (!nrfx_pwm_is_stopped(&m_broadcast) && !nrf_pwm_event_check(m_broadcast.p_registers, NRF_PWM_EVENT_STOPPED)) {
+        nrfx_pwm_stop(&m_broadcast, false);
+    }
+}
+
+// Plays on at ql_choose()'s trim and drive, at the next field check, if they differ from the play's. Call with
+// interrupts masked.
+static void ql_apply_locked(void) {
+    if (m_ql_next_trim != m_fsk_trim_req || m_ql_next_drive != m_fsk_drive) {
+        ql_ask_locked(QL_HOLD_APPLY);
+    }
+}
+
+// A measurement's result, in the main loop with interrupts masked. same: the field measured is still on. Updates the
+// slot's pair, then, in the same field, what it plays and whether it measures again.
+static void ql_result(ql_slot_t *e, bool same, bool recheck, bool line, int32_t ppm10, int16_t snr10) {
+    if (line) {
         ql_count(&e->measures);
-        fl_result(ppm10);
+        if (same) {
+            fl_result(ppm10);
+        }
         if (recheck && e->learned && abs(ppm10 - e->ppm10) <= QL_RECHECK_PPM10) {
             ql_count(&e->re_same);
-            fl_flag(FL_RECHECK_SAME);
-            m_ql_agreed = true;  // the learned reader
+            if (same) {
+                fl_flag(FL_RECHECK_SAME);
+                m_ql_agreed = true;  // the learned reader
+            }
         } else {
-            if (recheck) {
+            if (recheck && e->have_last && abs(ppm10 - e->last_ppm10) <= QL_AGREE_PPM10) {
+                // The reader the last recheck found, again: a field too short for a pair still learns it
                 ql_count(&e->re_new);
-                fl_flag(FL_NEW_READER);
-                m_ql_use_last = true;  // a pair starts with this result; the old trim is no longer the guess
+                e->ppm10 = (ppm10 + e->last_ppm10) / 2;
+                e->learned = 1;
+                if (same) {
+                    fl_flag(FL_NEW_READER | FL_LEARNED);
+                    m_ql_agreed = true;
+                    m_ql_use_last = false;
+                }
+            } else if (recheck) {
+                ql_count(&e->re_new);
+                if (same) {
+                    fl_flag(FL_NEW_READER);
+                    m_ql_use_last = true;  // a pair starts with this result; the old trim is no longer the guess
+                }
             } else if (e->have_last && abs(ppm10 - e->last_ppm10) <= QL_AGREE_PPM10) {
                 e->ppm10 = (ppm10 + e->last_ppm10) / 2;
                 e->learned = 1;
-                m_ql_agreed = true;
-                m_ql_use_last = false;
-                fl_flag(FL_LEARNED);
+                if (same) {
+                    m_ql_agreed = true;
+                    m_ql_use_last = false;
+                    fl_flag(FL_LEARNED);
+                }
             }
             e->last_ppm10 = ppm10;
             e->last_snr10 = snr10;
@@ -1717,13 +1858,61 @@ void lf_tag_em_quick_process(void) {
         ql_count(&e->fails);
         if (recheck) {
             ql_count(&e->re_noline);
-            m_ql_agreed = true;  // no line: the learned trim, as without the recheck
+            if (same) {
+                m_ql_agreed = true;  // no line: the learned trim, as without the recheck
+            }
         }
     }
+    if (!same) {
+        return;
+    }
     m_ql_tries++;
+    if (!m_ql_agreed && m_ql_tries < QL_TRIES) {
+        m_ql_pending = true;  // measure again after the next stretch of play
+        if (m_ql_use_last) {
+            // Another reader than the learned one: LF_MOD until a pair agrees
+            m_ql_played_learned = false;
+            ql_choose(false);
+            ql_apply_locked();
+        }
+        return;
+    }
+    if (!m_ql_agreed) {
+        ql_count(&e->guesses);
+        fl_flag(FL_GUESS);
+    }
+    m_ql_played_learned = e->learned && !m_ql_use_last;
+    ql_choose(e->learned || e->have_last);
+    ql_apply_locked();
+}
+
+void lf_tag_em_quick_process(void) {
+    if (!m_ql_pending || m_ql_hold == QL_HOLD_APPLY) {
+        return;
+    }
+    if (m_lf_sense_state != LF_SENSE_STATE_ENABLE) {
+        m_ql_pending = false;
+        return;
+    }
+    if (m_ql_hold == QL_HOLD_NONE) {
+        CRITICAL_REGION_ENTER();
+        ql_ask_locked(QL_HOLD_MEASURE);
+        CRITICAL_REGION_EXIT();
+        return;
+    }
+    if (m_ql_hold != QL_HOLD_HELD) {
+        return;
+    }
+    // The play is stopped, and the field and its interrupts wait for this function
+    m_ql_pending = false;
+    const uint32_t seq = m_ql_field_seq;
+    ql_slot_t *e = ql_slot();
+    const bool recheck = m_ql_recheck;
+    m_ql_recheck = false;
+    uint32_t t0, at, n;
+    const bool captured = ql_capture(recheck ? QL_RECHECK_N : QL_N, &t0, &at, &n);
     if (!ql_field_present()) {
         ql_count(&e->lost);
-        m_ql_measuring = false;
         m_fl_pause = FL_END_MEASURING;
         // lf_field_lost() and lf_play() are written for the LPCOMP, PWM and app timer interrupts' priority, where none
         // interrupts another. Here in the main loop they would, so those interrupts wait: a field that comes back
@@ -1734,22 +1923,36 @@ void lf_tag_em_quick_process(void) {
         CRITICAL_REGION_EXIT();
         return;
     }
-    if (!m_ql_agreed && m_ql_tries < QL_TRIES) {
-        m_ql_pending = true;  // a field that stays on: measure again
-        return;
-    }
-    if (!m_ql_agreed) {
-        ql_count(&e->guesses);
-        fl_flag(FL_GUESS);
+    m_ql_due = false;
+    // The next U1 burst's phase, from the end of the capture, at the trim it plays
+    if (captured && fsk_on_u1() && n >= LF_U1_START_N) {
+        const uint32_t k = at + n - LF_U1_START_N;
+        u1_crest(m_ql_cap + k, LF_U1_START_N, t0 + k * QL_CC, u1_period());
     }
     nrfx_lpcomp_disable();  // as at a field's start: the field checks are the PWM handler's and the watch's
-    m_fsk_trim_req = ql_trim();
-    m_ql_played = true;
-    m_ql_played_learned = e->learned && !m_ql_use_last;
-    m_ql_play_t0 = app_timer_cnt_get();  // the hold rule counts the play, not the measurement
-    m_ql_measuring = false;
     CRITICAL_REGION_ENTER();  // as for lf_field_lost() above
+    m_ql_min_frames = QL_PLAY_SHORT_FRAMES;  // a reader that reads in this field already listens
+    m_ql_hold = QL_HOLD_NONE;
+    m_ql_resume_t = app_timer_cnt_get();
+    m_ql_frames = 0;
     lf_play();
+    CRITICAL_REGION_EXIT();
+
+    // The fit runs while the field plays
+    int32_t ppm10 = 0;
+    int16_t snr10 = 0;
+    float hz = 0.0f;
+    const bool line = captured && ql_fit(at, n, recheck ? QL_RECHECK_MIN_N : QL_MIN_N, &ppm10, &snr10, &hz);
+    CRITICAL_REGION_ENTER();
+    const bool same = seq == m_ql_field_seq && m_is_lf_emulating;
+    const bool to_u1 = m_fsk_drive != LF_FSK_DRIVE_U1;
+    ql_result(e, same, recheck, line, ppm10, snr10);
+    // A move from LF_MOD to U1 starts its first burst from this capture's crest, at the reader's own frequency
+    if (same && to_u1 && m_ql_hold == QL_HOLD_APPLY && m_ql_next_drive == LF_FSK_DRIVE_U1 && line &&
+            n >= LF_U1_START_N) {
+        const uint32_t k = at + n - LF_U1_START_N;
+        u1_crest(m_ql_cap + k, LF_U1_START_N, t0 + k * QL_CC, 16000000.0 / ((double)QL_FS + hz));
+    }
     CRITICAL_REGION_EXIT();
 }
 
