@@ -187,6 +187,7 @@ static uint8_t m_ql_frames;     // U1: frames played since then, counted at each
 static uint8_t m_ql_min_frames = QL_PLAY_MIN_FRAMES;  // the frames before this field's next pause
 static bool m_ql_due;           // this field has had no measurement it asked for
 static bool ql_field_start(void);
+static bool ql_slot_learned(void);
 static void ql_field_end(void);
 static void ql_apply(void);
 
@@ -409,7 +410,7 @@ static void watch_init(void) {
 #define U1_CC_START NRF_TIMER_CC_CHANNEL0
 #define U1_CC_STOP NRF_TIMER_CC_CHANNEL1
 #define U1_CC_NOW NRF_TIMER_CC_CHANNEL2
-#define U1_CC_SAMPLE NRF_TIMER_CC_CHANNEL3  // the SAADC's capture starts here (u1_capture(), ql_capture())
+#define U1_CC_SAMPLE NRF_TIMER_CC_CHANNEL3  // the SAADC's capture starts here (u1_capture_into(), ql_capture())
 // u1_restart() picks the first start at least this far ahead of the count it reads, so it can arm the start in time
 #define U1_ARM_TICKS (2u * LF_FSK_TICKS_PER_CYCLE)
 // The same for a field's first burst from a crest. Its double arithmetic runs in software (the FPU is single precision)
@@ -433,6 +434,7 @@ static struct {
     double plan_period;
     uint32_t plan_periods;    // ... that many of the reader's carrier periods after the last burst's end
     bool plan_phased;         // ... from a crest
+    bool locked;              // the bursts since the field's first play at a crest's phase
     int32_t plan_shift16;     // ... which asked for this move against the last burst's phase, in sixteenths of a tick
     uint32_t walk;            // test only: m_u1_test.step times the bursts restarted in this field
     uint32_t start_cc;        // the count that starts that burst
@@ -440,17 +442,17 @@ static struct {
     int32_t lag;              // the count from U1_CC_START to the burst's start, plus from its end to U1_CC_STOP
 } m_u1;
 // Where each burst starts against the reader's carrier. With LF_MOD on and U1 off, the carrier leaves a ripple on
-// LF_RSSI. u1_capture() samples it from the count, and u1_crest() places a crest of the carrier on the count from it, at
-// the frequency the slot plays. A field's first burst starts LF_U1_PHASE_OFFSET ticks after a crest found at its start.
-// Each later burst starts the same way from a crest found during the dump before it, so a long field can't drift away
-// from that phase. A field that quick learn measures takes its first crest from that capture.
+// LF_RSSI. u1_capture_into() samples it from the count, and u1_crest() places a crest of the carrier on the count from
+// it, at the frequency the slot plays. A field's first burst starts LF_U1_PHASE_OFFSET ticks after a crest found at its
+// start. Each later burst starts the same way from a crest found during the dump before it, so a long field can't drift
+// away from that phase. A burst that started without a crest follows the next crest however far it moves. A field that
+// quick learn measures takes its next burst's crest from that capture.
 // LF_U1_PHASE_OFFSET: U1's strength repeats every half carrier period. On one Ultra at a Proxmark 3's coil, flush and
 // 9 mm above it, the first burst read weakest started 16 and 80 ticks after a crest and strongest at 48 and 112
 // (offsets swept in steps of 16).
 #define LF_U1_PHASE_OFFSET 48
 #define LF_U1_START_SETTLE_US 300  // LF_MOD on before the capture at a field's start
 #define LF_U1_START_N 64           // that capture: 0.63 ms
-#define LF_U1_START_COST_US 1200   // the settle, the capture and the crest (a field's first burst came 1.2 ms in)
 #define LF_U1_RING_US 150          // LF_MOD on after a burst before the dump's capture: U1's own ring dies away first
 #define LF_U1_GAP_N 32             // the dump's capture: 0.31 ms
 // A later burst follows its dump's crest only if that moves its start this little from the last burst's phase, in
@@ -485,7 +487,6 @@ static struct {
     uint16_t first_us;
     uint16_t first_max_us;
 } m_u1_dbg;
-static bool u1_capture(uint32_t n, double period);
 static bool u1_capture_into(int16_t *buf, uint32_t n, uint32_t *t0);
 static void u1_crest(const int16_t *x, uint32_t n, uint32_t t0, double period);
 static inline void ql_count(uint16_t *c);
@@ -633,6 +634,7 @@ static uint32_t u1_arm_slot(double slot, double period) {
 static void u1_start_first(void) {
     const uint32_t delay = fsk_flag(LF_FSK_FAST_START) ? LF_START_DELAY_US * U1_TICKS_US : 0u;
     uint32_t cc;
+    m_u1.locked = m_u1_phase.ok;
     if (!m_u1_phase.ok) {
         while ((int32_t)(u1_now() - (m_u1.t_on + delay)) < 0) {
         }
@@ -683,9 +685,11 @@ static void u1_plan(uint32_t earliest) {
         if (m_u1_test.off & 8u) {
             move = d > 1.0 ? 1.0 : d < -1.0 ? -1.0 : d;
             m_u1.plan_phased = true;
-        } else if (labs(m_u1.plan_shift16) <= LF_U1_SHIFT_MAX16) {
+        } else if (!m_u1.locked || labs(m_u1.plan_shift16) <= LF_U1_SHIFT_MAX16) {
+            // A burst that started without a crest has no phase to keep
             move = d;
             m_u1.plan_phased = true;
+            m_u1.locked = true;
         }
     }
     m_u1.walk += m_u1_test.step;
@@ -790,6 +794,21 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
         m_u1.t_on = u1_now();
         m_u1.walk = 0;
     }
+    // The carrier's phase for the first U1 burst, captured inside the fast start's delay. It comes before the work
+    // below, which can take that long on a wake: a new trim's sequence and the LEDs. Without the fast start the first
+    // burst starts at once, and the dump after it gives the phase.
+    bool start_cap = false;
+    uint32_t start_t0 = 0;
+    if (fsk_wants_u1() && fsk_flag(LF_FSK_FAST_START) && (!fsk_quick() || ql_slot_learned()) &&
+            !(m_u1_test.off & 1u)) {
+        nrf_gpio_pin_set(LF_MOD);
+        bsp_delay_us(LF_U1_START_SETTLE_US);
+        start_cap = u1_capture_into(m_u1_cap, LF_U1_START_N, &start_t0);
+        ANT_NO_MOD();
+        if (!start_cap) {
+            ql_count(&m_u1_dbg.misses);
+        }
+    }
     m_ql_field_seq++;
     m_ql_hold = QL_HOLD_NONE;
     m_ql_pending = false;
@@ -827,14 +846,8 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
     m_watch.misses = 0;
     if (fsk_on_u1()) {
         fsk_sync();
-        // The carrier's phase, for the first burst, only if the capture ends before the fast start's delay does.
-        // Without the fast start the first burst starts at once, and its dump gives the next burst its phase.
-        const uint32_t start = m_u1.t_on + (fsk_flag(LF_FSK_FAST_START) ? LF_START_DELAY_US * U1_TICKS_US : 0u);
-        if (!(m_u1_test.off & 1u) && (int32_t)(start - u1_now()) >= (int32_t)(LF_U1_START_COST_US * U1_TICKS_US)) {
-            nrf_gpio_pin_set(LF_MOD);
-            bsp_delay_us(LF_U1_START_SETTLE_US);
-            u1_capture(LF_U1_START_N, u1_period());
-            ANT_NO_MOD();
+        if (start_cap) {
+            u1_crest(m_u1_cap, LF_U1_START_N, start_t0, u1_period());  // at the trim the field plays
         }
     } else if (fsk_flag(LF_FSK_FAST_START)) {
         // The field watch is off until lf_play() starts it, and Bluetooth's interrupts are above this one
@@ -1480,6 +1493,10 @@ static ql_slot_t *ql_slot(void) {
     return &m_ql.s[slot < QL_SLOTS ? slot : 0];
 }
 
+static bool ql_slot_learned(void) {
+    return ql_slot()->learned != 0;
+}
+
 // The trim (ticks per frame) for the slot's learned ppm, or the best guess
 static int16_t ql_trim(void) {
     const ql_slot_t *e = ql_slot();
@@ -1687,18 +1704,6 @@ static bool u1_capture_into(int16_t *buf, uint32_t n, uint32_t *t0) {
     nrfx_ppi_channel_disable(m_u1.sample);
     watch_put_saadc();
     return done;
-}
-
-// A capture of n samples for u1_crest() at period. Sets m_u1_phase, or clears m_u1_phase.ok if the capture fails.
-static bool u1_capture(uint32_t n, double period) {
-    m_u1_phase.ok = false;
-    uint32_t t0;
-    if (n > LF_U1_START_N || !u1_capture_into(m_u1_cap, n, &t0)) {
-        ql_count(&m_u1_dbg.misses);
-        return false;
-    }
-    u1_crest(m_u1_cap, n, t0, period);
-    return true;
 }
 
 // want samples of LF_RSSI at QL_FS into m_ql_cap, in the main loop, with LF_MOD on (a constant load) and the play
