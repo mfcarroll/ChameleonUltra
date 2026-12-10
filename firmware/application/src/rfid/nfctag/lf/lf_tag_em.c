@@ -2378,7 +2378,8 @@ static void pl_result(ql_slot_t *e, bool same, uint8_t n, bool line_ok, int32_t 
     }
 }
 
-// In the main loop: works out the looks at 2 and 3, at each new look while the field learns, and at the field's end
+// In the main loop: works out the looks at 2 and 3, the first time it finds 2 or more, at each new look while the
+// field learns, and at the field's end
 static void pl_process(void) {
     static int16_t x[sizeof(m_pl.x) / sizeof(m_pl.x[0])];
     uint32_t t0[PL_LOOKS];
@@ -2389,7 +2390,8 @@ static void pl_process(void) {
     CRITICAL_REGION_ENTER();
     n = m_pl.n;
     seq = m_pl.seq;
-    due = n >= 2 && n > m_pl.solved && (n <= 3 || m_pl.learning || !m_pl.on);
+    // The first time too: on a wake the main loop starts after the looks have filled
+    due = n >= 2 && n > m_pl.solved && (n <= 3 || m_pl.learning || !m_pl.on || m_pl.solved == 0);
     if (due) {
         m_pl.solved = n;
         memcpy(x, m_pl.x, sizeof(x));
