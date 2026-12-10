@@ -2313,10 +2313,16 @@ static bool pl_solve(const int16_t *x, const uint32_t *t0, const uint8_t *len, u
 static void pl_result(ql_slot_t *e, bool same, uint8_t n, bool line_ok, int32_t ppm10) {
     ql_count(&e->measures);
     m_pl_dbg.results++;
+    if (!line_ok) {
+        // The looks don't sit on a line. A reader that turned its field off and on faster than the CU saw restarts its
+        // carrier at another phase, and a line across the restart is off by up to a few ppm a cycle.
+        m_pl_dbg.refused++;
+        return;
+    }
     if (same) {
         fl_result(ppm10);
     }
-    if (e->learned && line_ok && abs(ppm10 - e->ppm10) <= QL_RECHECK_PPM10) {
+    if (e->learned && abs(ppm10 - e->ppm10) <= QL_RECHECK_PPM10) {
         ql_count(&e->re_same);
         m_pl_dbg.same++;
         if (same) {
@@ -2336,15 +2342,13 @@ static void pl_result(ql_slot_t *e, bool same, uint8_t n, bool line_ok, int32_t 
     const bool was = e->learned != 0;
     int32_t learn_ppm10 = ppm10;
     bool learn = false;
-    if (n >= 3 && line_ok) {
+    if (n >= 3) {
         learn = true;  // a look more than a line needs agrees with it
         m_pl_dbg.direct++;
     } else if (e->have_last && abs(ppm10 - e->last_ppm10) <= QL_AGREE_PPM10) {
         learn = true;
         learn_ppm10 = (ppm10 + e->last_ppm10) / 2;
         m_pl_dbg.pairs++;
-    } else if (n >= 3) {
-        m_pl_dbg.refused++;
     }
     if (was) {
         ql_count(&e->re_new);
