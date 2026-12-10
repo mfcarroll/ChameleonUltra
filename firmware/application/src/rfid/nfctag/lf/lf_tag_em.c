@@ -537,19 +537,46 @@ static struct {
     uint8_t solved;  // looks pl_process() has used
     uint16_t range0; // the first look's ripple, largest sample less smallest
     uint32_t seq;    // m_ql_field_seq of the field the looks belong to
+    uint32_t cyc0;   // test only: the cycle count at the first look
     uint32_t t0[PL_LOOKS];
     uint8_t len[PL_LOOKS];
     int16_t x[PL_START_N + (PL_LOOKS - 1) * LF_U1_GAP_N];
 } m_pl;
 // Test only, read through 3130: results, those learned from one field and from a pair, rechecks that matched, results
 // refused by their looks' spread, and failed solves; the last result's looks, worst residual (1/16 tick), first-look
-// and final ppm x10
+// and final ppm x10; the last and longest solve (us); and, from the field's first look, when the last result in its own
+// field came and when a result last moved its field to U1 at a learned trim (ms)
 static struct {
     uint16_t results, direct, pairs, same, refused, fails;
     uint8_t last_n;
     uint16_t last_resid16;
     int32_t last_rough10, last_ppm10;
+    uint16_t solve_us, solve_max_us, at_ms, u1_ms;
 } m_pl_dbg;
+
+// The looks are worked out in a software interrupt of the lowest priority, as soon as they arrive: the main loop starts
+// only about 0.8 s into a wake, after Bluetooth, and stops for USB commands and flash writes. The play's interrupts
+// (LPCOMP, PWM, the count) sit above it, so a solve never delays a frame.
+#define PL_SWI_IRQn SWI4_EGU4_IRQn
+#define PL_SWI_IRQHandler SWI4_EGU4_IRQHandler
+static volatile bool m_ql_fitting;  // the main loop's ql_fit() is using m_ql_work, which pl_solve() also uses
+
+static void pl_kick(void) {
+    NVIC_SetPendingIRQ(PL_SWI_IRQn);
+}
+
+static void pl_swi_init(void) {
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;  // test only: the cycle count for m_pl_dbg's times
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    NVIC_SetPriority(PL_SWI_IRQn, APP_IRQ_PRIORITY_LOWEST);
+    NVIC_ClearPendingIRQ(PL_SWI_IRQn);
+    NVIC_EnableIRQ(PL_SWI_IRQn);
+}
+
+static uint16_t pl_ms_since(uint32_t cyc0, uint32_t cyc) {
+    const uint32_t ms = (cyc - cyc0) / 64000u;
+    return (uint16_t)(ms > 65535u ? 65535u : ms);
+}
 
 // The ripple of n samples: the largest less the smallest
 static uint16_t pl_range(const int16_t *x, uint32_t n) {
@@ -582,6 +609,7 @@ static void pl_keep(const int16_t *x, uint32_t t0) {
         m_pl.learning = false;  // full: the usual bursts, and pl_process() works out what it has
         m_pl.check = 0;
     }
+    pl_kick();
 }
 
 static uint8_t u1_burst_frames(void) {
@@ -851,6 +879,7 @@ static void lf_play(void) {
 
 static void lf_field_lost(void) {
     m_pl.on = false;  // the looks stay for pl_process()
+    pl_kick();
     watch_stop();
     u1_timer_stop();
     m_ql_pending = false;
@@ -933,6 +962,7 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
             m_pl.t0[0] = t0;
             m_pl.len[0] = PL_START_N;
             m_pl.range0 = pl_range(m_pl.x, PL_START_N);
+            m_pl.cyc0 = DWT->CYCCNT;
             m_pl.n = 1;
             m_pl.on = true;
             if (ql_slot_learned()) {
@@ -1205,6 +1235,7 @@ NRF_SDH_STATE_OBSERVER(m_lf_sdh_state_observer, 0) = {
 };
 
 static void lf_sense_enable(void) {
+    pl_swi_init();
     // PWM bit timing divides HFCLK by a fixed ratio. On HFINT (64 MHz RC,
     // ±1.5% at 25°C after factory trim, wider over temperature) this gives a
     // chip-to-chip spread that NRZ readers — which see cumulative error across
@@ -2087,7 +2118,10 @@ static bool ql_fit(uint32_t at, uint32_t n, uint32_t min_n, int32_t *ppm10, int1
         return false;
     }
     float snr;
+    m_ql_fitting = true;
     const float a = line_fit(m_ql_cap + at, n, QL_N, QL_FS, 2000.0f, m_ql_work, &snr);
+    m_ql_fitting = false;
+    pl_kick();  // looks that came during the fit
     if (a <= 0.0f || snr < QL_MIN_SNR) {
         return false;
     }
@@ -2335,6 +2369,7 @@ static void pl_result(ql_slot_t *e, bool same, uint8_t n, bool line_ok, int32_t 
                 m_ql_played_learned = true;
                 ql_choose(true);
                 ql_apply_locked();
+                m_pl_dbg.u1_ms = m_pl_dbg.at_ms;
             }
         }
         return;
@@ -2366,6 +2401,7 @@ static void pl_result(ql_slot_t *e, bool same, uint8_t n, bool line_ok, int32_t 
             m_ql_played_learned = true;
             ql_choose(true);
             ql_apply_locked();
+            m_pl_dbg.u1_ms = m_pl_dbg.at_ms;
         }
     } else if (same && was && !m_pl.learning) {
         // Another reader than the learned one: stock until a result settles it, with a look at each frame edge
@@ -2378,20 +2414,23 @@ static void pl_result(ql_slot_t *e, bool same, uint8_t n, bool line_ok, int32_t 
     }
 }
 
-// In the main loop: works out the looks at 2 and 3, the first time it finds 2 or more, at each new look while the
-// field learns, and at the field's end
+// In the software interrupt only: works out the looks at 2 and 3, the first time it finds 2 or more, at each new look
+// while the field learns, and at the field's end
 static void pl_process(void) {
     static int16_t x[sizeof(m_pl.x) / sizeof(m_pl.x[0])];
     uint32_t t0[PL_LOOKS];
     uint8_t len[PL_LOOKS];
     uint8_t n;
-    uint32_t seq;
+    uint32_t seq, cyc0;
     bool due;
     CRITICAL_REGION_ENTER();
     n = m_pl.n;
     seq = m_pl.seq;
-    // The first time too: on a wake the main loop starts after the looks have filled
-    due = n >= 2 && n > m_pl.solved && (n <= 3 || m_pl.learning || !m_pl.on || m_pl.solved == 0);
+    cyc0 = m_pl.cyc0;
+    // The first time too: looks that came while the interrupt waited. Not while ql_fit() holds the work buffer: it asks
+    // again when it's done.
+    due = !m_ql_fitting && n >= 2 && n > m_pl.solved &&
+          (n <= 3 || m_pl.learning || !m_pl.on || m_pl.solved == 0);
     if (due) {
         m_pl.solved = n;
         memcpy(x, m_pl.x, sizeof(x));
@@ -2404,8 +2443,16 @@ static void pl_process(void) {
     }
     int32_t ppm10 = 0, rough10 = 0;
     double resid = 0;
+    const uint32_t c0 = DWT->CYCCNT;
     const bool ok = pl_solve(x, t0, len, n, &ppm10, &resid, &rough10);
+    const uint32_t c1 = DWT->CYCCNT;
     CRITICAL_REGION_ENTER();
+    const uint32_t us = (c1 - c0) / 64u;
+    m_pl_dbg.solve_us = (uint16_t)(us > 65535u ? 65535u : us);
+    m_pl_dbg.solve_max_us = m_pl_dbg.solve_us > m_pl_dbg.solve_max_us ? m_pl_dbg.solve_us : m_pl_dbg.solve_max_us;
+    if (seq == m_ql_field_seq) {
+        m_pl_dbg.at_ms = pl_ms_since(cyc0, c1);
+    }
     m_pl_dbg.last_n = n;
     m_pl_dbg.last_resid16 = (uint16_t)(resid * 16.0 > 65535.0 ? 65535 : lround(resid * 16.0));
     m_pl_dbg.last_rough10 = rough10;
@@ -2421,8 +2468,11 @@ static void pl_process(void) {
     CRITICAL_REGION_EXIT();
 }
 
-void lf_tag_em_quick_process(void) {
+void PL_SWI_IRQHandler(void) {
     pl_process();
+}
+
+void lf_tag_em_quick_process(void) {
     if (!m_ql_pending || m_ql_hold == QL_HOLD_APPLY) {
         return;
     }
@@ -2718,6 +2768,11 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
     n = put_u16(o, n, m_pl_dbg.last_resid16);
     n = put_u32(o, n, (uint32_t)m_pl_dbg.last_rough10);
     n = put_u32(o, n, (uint32_t)m_pl_dbg.last_ppm10);
+    o[n++] = 0x53;
+    n = put_u16(o, n, m_pl_dbg.solve_us);
+    n = put_u16(o, n, m_pl_dbg.solve_max_us);
+    n = put_u16(o, n, m_pl_dbg.at_ms);
+    n = put_u16(o, n, m_pl_dbg.u1_ms);
     return n;
 }
 
