@@ -3781,7 +3781,7 @@ static data_frame_tx_t *cmd_processor_lf_fsk_preset(uint16_t cmd, uint16_t statu
 
 // What each slot's quick learn learned, and the last FSK fields (lf_tag_em.h); 0xC1 clears
 static data_frame_tx_t *cmd_processor_lf_fsk_quick(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
-    static uint8_t out[400];
+    static uint8_t out[448];
     uint16_t n = lf_tag_em_quick_status(data, length, out);
     return data_frame_make(cmd, STATUS_SUCCESS, n, out);
 }

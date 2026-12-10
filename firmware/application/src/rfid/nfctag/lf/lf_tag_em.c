@@ -514,6 +514,75 @@ static struct {
 } m_u1_dbg;
 static bool u1_capture_into(int16_t *buf, uint32_t n, uint32_t *t0);
 static void u1_crest(const int16_t *x, uint32_t n, uint32_t t0, double period);
+// Phase learn, on a quick-learn slot that can play U1 and has the fast start: quick learn learns the reader from short
+// captures of the carrier ("looks") taken while the field plays, and never pauses the play to measure. The first look,
+// PL_START_N samples inside the fast start's delay, gives the carrier's frequency roughly. Each later look, LF_U1_GAP_N
+// samples where the play stops anyway (U1's dump after each burst, or the field check after a stock burst), gives the
+// carrier's phase on the count. The reader's offset moves that phase along the count, so a straight line through the
+// looks' phases gives the frequency (pl_solve()). While a field learns, U1 and stock play one frame a burst, so a look
+// comes at every frame edge.
+#define PL_START_N 128            // 1.26 ms: with LF_U1_START_SETTLE_US it ends inside LF_START_DELAY_US
+#define PL_LOOKS 8                // looks a field keeps, the first included
+#define PL_START_BIAS16 14        // the first look places the carrier 0.88 ticks early against the dumps' looks
+#define PL_ROUGH_SD_PPM 20.0      // the first look's own frequency, rms
+#define PL_LOOK_SD_TICKS 1.0      // a later look's phase, rms
+#define PL_RESID_MAX_TICKS 2.0    // a result whose looks sit further from its line than this isn't learned alone
+#define PL_CHECK_BURSTS 2         // a learned slot's first bursts in a field, one frame each: their looks check the reader
+#define PL_MIN_SNR_DB 20.0f
+static struct {
+    bool on;         // this field takes looks
+    bool learning;   // bursts of one frame, a look at each frame edge, until a result settles the reader
+    uint8_t check;   // one-frame U1 bursts left in this field, to check a learned reader
+    uint8_t n;       // looks kept
+    uint8_t solved;  // looks pl_process() has used
+    uint32_t seq;    // m_ql_field_seq of the field the looks belong to
+    uint32_t t0[PL_LOOKS];
+    uint8_t len[PL_LOOKS];
+    int16_t x[PL_START_N + (PL_LOOKS - 1) * LF_U1_GAP_N];
+} m_pl;
+// Test only, read through 3130: results, those learned from one field and from a pair, rechecks that matched, results
+// refused by their looks' spread, and failed solves; the last result's looks, worst residual (1/16 tick), first-look
+// and final ppm x10
+static struct {
+    uint16_t results, direct, pairs, same, refused, fails;
+    uint8_t last_n;
+    uint16_t last_resid16;
+    int32_t last_rough10, last_ppm10;
+} m_pl_dbg;
+
+static bool pl_one_frame(void) {
+    return m_pl.on && (m_pl.learning || m_pl.check > 0);
+}
+
+// Keeps a later look. In the LPCOMP and PWM handlers.
+static void pl_keep(const int16_t *x, uint32_t t0) {
+    if (!m_pl.on || m_pl.n == 0 || m_pl.n >= PL_LOOKS) {
+        return;
+    }
+    memcpy(&m_pl.x[PL_START_N + (m_pl.n - 1u) * LF_U1_GAP_N], x, LF_U1_GAP_N * sizeof(int16_t));
+    m_pl.t0[m_pl.n] = t0;
+    m_pl.len[m_pl.n] = LF_U1_GAP_N;
+    m_pl.n++;
+    if (m_pl.n >= PL_LOOKS) {
+        m_pl.learning = false;  // full: the usual bursts, and pl_process() works out what it has
+        m_pl.check = 0;
+    }
+}
+
+static uint8_t u1_burst_frames(void) {
+    return pl_one_frame() ? 1 : LF_U1_BURST_FRAMES;
+}
+
+// After nrfx_pwm_simple_playback() with the start channel: a one-frame burst. The driver plays an odd count from
+// sequence 1, but the start channel starts sequence 0, so a loop of one plays both. No loop, and a stop at sequence 0's
+// end, plays one.
+static void u1_burst_one(void) {
+    if (u1_burst_frames() == 1) {
+        nrf_pwm_loop_set(m_broadcast.p_registers, 0);
+        nrf_pwm_shorts_set(m_broadcast.p_registers, NRF_PWM_SHORT_SEQEND0_STOP_MASK);
+    }
+}
+static uint32_t pl_ticks(uint32_t samples);  // the count's ticks between capture samples
 static inline void ql_count(uint16_t *c);
 static int16_t m_u1_cap[LF_U1_START_N];  // the captures at a field's start and in each dump
 static double u1_period(void);
@@ -614,8 +683,9 @@ static uint32_t u1_sample_at(void) {
 // Arms the PWM to start when the count reaches U1_CC_START. The start channel goes on while U1_CC_START holds a count
 // just passed, which matches again only after a wrap (268 s). Once it is on, a match always starts the PWM.
 static void u1_arm_begin(void) {
-    nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, LF_U1_BURST_FRAMES,
+    nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, u1_burst_frames(),
                              NRFX_PWM_FLAG_STOP | NRFX_PWM_FLAG_START_VIA_TASK);
+    u1_burst_one();
     nrf_pwm_event_clear(m_broadcast.p_registers, NRF_PWM_EVENT_SEQSTARTED0);
     nrf_timer_cc_write(U1_TIMER, U1_CC_START, u1_now() - 1u);
     nrf_timer_event_clear(U1_TIMER, nrf_timer_compare_event_get(U1_CC_START));
@@ -630,7 +700,7 @@ static bool u1_arm_try(uint32_t cc) {
 
 static void u1_arm_done(uint32_t cc) {
     m_u1.start_cc = cc;
-    m_u1.burst_ticks = LF_U1_BURST_FRAMES * m_fsk_frame_ticks;
+    m_u1.burst_ticks = u1_burst_frames() * m_fsk_frame_ticks;
     m_u1.armed = true;
 }
 
@@ -664,7 +734,7 @@ static void u1_start_first(void) {
         while ((int32_t)(u1_now() - (m_u1.t_on + delay)) < 0) {
         }
         cc = u1_now();
-        nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, LF_U1_BURST_FRAMES, NRFX_PWM_FLAG_STOP);
+        nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, u1_burst_frames(), NRFX_PWM_FLAG_STOP);
     } else {
         u1_arm_begin();
         const uint32_t soon = u1_now() + U1_CREST_ARM_TICKS;
@@ -746,7 +816,7 @@ static void lf_play(void) {
         watch_stop();
         u1_timer_start();
         u1_start_first();
-    } else if (m_watch.trusted && !fsk_flag(LF_FSK_NO_WATCH) && !selftrim_wants_adc()) {
+    } else if (m_watch.trusted && !fsk_flag(LF_FSK_NO_WATCH) && !selftrim_wants_adc() && !pl_one_frame()) {
         // An even count, so the PWM's loop plays the same frame from both of its sequences
         nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, 2, NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED);
         if (m_watch.on) {
@@ -760,11 +830,12 @@ static void lf_play(void) {
         }
     } else {
         watch_stop();
-        nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, m_frames_per_burst, NRFX_PWM_FLAG_STOP);
+        nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, pl_one_frame() ? 1 : m_frames_per_burst, NRFX_PWM_FLAG_STOP);
     }
 }
 
 static void lf_field_lost(void) {
+    m_pl.on = false;  // the looks stay for pl_process()
     watch_stop();
     u1_timer_stop();
     m_ql_pending = false;
@@ -835,7 +906,29 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
     // burst starts at once, and the dump after it gives the phase.
     bool start_cap = false;
     uint32_t start_t0 = 0;
-    if (fsk_wants_u1() && fsk_flag(LF_FSK_FAST_START) && (!fsk_quick() || ql_slot_learned()) &&
+    m_pl.on = false;
+    m_pl.n = 0;
+    m_pl.solved = 0;
+    if (fsk_loaded() && fsk_quick() && fsk_wants_u1() && fsk_flag(LF_FSK_FAST_START) && !(m_u1_test.off & 1u)) {
+        // Phase learn's first look. A U1 field's first crest comes from its last LF_U1_START_N samples.
+        nrf_gpio_pin_set(LF_MOD);
+        bsp_delay_us(LF_U1_START_SETTLE_US);
+        uint32_t t0;
+        if (u1_capture_into(m_pl.x, PL_START_N, &t0)) {
+            m_pl.t0[0] = t0;
+            m_pl.len[0] = PL_START_N;
+            m_pl.n = 1;
+            m_pl.on = true;
+            if (ql_slot_learned()) {
+                memcpy(m_u1_cap, m_pl.x + PL_START_N - LF_U1_START_N, sizeof(m_u1_cap));
+                start_t0 = t0 + pl_ticks(PL_START_N - LF_U1_START_N);
+                start_cap = true;
+            }
+        } else {
+            ql_count(&m_u1_dbg.misses);
+        }
+        ANT_NO_MOD();
+    } else if (fsk_wants_u1() && fsk_flag(LF_FSK_FAST_START) && (!fsk_quick() || ql_slot_learned()) &&
             !(m_u1_test.off & 1u)) {
         nrf_gpio_pin_set(LF_MOD);
         bsp_delay_us(LF_U1_START_SETTLE_US);
@@ -855,6 +948,12 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
             m_ql_pending = ql_field_start();  // sets the trim and drive to play at once
             m_fsk_trim_req = m_ql_next_trim;
             fsk_drive_set(m_ql_next_drive);
+            if (m_pl.on) {
+                m_ql_pending = false;  // phase learn measures from its looks, without a pause
+                m_pl.seq = m_ql_field_seq;
+                m_pl.learning = !ql_slot_learned();
+                m_pl.check = m_pl.learning ? 0 : PL_CHECK_BURSTS;
+            }
         }
     }
     m_ql_resume_t = app_timer_cnt_get();
@@ -904,8 +1003,14 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
             u1_crest(m_u1_cap, LF_U1_START_N, start_t0, u1_period());  // at the trim the field plays
         }
     } else if (fsk_flag(LF_FSK_FAST_START)) {
-        // The field watch is off until lf_play() starts it, and Bluetooth's interrupts are above this one
-        bsp_delay_us(LF_START_DELAY_US);
+        // The field watch is off until lf_play() starts it, and Bluetooth's interrupts are above this one. A field that
+        // took phase learn's first look counts the delay from its start.
+        if (m_pl.on) {
+            while ((int32_t)(u1_now() - (m_u1.t_on + LF_START_DELAY_US * U1_TICKS_US)) < 0) {
+            }
+        } else {
+            bsp_delay_us(LF_START_DELAY_US);
+        }
     }
     lf_play();
 
@@ -943,6 +1048,12 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
         bsp_delay_us(LF_U1_RING_US);
         uint32_t t0 = 0;
         const bool captured = !(m_u1_test.off & 2u) && u1_capture_into(m_u1_cap, LF_U1_GAP_N, &t0);
+        if (captured) {
+            pl_keep(m_u1_cap, t0);
+        }
+        if (m_pl.check > 0) {
+            m_pl.check--;
+        }
         while (u1_now() - t_dump < LF_U1_DUMP_US * U1_TICKS_US) {
         }
         ANT_NO_MOD();
@@ -959,6 +1070,16 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
         }
         present = is_lf_field_exists();
     } else {
+        if (m_pl.on && m_pl.learning) {
+            // Phase learn's look at the frame's edge, as U1's dump takes one
+            nrf_gpio_pin_set(LF_MOD);
+            bsp_delay_us(LF_U1_RING_US);
+            uint32_t t0;
+            if (u1_capture_into(m_u1_cap, LF_U1_GAP_N, &t0)) {
+                pl_keep(m_u1_cap, t0);
+            }
+            ANT_NO_MOD();
+        }
         // let peak detector drain: ~2 ms time constant on LF_RSSI
         bsp_delay_ms(LF_SETTLE_MS);
         present = is_lf_field_exists();
@@ -1104,6 +1225,8 @@ static void lf_sense_disable(void) {
     m_ql_pending = false;  // a measurement due in the main loop belongs to this field and this slot
     m_ql_hold = QL_HOLD_NONE;
     m_ql_field_seq++;
+    m_pl.on = false;
+    m_pl.n = 0;
     u1_timer_stop();
     if (m_ia_active) {
         lf_ia_sense_disable();
@@ -1134,6 +1257,8 @@ static bool lf_emulation_stop(void) {
     m_ql_pending = false;  // a measurement due in the main loop: lf_emulation_resume() starts the field again
     m_ql_hold = QL_HOLD_NONE;
     m_ql_field_seq++;
+    m_pl.on = false;
+    m_pl.n = 0;
     nrfx_pwm_stop(&m_broadcast, !u1_timer_stop());
     nrfx_pwm_uninit(&m_broadcast);
     m_is_lf_emulating = false;
@@ -1611,6 +1736,10 @@ bool lf_tag_hitag2_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
 #define QL_RECHECK_MIN_N (1600)   // 16 ms
 #define QL_CC (158)               // 16 MHz / 158, about 101.3 kHz: see above
 #define QL_FS (16000000.0f / QL_CC)
+
+static uint32_t pl_ticks(uint32_t samples) {
+    return samples * QL_CC;
+}
 #define QL_BLOCK (64)             // the on-off blocks: 0.63 ms, 15 periods of the carrier's alias
 #define QL_MIN_SNR (20.0f)
 #define QL_AGREE_PPM10 (114)      // 11.4 ppm
@@ -2081,7 +2210,197 @@ static void ql_result(ql_slot_t *e, bool same, bool recheck, bool line, int32_t 
     ql_apply_locked();
 }
 
+// The slope of phase (cycles) against time (s) over looks 0..n-1, weighted against prior (Hz) with variance var_p.
+static double pl_slope(const double *t, const double *u, uint8_t n, double prior, double var_p, double var_ph) {
+    double tm = 0, um = 0;
+    for (uint8_t k = 0; k < n; k++) {
+        tm += t[k];
+        um += u[k];
+    }
+    tm /= n;
+    um /= n;
+    double sxx = 0, sxu = 0;
+    for (uint8_t k = 0; k < n; k++) {
+        sxx += (t[k] - tm) * (t[k] - tm);
+        sxu += (t[k] - tm) * (u[k] - um);
+    }
+    if (sxx <= 0) {
+        return prior;
+    }
+    const double w = sxx / var_ph;
+    return (sxu / sxx * w + prior / var_p) / (w + 1.0 / var_p);
+}
+
+// The reader's frequency from n looks: the first's own line, then each look's phase at that frequency, moved by whole
+// cycles to the prediction from the looks before it, and a straight line through them. Sets *ppm10, the worst look's
+// distance from the line in ticks, and the first look's own ppm10. False if the first look has no line.
+static bool pl_solve(const int16_t *x, const uint32_t *t0, const uint8_t *len, uint8_t n, int32_t *ppm10,
+                     double *resid, int32_t *rough10) {
+    float snr;
+    const float a = line_fit(x, PL_START_N, 256, QL_FS, 2000.0f, m_ql_work, &snr);
+    if (a <= 0.0f || snr < PL_MIN_SNR_DB) {
+        return false;
+    }
+    const double f_rough = (double)QL_FS + a;
+    *rough10 = (int32_t)lround((f_rough / 125000.0 - 1.0) * 1e7);
+    const double var_p = (PL_ROUGH_SD_PPM * 1e-6 * 125000.0) * (PL_ROUGH_SD_PPM * 1e-6 * 125000.0);
+    const double var_ph = (PL_LOOK_SD_TICKS / 16e6 * 125000.0) * (PL_LOOK_SD_TICKS / 16e6 * 125000.0);
+    double mid[PL_LOOKS], ph[PL_LOOKS], un[PL_LOOKS];
+    for (uint8_t k = 0; k < n; k++) {
+        mid[k] = ((double)(uint32_t)(t0[k] - t0[0]) + (double)((len[k] - 1u) / 2u) * QL_CC) / 16e6;
+    }
+    double f = f_rough;
+    *resid = 0;
+    for (int it = 0; it < 2; it++) {
+        const int16_t *q = x;
+        for (uint8_t k = 0; k < n; k++) {
+            const double th = line_phase(q, len[k], (float)(f - (double)QL_FS), QL_FS);
+            double p = th / 6.283185307179586 - f * mid[k];
+            if (k == 0) {
+                p += PL_START_BIAS16 / 16.0 / 16e6 * f;
+            }
+            ph[k] = p - floor(p);
+            q += len[k];
+        }
+        un[0] = ph[0];
+        for (uint8_t k = 1; k < n; k++) {
+            double tm = 0, um = 0;
+            for (uint8_t j = 0; j < k; j++) {
+                tm += mid[j];
+                um += un[j];
+            }
+            tm /= k;
+            um /= k;
+            const double pred = um + pl_slope(mid, un, k, f_rough - f, var_p, var_ph) * (mid[k] - tm);
+            un[k] = ph[k] + round(pred - ph[k]);
+        }
+        const double s = pl_slope(mid, un, n, f_rough - f, var_p, var_ph);
+        double tm = 0, um = 0;
+        for (uint8_t k = 0; k < n; k++) {
+            tm += mid[k];
+            um += un[k];
+        }
+        tm /= n;
+        um /= n;
+        *resid = 0;
+        for (uint8_t k = 0; k < n; k++) {
+            const double r = fabs(un[k] - (um + s * (mid[k] - tm))) / f * 16e6;
+            *resid = r > *resid ? r : *resid;
+        }
+        f += s;
+    }
+    *ppm10 = (int32_t)lround((f / 125000.0 - 1.0) * 1e7);
+    return labs(*ppm10) <= (long)LF_FSK_TRIM_MAX_PPM * 10;
+}
+
+// A phase-learn result, with interrupts masked. same: the field it came from still plays.
+static void pl_result(ql_slot_t *e, bool same, uint8_t n, bool line_ok, int32_t ppm10) {
+    ql_count(&e->measures);
+    m_pl_dbg.results++;
+    if (same) {
+        fl_result(ppm10);
+    }
+    if (e->learned && line_ok && abs(ppm10 - e->ppm10) <= QL_RECHECK_PPM10) {
+        ql_count(&e->re_same);
+        m_pl_dbg.same++;
+        if (same) {
+            fl_flag(FL_RECHECK_SAME);
+            m_pl.check = 0;
+            if (m_pl.learning) {
+                // An earlier result in this field moved it to stock: back to U1 at the learned trim
+                m_pl.learning = false;
+                m_ql_use_last = false;
+                m_ql_played_learned = true;
+                ql_choose(true);
+                ql_apply_locked();
+            }
+        }
+        return;
+    }
+    const bool was = e->learned != 0;
+    int32_t learn_ppm10 = ppm10;
+    bool learn = false;
+    if (n >= 3 && line_ok) {
+        learn = true;  // a look more than a line needs agrees with it
+        m_pl_dbg.direct++;
+    } else if (e->have_last && abs(ppm10 - e->last_ppm10) <= QL_AGREE_PPM10) {
+        learn = true;
+        learn_ppm10 = (ppm10 + e->last_ppm10) / 2;
+        m_pl_dbg.pairs++;
+    } else if (n >= 3) {
+        m_pl_dbg.refused++;
+    }
+    if (was) {
+        ql_count(&e->re_new);
+    }
+    e->last_ppm10 = ppm10;
+    e->have_last = 1;
+    if (learn) {
+        e->ppm10 = learn_ppm10;
+        e->learned = 1;
+        if (same) {
+            fl_flag(was ? FL_NEW_READER | FL_LEARNED : FL_LEARNED);
+            m_pl.learning = false;
+            m_pl.check = 0;
+            m_ql_use_last = false;
+            m_ql_played_learned = true;
+            ql_choose(true);
+            ql_apply_locked();
+        }
+    } else if (same && was && !m_pl.learning) {
+        // Another reader than the learned one: stock until a result settles it, with a look at each frame edge
+        fl_flag(FL_NEW_READER);
+        m_pl.learning = true;
+        m_pl.check = 0;
+        m_ql_played_learned = false;
+        ql_choose(false);
+        ql_apply_locked();
+    }
+}
+
+// In the main loop: works out the looks at 2 and 3, at each new look while the field learns, and at the field's end
+static void pl_process(void) {
+    static int16_t x[sizeof(m_pl.x) / sizeof(m_pl.x[0])];
+    uint32_t t0[PL_LOOKS];
+    uint8_t len[PL_LOOKS];
+    uint8_t n;
+    uint32_t seq;
+    bool due;
+    CRITICAL_REGION_ENTER();
+    n = m_pl.n;
+    seq = m_pl.seq;
+    due = n >= 2 && n > m_pl.solved && (n <= 3 || m_pl.learning || !m_pl.on);
+    if (due) {
+        m_pl.solved = n;
+        memcpy(x, m_pl.x, sizeof(x));
+        memcpy(t0, m_pl.t0, sizeof(t0));
+        memcpy(len, m_pl.len, sizeof(len));
+    }
+    CRITICAL_REGION_EXIT();
+    if (!due) {
+        return;
+    }
+    int32_t ppm10 = 0, rough10 = 0;
+    double resid = 0;
+    const bool ok = pl_solve(x, t0, len, n, &ppm10, &resid, &rough10);
+    CRITICAL_REGION_ENTER();
+    m_pl_dbg.last_n = n;
+    m_pl_dbg.last_resid16 = (uint16_t)(resid * 16.0 > 65535.0 ? 65535 : lround(resid * 16.0));
+    m_pl_dbg.last_rough10 = rough10;
+    m_pl_dbg.last_ppm10 = ppm10;
+    ql_slot_t *e = ql_slot();
+    if (!ok) {
+        m_pl_dbg.fails++;
+        ql_count(&e->fails);
+    } else {
+        const bool same = seq == m_ql_field_seq && m_pl.on && m_is_lf_emulating;
+        pl_result(e, same, n, resid <= PL_RESID_MAX_TICKS, ppm10);
+    }
+    CRITICAL_REGION_EXIT();
+}
+
 void lf_tag_em_quick_process(void) {
+    pl_process();
     if (!m_ql_pending || m_ql_hold == QL_HOLD_APPLY) {
         return;
     }
@@ -2305,6 +2624,7 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
     fl_init();
     if (len == 1 && req[0] == 0xC1) {
         lf_tag_em_quick_clear();
+        memset(&m_pl_dbg, 0, sizeof(m_pl_dbg));
     } else if (len == 3 && req[0] == 0x0F) {
         m_ql_offset_ppm10 = (int16_t)((req[1] << 8) | req[2]);  // applies from the next field
     } else if ((len == 3 || len == 4) && req[0] == 0x50) {
@@ -2364,6 +2684,18 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
     n = put_u16(o, n, m_u1_dbg.first_max_us);
     n = put_u16(o, n, (uint16_t)lround(u1_period() * 100.0));
     n = put_u16(o, n, (uint16_t)m_u1.lag);
+    // Test only: m_pl_dbg
+    o[n++] = 0x52;
+    n = put_u16(o, n, m_pl_dbg.results);
+    n = put_u16(o, n, m_pl_dbg.direct);
+    n = put_u16(o, n, m_pl_dbg.pairs);
+    n = put_u16(o, n, m_pl_dbg.same);
+    n = put_u16(o, n, m_pl_dbg.refused);
+    n = put_u16(o, n, m_pl_dbg.fails);
+    o[n++] = m_pl_dbg.last_n;
+    n = put_u16(o, n, m_pl_dbg.last_resid16);
+    n = put_u32(o, n, (uint32_t)m_pl_dbg.last_rough10);
+    n = put_u32(o, n, (uint32_t)m_pl_dbg.last_ppm10);
     return n;
 }
 
