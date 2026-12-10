@@ -535,6 +535,7 @@ static struct {
     uint8_t check;   // one-frame U1 bursts left in this field, to check a learned reader
     uint8_t n;       // looks kept
     uint8_t solved;  // looks pl_process() has used
+    uint16_t range0; // the first look's ripple, largest sample less smallest
     uint32_t seq;    // m_ql_field_seq of the field the looks belong to
     uint32_t t0[PL_LOOKS];
     uint8_t len[PL_LOOKS];
@@ -550,6 +551,16 @@ static struct {
     int32_t last_rough10, last_ppm10;
 } m_pl_dbg;
 
+// The ripple of n samples: the largest less the smallest
+static uint16_t pl_range(const int16_t *x, uint32_t n) {
+    int16_t lo = x[0], hi = x[0];
+    for (uint32_t k = 1; k < n; k++) {
+        lo = x[k] < lo ? x[k] : lo;
+        hi = x[k] > hi ? x[k] : hi;
+    }
+    return (uint16_t)(hi - lo);
+}
+
 static bool pl_one_frame(void) {
     return m_pl.on && (m_pl.learning || m_pl.check > 0);
 }
@@ -557,6 +568,10 @@ static bool pl_one_frame(void) {
 // Keeps a later look. In the LPCOMP and PWM handlers.
 static void pl_keep(const int16_t *x, uint32_t t0) {
     if (!m_pl.on || m_pl.n == 0 || m_pl.n >= PL_LOOKS) {
+        return;
+    }
+    // A look with a third of the first look's ripple or less saw no field: the dump after a reader's field has gone
+    if (3u * pl_range(x, LF_U1_GAP_N) <= m_pl.range0) {
         return;
     }
     memcpy(&m_pl.x[PL_START_N + (m_pl.n - 1u) * LF_U1_GAP_N], x, LF_U1_GAP_N * sizeof(int16_t));
@@ -917,6 +932,7 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
         if (u1_capture_into(m_pl.x, PL_START_N, &t0)) {
             m_pl.t0[0] = t0;
             m_pl.len[0] = PL_START_N;
+            m_pl.range0 = pl_range(m_pl.x, PL_START_N);
             m_pl.n = 1;
             m_pl.on = true;
             if (ql_slot_learned()) {
