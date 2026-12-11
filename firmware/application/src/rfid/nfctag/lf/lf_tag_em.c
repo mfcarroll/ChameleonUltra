@@ -561,11 +561,11 @@ static void ql_apply_locked(void);
 #define AUTO_STOCK 2  // every field a stock turn
 #define AUTO_TRIM_STOCK 0x01  // flags: a stock turn plays at the learned trim
 #define AUTO_EVERY_FIELD 0x02 // flags: the turn passes after every field, however short (the behaviour before the fix)
-// A pulsed reader's field can look longer than it is: at 33 mm over the HID wall reader the CU took its 87 ms burst and
-// most of the 237 ms gap as one field. With a swap every two frames, that field swapped twice and the next started on
-// stock just as the next burst came, so U1 played only in the gaps (7 of 10 misses). Eight frames, about 310 ms, is
-// longer than such a field, and a field that really stays on still alternates.
-#define AUTO_SWAP_FRAMES 8
+// Two frames, the fewest a reader that checks a frame by the next frame's preamble reads, so a field gets both drives
+// soonest. A reader's field can last longer than its usual burst: the HID wall reader pulses 87 ms on and 237 off for a
+// tag it reads, but keeps its field on for seconds flush over U1, which it can't read (U1's field checks saw carrier
+// every 77 ms, 2026-12-11). With eight frames there, stock started 310 ms in and reads came 0.4 s later.
+#define AUTO_SWAP_FRAMES 2
 static struct {
     uint8_t mode;
     uint8_t flags;
