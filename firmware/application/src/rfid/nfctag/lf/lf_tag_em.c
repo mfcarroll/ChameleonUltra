@@ -1367,6 +1367,12 @@ static void lf_sense_disable(void) {
     }
     nrfx_lpcomp_uninit();
     // Keep m_pwm_seq: lf_sense_enable() doesn't load it again
+    if (m_is_lf_emulating) {
+        // A field that was playing ends here, not in lf_field_lost(): without this, a switch to reader mode in a
+        // field left g_is_tag_emulating set, and sleep_timer_start() never armed on battery
+        g_is_tag_emulating = false;
+        TAG_FIELD_LED_OFF()
+    }
     m_is_lf_emulating = false;
     hfclk_release();
 }
