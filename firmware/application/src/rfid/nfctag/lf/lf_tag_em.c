@@ -516,6 +516,7 @@ static bool u1_capture_into(int16_t *buf, uint32_t n, uint32_t *t0);
 static void u1_crest(const int16_t *x, uint32_t n, uint32_t t0, double period);
 static void auto_stock_locked(void);
 static uint32_t auto_gap_ms(void);
+static uint16_t ck_field_ms(void);
 static void ql_apply_locked(void);
 // Phase learn, on a quick-learn slot that can play U1 and has the fast start: quick learn learns the reader from short
 // captures of the carrier ("looks") taken while the field plays, and never pauses the play to measure. The first look,
@@ -576,6 +577,17 @@ static struct {
     uint8_t field_swaps;
     uint16_t gap_ms;  // this field: from the last field's end to its start
 } m_auto;
+// Test only, read through 3130 (tail 0x5C): U1's last CK_N field checks, to see what a check after a burst finds in a
+// reader's gap: the comparator's answer, and the ripple (largest sample less smallest) of the dump's capture
+#define CK_N 48
+static struct {
+    uint32_t total;
+    struct {
+        uint16_t ms;      // since the field's start
+        uint8_t present;  // bit 0: the comparator saw a field; bit 1: the dump captured
+        uint16_t ripple;
+    } e[CK_N];
+} m_ck_log;
 // Test only, read through 3130 (tail 0x5B): auto's last AUTO_LOG_N fields
 #define AUTO_LOG_N 16
 static struct {
@@ -1196,6 +1208,13 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
         while (u1_now() - t_rise < LF_U1_RISE_US * U1_TICKS_US) {
         }
         present = is_lf_field_exists();
+        {
+            const uint8_t k = (uint8_t)(m_ck_log.total % CK_N);
+            m_ck_log.e[k].ms = ck_field_ms();
+            m_ck_log.e[k].present = (uint8_t)(present | (captured << 1));
+            m_ck_log.e[k].ripple = captured ? pl_range(m_u1_cap, LF_U1_GAP_N) : 0;
+            m_ck_log.total++;
+        }
     } else {
         // A crest from an earlier U1 burst is stale once stock has played: a move back to U1 would lock its first burst
         // to that phase and refuse every later dump's correction
@@ -1935,6 +1954,12 @@ static struct {
 // The app timer counts at APP_TIMER_CLOCK_FREQ / (APP_TIMER_CONFIG_RTC_FREQUENCY + 1): sdk_config.h sets a prescaler
 #define QL_MS(ticks) \
     ((uint32_t)(((uint64_t)(ticks) * 1000u * (APP_TIMER_CONFIG_RTC_FREQUENCY + 1u)) / APP_TIMER_CLOCK_FREQ))
+
+// Test only, for the check log: from this field's start to now
+static uint16_t ck_field_ms(void) {
+    const uint32_t ms = QL_MS(app_timer_cnt_diff_compute(app_timer_cnt_get(), m_ql_field_t0));
+    return (uint16_t)(ms > 0xFFFF ? 0xFFFF : ms);
+}
 
 // Test only, for auto's field log: from the last field's end to now. The app timer wraps (24 bits).
 static uint32_t auto_gap_ms(void) {
@@ -2963,6 +2988,15 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
         o[n++] = m_auto_log.e[k].flags;
         n = put_u16(o, n, m_auto_log.e[k].ms);
         n = put_u16(o, n, m_auto_log.e[k].gap_ms);
+    }
+    // After 0x5B: 1 + 4 + CK_N x 5 bytes, oldest first
+    o[n++] = 0x5C;
+    n = put_u32(o, n, m_ck_log.total);
+    for (uint8_t i = 0; i < CK_N; i++) {
+        const uint8_t k = (uint8_t)((m_ck_log.total + i) % CK_N);
+        n = put_u16(o, n, m_ck_log.e[k].ms);
+        o[n++] = m_ck_log.e[k].present;
+        n = put_u16(o, n, m_ck_log.e[k].ripple);
     }
     return n;
 }
