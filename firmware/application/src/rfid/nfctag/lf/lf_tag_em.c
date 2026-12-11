@@ -1031,6 +1031,10 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
                     m_auto.field_u1 = m_auto.mode == AUTO_ALT && m_auto.turn_u1;
                     m_auto.turn_u1 = !m_auto.turn_u1;
                     if (m_auto.field_u1) {
+                        // No one-frame check bursts: a reader whose field holds about two frames (the HID wall
+                        // reader's 87 ms) would hear nothing but them. The dump after each two-frame burst still
+                        // takes a look.
+                        m_pl.check = 0;
                         m_auto.u1_fields++;
                     } else {
                         auto_stock_locked();
