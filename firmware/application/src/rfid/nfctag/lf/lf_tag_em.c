@@ -554,18 +554,17 @@ static void ql_apply_locked(void);
 // once the slot has learned. The CU can't tell a reader close by from one further off, so it doesn't choose: the reader
 // reads the turns it can. The turn passes at a field's end, and only after a field of a frame or more: a reader's
 // short idle poll (13 ms every 100 ms at the HID wall reader) can't play a frame, and would otherwise use up a turn.
-// A field after a gap of AUTO_QUIET_MS or more starts on the turn the last field before the gap started on: a reader that
-// stops its field once it has read (the HID wall reader does) read that turn, so the next card it sees starts on it. A
-// reader that doesn't stop, or a card taken away unread, costs a field at most, as alternating does.
 // Test only, in RAM, off at a restart, set by 3130 request 0x57: mode overrides the preset's, and flags.
-#define AUTO_QUIET_MS 500
 #define AUTO_OFF 0    // as the preset
 #define AUTO_ALT 1    // turns, on a quick-learn slot too
 #define AUTO_STOCK 2  // every field a stock turn
 #define AUTO_TRIM_STOCK 0x01  // flags: a stock turn plays at the learned trim
 #define AUTO_EVERY_FIELD 0x02 // flags: the turn passes after every field, however short (the behaviour before the fix)
-#define AUTO_NO_REPEAT 0x04   // flags: a field after a gap alternates too
-#define AUTO_SWAP_FRAMES 2
+// A pulsed reader's field can look longer than it is: at 33 mm over the HID wall reader the CU took its 87 ms burst and
+// most of the 237 ms gap as one field. With a swap every two frames, that field swapped twice and the next started on
+// stock just as the next burst came, so U1 played only in the gaps (7 of 10 misses). Eight frames, about 310 ms, is
+// longer than such a field, and a field that really stays on still alternates.
+#define AUTO_SWAP_FRAMES 8
 static struct {
     uint8_t mode;
     uint8_t flags;
@@ -573,10 +572,7 @@ static struct {
     bool field;       // this field takes turns
     bool start_u1;    // this field's turn at its start: the next field's is the other
     bool cur_u1;      // this field's drive now: at its start, then after each swap
-    bool have_last;   // last_u1 holds a field's turn
-    bool last_u1;     // the turn the last field of a frame or more started on
-    uint16_t stock_fields, u1_fields, swaps, polls, repeats;
-    bool repeated;    // this field's turn came from the repeat
+    uint16_t stock_fields, u1_fields, swaps, polls;
     uint8_t field_swaps;
     uint16_t gap_ms;  // this field: from the last field's end to its start
 } m_auto;
@@ -585,7 +581,7 @@ static struct {
 static struct {
     uint32_t total;
     struct {
-        uint8_t flags;  // bit 0: started on U1; bit 1: the repeat chose it; bits 4-7: swaps, up to 15
+        uint8_t flags;  // bit 0: started on U1; bits 4-7: swaps, up to 15
         uint16_t ms, gap_ms;
     } e[AUTO_LOG_N];
 } m_auto_log;
@@ -1070,17 +1066,10 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
                 m_pl.check = m_pl.learning ? 0 : PL_CHECK_BURSTS;
                 m_auto.field = auto_mode() != AUTO_OFF;
                 if (m_auto.field) {
-                    bool turn = m_auto.turn_u1;
                     const uint32_t gap = auto_gap_ms();
                     m_auto.gap_ms = (uint16_t)(gap > 0xFFFF ? 0xFFFF : gap);
                     m_auto.field_swaps = 0;
-                    m_auto.repeated = false;
-                    if (m_auto.have_last && !(m_auto.flags & AUTO_NO_REPEAT) && gap >= AUTO_QUIET_MS) {
-                        turn = m_auto.last_u1;
-                        m_auto.repeated = true;
-                        m_auto.repeats++;
-                    }
-                    m_auto.cur_u1 = auto_mode() == AUTO_ALT && turn;
+                    m_auto.cur_u1 = auto_mode() == AUTO_ALT && m_auto.turn_u1;
                     m_auto.start_u1 = m_auto.cur_u1;
                     if (m_auto.cur_u1) {
                         m_auto.u1_fields++;
@@ -1941,8 +1930,7 @@ static struct {
 #define QL_MS(ticks) \
     ((uint32_t)(((uint64_t)(ticks) * 1000u * (APP_TIMER_CONFIG_RTC_FREQUENCY + 1u)) / APP_TIMER_CLOCK_FREQ))
 
-// Auto: from the last field's end to now. The app timer wraps (24 bits), so a gap longer than its period can read as
-// short: the field then alternates, as without the repeat.
+// Test only, for auto's field log: from the last field's end to now. The app timer wraps (24 bits).
 static uint32_t auto_gap_ms(void) {
     return QL_MS(app_timer_cnt_diff_compute(app_timer_cnt_get(), m_ql_prev.end));
 }
@@ -2112,7 +2100,7 @@ static void ql_field_end(void) {
     if (m_auto.field) {
         m_auto.field = false;
         const uint8_t k = (uint8_t)(m_auto_log.total % AUTO_LOG_N);
-        m_auto_log.e[k].flags = (uint8_t)(m_auto.start_u1 | (m_auto.repeated << 1) | (m_auto.field_swaps << 4));
+        m_auto_log.e[k].flags = (uint8_t)(m_auto.start_u1 | (m_auto.field_swaps << 4));
         m_auto_log.e[k].ms = (uint16_t)(ms > 0xFFFF ? 0xFFFF : ms);
         m_auto_log.e[k].gap_ms = m_auto.gap_ms;
         m_auto_log.total++;
@@ -2120,8 +2108,6 @@ static void ql_field_end(void) {
             // From the turn the field started on, not the drive it ended on: a field just over two frames swaps
             // at its very end (the wall reader's 87 ms), and every field would start on the same drive
             m_auto.turn_u1 = !m_auto.start_u1;
-            m_auto.last_u1 = m_auto.start_u1;
-            m_auto.have_last = true;
         } else {
             m_auto.polls++;
         }
@@ -2881,8 +2867,7 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
         m_auto.mode = req[1];
         m_auto.flags = req[2];
         m_auto.turn_u1 = false;
-        m_auto.stock_fields = m_auto.u1_fields = m_auto.swaps = m_auto.polls = m_auto.repeats = 0;
-        m_auto.have_last = false;
+        m_auto.stock_fields = m_auto.u1_fields = m_auto.swaps = m_auto.polls = 0;
     }
     uint16_t n = 0;
     o[n++] = 2;
@@ -2963,8 +2948,6 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
     n = put_u16(o, n, m_pl.range0);
     o[n++] = 0x59;
     n = put_u16(o, n, m_auto.polls);
-    o[n++] = 0x5A;
-    n = put_u16(o, n, m_auto.repeats);
     // Last, so a reader of the older tails strips it first: 1 + 4 + AUTO_LOG_N x 5 bytes, oldest first
     o[n++] = 0x5B;
     n = put_u32(o, n, m_auto_log.total);
