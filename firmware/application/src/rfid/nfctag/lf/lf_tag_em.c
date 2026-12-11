@@ -94,7 +94,7 @@ static inline bool fsk_flag(uint8_t flag) {
 }
 
 static inline bool fsk_quick(void) {
-    return fsk_loaded() && (m_fsk_preset & LF_FSK_MODE_MASK) == LF_FSK_QUICK;
+    return fsk_loaded() && (m_fsk_preset & LF_FSK_MODE_MASK) >= LF_FSK_QUICK;  // quick learn, or auto
 }
 
 // The preset asks for the U1 drive. The Lite has no U1 (no LF_ANT_DRIVER), so there every preset drives LF_MOD; trim
@@ -529,7 +529,10 @@ static void ql_apply_locked(void);
 #define PL_ROUGH_SD_PPM 20.0      // the first look's own frequency, rms
 #define PL_LOOK_SD_TICKS 1.0      // a later look's phase, rms
 #define PL_RESID_MAX_TICKS 2.0    // a result whose looks sit further from its line than this isn't learned alone
-#define PL_CHECK_BURSTS 2         // a learned slot's first bursts in a field, one frame each: their looks check the reader
+// A learned slot's first bursts in a field, one frame each, so their looks check the reader sooner. None: a reader whose
+// field holds about two frames (the HID wall reader's 87 ms) heard nothing but them, and it reads only two frames back
+// to back. The dump after each two-frame burst still takes a look.
+#define PL_CHECK_BURSTS 0
 #define PL_MIN_SNR_DB 20.0f
 // A learned slot lines its looks up against the learned frequency, not the first look's, when the first look lands
 // within PL_PRIOR_WIN_PPM10 of it. Looks about 80 ms apart are a whole cycle apart for every 12.5 Hz (100 ppm), and at
@@ -543,24 +546,35 @@ static void ql_apply_locked(void);
 // reader. At the HID wall reader (2026-12-10) the ripple was about 1,100 flush and 76 to 230 from 21 to 33 mm; at a
 // Proxmark flush, about 1,700. Two scattered results at 33 mm agreed by chance and relearned the trim 200 ppm off.
 #define PL_WEAK_RANGE 400
-// Test only, in RAM, off at a restart; set by 3130 request 0x57. Auto: on a quick-learn slot with phase learn, fields
-// take turns. A stock turn plays LF_MOD as preset 0x00 does, the whole field, with no looks after its frames (a reader
-// that checks a frame by the next frame's preamble reads nothing from one-frame bursts). A U1 turn plays as the preset
-// does: U1 at the learned trim, or, before the slot has learned, phase learn's one-frame bursts. A field that stays on
-// swaps drive every AUTO_SWAP_FRAMES frames once the slot has learned. CU1 can't tell a reader close by from one
-// further off, so it doesn't choose: the reader reads the turns it can.
-#define AUTO_OFF 0
-#define AUTO_ALT 1    // turns
+// Auto (preset mode LF_FSK_AUTO), on a slot with phase learn: fields take turns. A stock turn plays LF_MOD as preset
+// 0x00 does, the whole field, with no looks after its frames (a reader that checks a frame by the next frame's preamble
+// reads nothing from one-frame bursts). A U1 turn plays as quick learn does: U1 at the learned trim, or, before the
+// slot has learned, phase learn's one-frame bursts. A field that stays on swaps drive every AUTO_SWAP_FRAMES frames
+// once the slot has learned. The CU can't tell a reader close by from one further off, so it doesn't choose: the reader
+// reads the turns it can. The turn passes at a field's end, and only after a field of a frame or more: a reader's
+// short idle poll (13 ms every 100 ms at the HID wall reader) can't play a frame, and would otherwise use up a turn.
+// Test only, in RAM, off at a restart, set by 3130 request 0x57: mode overrides the preset's, and flags.
+#define AUTO_OFF 0    // as the preset
+#define AUTO_ALT 1    // turns, on a quick-learn slot too
 #define AUTO_STOCK 2  // every field a stock turn
 #define AUTO_TRIM_STOCK 0x01  // flags: a stock turn plays at the learned trim
+#define AUTO_EVERY_FIELD 0x02 // flags: the turn passes after every field, however short (the behaviour before the fix)
 #define AUTO_SWAP_FRAMES 2
 static struct {
     uint8_t mode;
     uint8_t flags;
     bool turn_u1;     // the next field's turn
-    bool field_u1;    // this field's turn, at its start
-    uint16_t stock_fields, u1_fields, swaps;
+    bool field;       // this field takes turns
+    bool cur_u1;      // this field's turn now: at its start, then after each swap
+    uint16_t stock_fields, u1_fields, swaps, polls;
 } m_auto;
+// The field takes turns: preset mode LF_FSK_AUTO, or the test setting
+static inline uint8_t auto_mode(void) {
+    if (m_auto.mode != AUTO_OFF) {
+        return m_auto.mode;
+    }
+    return (m_fsk_preset & LF_FSK_MODE_MASK) == LF_FSK_AUTO ? AUTO_ALT : AUTO_OFF;
+}
 static struct {
     bool on;         // this field takes looks
     bool learning;   // bursts of one frame, a look at each frame edge, until a result settles the reader
@@ -1033,14 +1047,10 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
                 m_pl.seq = m_ql_field_seq;
                 m_pl.learning = !ql_slot_learned();
                 m_pl.check = m_pl.learning ? 0 : PL_CHECK_BURSTS;
-                if (m_auto.mode != AUTO_OFF) {
-                    m_auto.field_u1 = m_auto.mode == AUTO_ALT && m_auto.turn_u1;
-                    m_auto.turn_u1 = !m_auto.turn_u1;
-                    if (m_auto.field_u1) {
-                        // No one-frame check bursts: a reader whose field holds about two frames (the HID wall
-                        // reader's 87 ms) would hear nothing but them. The dump after each two-frame burst still
-                        // takes a look.
-                        m_pl.check = 0;
+                m_auto.field = auto_mode() != AUTO_OFF;
+                if (m_auto.field) {
+                    m_auto.cur_u1 = auto_mode() == AUTO_ALT && m_auto.turn_u1;
+                    if (m_auto.cur_u1) {
                         m_auto.u1_fields++;
                     } else {
                         auto_stock_locked();
@@ -1977,7 +1987,7 @@ static void auto_stock_locked(void) {
 
 // Auto, in the main loop: a field that stays on swaps drive every AUTO_SWAP_FRAMES frames, once the slot has learned
 static void auto_swap(void) {
-    if (m_auto.mode != AUTO_ALT || !m_is_lf_emulating || !fsk_quick() || !m_pl.on || m_pl.learning ||
+    if (!m_auto.field || auto_mode() != AUTO_ALT || !m_is_lf_emulating || !fsk_quick() || !m_pl.on || m_pl.learning ||
             m_ql_hold != QL_HOLD_NONE || !ql_slot_learned() || m_fsk_frame_ticks == 0) {
         return;
     }
@@ -1992,6 +2002,7 @@ static void auto_swap(void) {
             ql_choose(true);
             m_pl.check = 0;
         }
+        m_auto.cur_u1 = !m_auto.cur_u1;
         m_auto.swaps++;
         ql_apply_locked();
     }
@@ -2059,6 +2070,14 @@ static void ql_field_end(void) {
         m_ql_relearn = true;
     }
     const uint32_t ms = QL_MS(app_timer_cnt_diff_compute(now, m_ql_field_t0));
+    if (m_auto.field) {
+        m_auto.field = false;
+        if (ms * 16000u >= m_fsk_frame_ticks || (m_auto.flags & AUTO_EVERY_FIELD)) {
+            m_auto.turn_u1 = !m_auto.cur_u1;
+        } else {
+            m_auto.polls++;
+        }
+    }
     m_ql_prev.slot = tag_emulation_get_slot();
     m_ql_prev.learned = m_ql_played_learned;
     m_ql_prev.ms = (uint16_t)(ms > 0xFFFF ? 0xFFFF : ms);
@@ -2814,7 +2833,7 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
         m_auto.mode = req[1];
         m_auto.flags = req[2];
         m_auto.turn_u1 = false;
-        m_auto.stock_fields = m_auto.u1_fields = m_auto.swaps = 0;
+        m_auto.stock_fields = m_auto.u1_fields = m_auto.swaps = m_auto.polls = 0;
     }
     uint16_t n = 0;
     o[n++] = 2;
@@ -2893,6 +2912,8 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
     o[n++] = 0x58;
     n = put_u16(o, n, m_pl_dbg.weak);
     n = put_u16(o, n, m_pl.range0);
+    o[n++] = 0x59;
+    n = put_u16(o, n, m_auto.polls);
     return n;
 }
 

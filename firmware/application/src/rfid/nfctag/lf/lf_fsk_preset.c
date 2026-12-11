@@ -28,7 +28,7 @@ static bool preset_ok(uint8_t p) {
     const uint8_t mode = p & LF_FSK_MODE_MASK;
     const uint8_t flags = LF_FSK_EXACT_BITS | LF_FSK_NO_WATCH | LF_FSK_FAST_START;
     const uint8_t quick_flags = LF_FSK_EMULATE_FIRST | LF_FSK_QUICK_LEARN | LF_FSK_RECHECK;
-    if (mode > LF_FSK_QUICK || (mode != LF_FSK_QUICK && (p & quick_flags))) {
+    if (mode < LF_FSK_QUICK && (p & quick_flags)) {
         return false;
     }
     return (p & ~(LF_FSK_MODE_MASK | flags | quick_flags)) == 0;
