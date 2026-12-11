@@ -529,6 +529,13 @@ static void u1_crest(const int16_t *x, uint32_t n, uint32_t t0, double period);
 #define PL_RESID_MAX_TICKS 2.0    // a result whose looks sit further from its line than this isn't learned alone
 #define PL_CHECK_BURSTS 2         // a learned slot's first bursts in a field, one frame each: their looks check the reader
 #define PL_MIN_SNR_DB 20.0f
+// A learned slot lines its looks up against the learned frequency, not the first look's, when the first look lands
+// within PL_PRIOR_WIN_PPM10 of it. Looks about 80 ms apart are a whole cycle apart for every 12.5 Hz (100 ppm), and at
+// a reader with a weaker field (the HID wall reader, 2026-12-10) the first look's frequency was 130 ppm off, so a check
+// of the learned reader slipped whole cycles and moved to stock about one field in three. A reader within the window
+// but more than about 50 ppm from the learned one is then counted the learned one at a whole-cycle error.
+#define PL_PRIOR_WIN_PPM10 5000   // 500 ppm
+#define PL_PRIOR_SD_PPM 5.0
 static struct {
     bool on;         // this field takes looks
     bool learning;   // bursts of one frame, a look at each frame edge, until a result settles the reader
@@ -550,6 +557,7 @@ static struct {
     uint16_t results, direct, pairs, same, refused, fails;
     uint8_t last_n;
     uint16_t last_resid16;
+    uint16_t prior;  // solves lined up against the learned frequency
     int32_t last_rough10, last_ppm10;
     uint16_t solve_us, solve_max_us, at_ms, u1_ms;
 } m_pl_dbg;
@@ -2288,15 +2296,21 @@ static double pl_slope(const double *t, const double *u, uint8_t n, double prior
 // cycles to the prediction from the looks before it, and a straight line through them. Sets *ppm10, the worst look's
 // distance from the line in ticks, and the first look's own ppm10. False if the first look has no line.
 static bool pl_solve(const int16_t *x, const uint32_t *t0, const uint8_t *len, uint8_t n, int32_t *ppm10,
-                     double *resid, int32_t *rough10) {
+                     double *resid, int32_t *rough10, const int32_t *prior10, bool *used_prior) {
     float snr;
     const float a = line_fit(x, PL_START_N, 256, QL_FS, 2000.0f, m_ql_work, &snr);
     if (a <= 0.0f || snr < PL_MIN_SNR_DB) {
         return false;
     }
-    const double f_rough = (double)QL_FS + a;
+    double f_rough = (double)QL_FS + a;
     *rough10 = (int32_t)lround((f_rough / 125000.0 - 1.0) * 1e7);
-    const double var_p = (PL_ROUGH_SD_PPM * 1e-6 * 125000.0) * (PL_ROUGH_SD_PPM * 1e-6 * 125000.0);
+    double sd_ppm = PL_ROUGH_SD_PPM;
+    *used_prior = prior10 != NULL && labs(*rough10 - *prior10) <= PL_PRIOR_WIN_PPM10;
+    if (*used_prior) {
+        f_rough = 125000.0 * (1.0 + *prior10 / 1e7);
+        sd_ppm = PL_PRIOR_SD_PPM;
+    }
+    const double var_p = (sd_ppm * 1e-6 * 125000.0) * (sd_ppm * 1e-6 * 125000.0);
     const double var_ph = (PL_LOOK_SD_TICKS / 16e6 * 125000.0) * (PL_LOOK_SD_TICKS / 16e6 * 125000.0);
     double mid[PL_LOOKS], ph[PL_LOOKS], un[PL_LOOKS];
     for (uint8_t k = 0; k < n; k++) {
@@ -2444,10 +2458,16 @@ static void pl_process(void) {
     if (!due) {
         return;
     }
-    int32_t ppm10 = 0, rough10 = 0;
+    int32_t ppm10 = 0, rough10 = 0, prior10 = 0;
     double resid = 0;
+    bool have_prior, used_prior = false;
+    CRITICAL_REGION_ENTER();
+    const ql_slot_t *ep = ql_slot();
+    have_prior = ep->learned != 0;
+    prior10 = ep->ppm10;
+    CRITICAL_REGION_EXIT();
     const uint32_t c0 = DWT->CYCCNT;
-    const bool ok = pl_solve(x, t0, len, n, &ppm10, &resid, &rough10);
+    const bool ok = pl_solve(x, t0, len, n, &ppm10, &resid, &rough10, have_prior ? &prior10 : NULL, &used_prior);
     const uint32_t c1 = DWT->CYCCNT;
     CRITICAL_REGION_ENTER();
     const uint32_t us = (c1 - c0) / 64u;
@@ -2460,6 +2480,7 @@ static void pl_process(void) {
     m_pl_dbg.last_resid16 = (uint16_t)(resid * 16.0 > 65535.0 ? 65535 : lround(resid * 16.0));
     m_pl_dbg.last_rough10 = rough10;
     m_pl_dbg.last_ppm10 = ppm10;
+    m_pl_dbg.prior += used_prior;
     ql_slot_t *e = ql_slot();
     if (!ok) {
         m_pl_dbg.fails++;
@@ -2776,6 +2797,8 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
     n = put_u16(o, n, m_pl_dbg.solve_max_us);
     n = put_u16(o, n, m_pl_dbg.at_ms);
     n = put_u16(o, n, m_pl_dbg.u1_ms);
+    o[n++] = 0x56;
+    n = put_u16(o, n, m_pl_dbg.prior);
     return n;
 }
 
