@@ -538,6 +538,11 @@ static void ql_apply_locked(void);
 // but more than about 50 ppm from the learned one is then counted the learned one at a whole-cycle error.
 #define PL_PRIOR_WIN_PPM10 5000   // 500 ppm
 #define PL_PRIOR_SD_PPM 5.0
+// A field whose first look's ripple (largest sample less smallest) is below this is weak: its results scatter by
+// hundreds of ppm. One that matches the learned reader counts, but one that doesn't neither learns nor calls a new
+// reader. At the HID wall reader (2026-12-10) the ripple was about 1,100 flush and 76 to 230 from 21 to 33 mm; at a
+// Proxmark flush, about 1,700. Two scattered results at 33 mm agreed by chance and relearned the trim 200 ppm off.
+#define PL_WEAK_RANGE 400
 // Test only, in RAM, off at a restart; set by 3130 request 0x57. Auto: on a quick-learn slot with phase learn, fields
 // take turns. A stock turn plays LF_MOD as preset 0x00 does, the whole field, with no looks after its frames (a reader
 // that checks a frame by the next frame's preamble reads nothing from one-frame bursts). A U1 turn plays as the preset
@@ -578,6 +583,7 @@ static struct {
     uint8_t last_n;
     uint16_t last_resid16;
     uint16_t prior;  // solves lined up against the learned frequency
+    uint16_t weak;   // results from a weak field that didn't match the learned reader, set aside
     int32_t last_rough10, last_ppm10;
     uint16_t solve_us, solve_max_us, at_ms, u1_ms;
 } m_pl_dbg;
@@ -2428,7 +2434,7 @@ static bool pl_solve(const int16_t *x, const uint32_t *t0, const uint8_t *len, u
 }
 
 // A phase-learn result, with interrupts masked. same: the field it came from still plays.
-static void pl_result(ql_slot_t *e, bool same, uint8_t n, bool line_ok, int32_t ppm10) {
+static void pl_result(ql_slot_t *e, bool same, uint8_t n, bool line_ok, int32_t ppm10, bool weak) {
     ql_count(&e->measures);
     m_pl_dbg.results++;
     if (!line_ok) {
@@ -2456,6 +2462,10 @@ static void pl_result(ql_slot_t *e, bool same, uint8_t n, bool line_ok, int32_t 
                 m_pl_dbg.u1_ms = m_pl_dbg.at_ms;
             }
         }
+        return;
+    }
+    if (weak) {
+        m_pl_dbg.weak++;
         return;
     }
     const bool was = e->learned != 0;
@@ -2506,8 +2516,9 @@ static void pl_process(void) {
     uint8_t len[PL_LOOKS];
     uint8_t n;
     uint32_t seq, cyc0;
-    bool due;
+    bool due, weak;
     CRITICAL_REGION_ENTER();
+    weak = m_pl.range0 < PL_WEAK_RANGE;
     n = m_pl.n;
     seq = m_pl.seq;
     cyc0 = m_pl.cyc0;
@@ -2554,7 +2565,7 @@ static void pl_process(void) {
         ql_count(&e->fails);
     } else {
         const bool same = seq == m_ql_field_seq && m_pl.on && m_is_lf_emulating;
-        pl_result(e, same, n, resid <= PL_RESID_MAX_TICKS, ppm10);
+        pl_result(e, same, n, resid <= PL_RESID_MAX_TICKS, ppm10, weak);
     }
     CRITICAL_REGION_EXIT();
 }
@@ -2879,6 +2890,9 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
     n = put_u16(o, n, m_auto.stock_fields);
     n = put_u16(o, n, m_auto.u1_fields);
     n = put_u16(o, n, m_auto.swaps);
+    o[n++] = 0x58;
+    n = put_u16(o, n, m_pl_dbg.weak);
+    n = put_u16(o, n, m_pl.range0);
     return n;
 }
 
