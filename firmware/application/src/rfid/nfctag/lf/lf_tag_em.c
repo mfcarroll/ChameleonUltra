@@ -515,6 +515,7 @@ static struct {
 static bool u1_capture_into(int16_t *buf, uint32_t n, uint32_t *t0);
 static void u1_crest(const int16_t *x, uint32_t n, uint32_t t0, double period);
 static void auto_stock_locked(void);
+static bool auto_after_gap(void);
 static void ql_apply_locked(void);
 // Phase learn, on a quick-learn slot that can play U1 and has the fast start: quick learn learns the reader from short
 // captures of the carrier ("looks") taken while the field plays, and never pauses the play to measure. The first look,
@@ -553,12 +554,17 @@ static void ql_apply_locked(void);
 // once the slot has learned. The CU can't tell a reader close by from one further off, so it doesn't choose: the reader
 // reads the turns it can. The turn passes at a field's end, and only after a field of a frame or more: a reader's
 // short idle poll (13 ms every 100 ms at the HID wall reader) can't play a frame, and would otherwise use up a turn.
+// A field after a gap of AUTO_QUIET_MS or more starts on the turn the last field before the gap started on: a reader that
+// stops its field once it has read (the HID wall reader does) read that turn, so the next card it sees starts on it. A
+// reader that doesn't stop, or a card taken away unread, costs a field at most, as alternating does.
 // Test only, in RAM, off at a restart, set by 3130 request 0x57: mode overrides the preset's, and flags.
+#define AUTO_QUIET_MS 500
 #define AUTO_OFF 0    // as the preset
 #define AUTO_ALT 1    // turns, on a quick-learn slot too
 #define AUTO_STOCK 2  // every field a stock turn
 #define AUTO_TRIM_STOCK 0x01  // flags: a stock turn plays at the learned trim
 #define AUTO_EVERY_FIELD 0x02 // flags: the turn passes after every field, however short (the behaviour before the fix)
+#define AUTO_NO_REPEAT 0x04   // flags: a field after a gap alternates too
 #define AUTO_SWAP_FRAMES 2
 static struct {
     uint8_t mode;
@@ -567,7 +573,9 @@ static struct {
     bool field;       // this field takes turns
     bool start_u1;    // this field's turn at its start: the next field's is the other
     bool cur_u1;      // this field's drive now: at its start, then after each swap
-    uint16_t stock_fields, u1_fields, swaps, polls;
+    bool have_last;   // last_u1 holds a field's turn
+    bool last_u1;     // the turn the last field of a frame or more started on
+    uint16_t stock_fields, u1_fields, swaps, polls, repeats;
 } m_auto;
 // The field takes turns: preset mode LF_FSK_AUTO, or the test setting
 static inline uint8_t auto_mode(void) {
@@ -1050,7 +1058,12 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
                 m_pl.check = m_pl.learning ? 0 : PL_CHECK_BURSTS;
                 m_auto.field = auto_mode() != AUTO_OFF;
                 if (m_auto.field) {
-                    m_auto.cur_u1 = auto_mode() == AUTO_ALT && m_auto.turn_u1;
+                    bool turn = m_auto.turn_u1;
+                    if (m_auto.have_last && !(m_auto.flags & AUTO_NO_REPEAT) && auto_after_gap()) {
+                        turn = m_auto.last_u1;
+                        m_auto.repeats++;
+                    }
+                    m_auto.cur_u1 = auto_mode() == AUTO_ALT && turn;
                     m_auto.start_u1 = m_auto.cur_u1;
                     if (m_auto.cur_u1) {
                         m_auto.u1_fields++;
@@ -1911,6 +1924,12 @@ static struct {
 #define QL_MS(ticks) \
     ((uint32_t)(((uint64_t)(ticks) * 1000u * (APP_TIMER_CONFIG_RTC_FREQUENCY + 1u)) / APP_TIMER_CLOCK_FREQ))
 
+// Auto: this field started AUTO_QUIET_MS or more after the last one ended. The app timer wraps (24 bits), so a gap
+// longer than its period can read as short: the field then alternates, as without the repeat.
+static bool auto_after_gap(void) {
+    return QL_MS(app_timer_cnt_diff_compute(app_timer_cnt_get(), m_ql_prev.end)) >= AUTO_QUIET_MS;
+}
+
 static void ql_init(void) {
     if (m_ql.magic != QL_MAGIC) {
         memset(&m_ql, 0, sizeof(m_ql));
@@ -2078,6 +2097,8 @@ static void ql_field_end(void) {
             // From the turn the field started on, not the drive it ended on: a field just over two frames swaps
             // at its very end (the wall reader's 87 ms), and every field would start on the same drive
             m_auto.turn_u1 = !m_auto.start_u1;
+            m_auto.last_u1 = m_auto.start_u1;
+            m_auto.have_last = true;
         } else {
             m_auto.polls++;
         }
@@ -2837,7 +2858,8 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
         m_auto.mode = req[1];
         m_auto.flags = req[2];
         m_auto.turn_u1 = false;
-        m_auto.stock_fields = m_auto.u1_fields = m_auto.swaps = m_auto.polls = 0;
+        m_auto.stock_fields = m_auto.u1_fields = m_auto.swaps = m_auto.polls = m_auto.repeats = 0;
+        m_auto.have_last = false;
     }
     uint16_t n = 0;
     o[n++] = 2;
@@ -2918,6 +2940,8 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
     n = put_u16(o, n, m_pl.range0);
     o[n++] = 0x59;
     n = put_u16(o, n, m_auto.polls);
+    o[n++] = 0x5A;
+    n = put_u16(o, n, m_auto.repeats);
     return n;
 }
 
