@@ -565,7 +565,8 @@ static struct {
     uint8_t flags;
     bool turn_u1;     // the next field's turn
     bool field;       // this field takes turns
-    bool cur_u1;      // this field's turn now: at its start, then after each swap
+    bool start_u1;    // this field's turn at its start: the next field's is the other
+    bool cur_u1;      // this field's drive now: at its start, then after each swap
     uint16_t stock_fields, u1_fields, swaps, polls;
 } m_auto;
 // The field takes turns: preset mode LF_FSK_AUTO, or the test setting
@@ -1050,6 +1051,7 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
                 m_auto.field = auto_mode() != AUTO_OFF;
                 if (m_auto.field) {
                     m_auto.cur_u1 = auto_mode() == AUTO_ALT && m_auto.turn_u1;
+                    m_auto.start_u1 = m_auto.cur_u1;
                     if (m_auto.cur_u1) {
                         m_auto.u1_fields++;
                     } else {
@@ -2073,7 +2075,9 @@ static void ql_field_end(void) {
     if (m_auto.field) {
         m_auto.field = false;
         if (ms * 16000u >= m_fsk_frame_ticks || (m_auto.flags & AUTO_EVERY_FIELD)) {
-            m_auto.turn_u1 = !m_auto.cur_u1;
+            // From the turn the field started on, not the drive it ended on: a field just over two frames swaps
+            // at its very end (the wall reader's 87 ms), and every field would start on the same drive
+            m_auto.turn_u1 = !m_auto.start_u1;
         } else {
             m_auto.polls++;
         }
