@@ -514,6 +514,8 @@ static struct {
 } m_u1_dbg;
 static bool u1_capture_into(int16_t *buf, uint32_t n, uint32_t *t0);
 static void u1_crest(const int16_t *x, uint32_t n, uint32_t t0, double period);
+static void auto_stock_locked(void);
+static void ql_apply_locked(void);
 // Phase learn, on a quick-learn slot that can play U1 and has the fast start: quick learn learns the reader from short
 // captures of the carrier ("looks") taken while the field plays, and never pauses the play to measure. The first look,
 // PL_START_N samples inside the fast start's delay, gives the carrier's frequency roughly. Each later look, LF_U1_GAP_N
@@ -536,6 +538,24 @@ static void u1_crest(const int16_t *x, uint32_t n, uint32_t t0, double period);
 // but more than about 50 ppm from the learned one is then counted the learned one at a whole-cycle error.
 #define PL_PRIOR_WIN_PPM10 5000   // 500 ppm
 #define PL_PRIOR_SD_PPM 5.0
+// Test only, in RAM, off at a restart; set by 3130 request 0x57. Auto: on a quick-learn slot with phase learn, fields
+// take turns. A stock turn plays LF_MOD as preset 0x00 does, the whole field, with no looks after its frames (a reader
+// that checks a frame by the next frame's preamble reads nothing from one-frame bursts). A U1 turn plays as the preset
+// does: U1 at the learned trim, or, before the slot has learned, phase learn's one-frame bursts. A field that stays on
+// swaps drive every AUTO_SWAP_FRAMES frames once the slot has learned. CU1 can't tell a reader close by from one
+// further off, so it doesn't choose: the reader reads the turns it can.
+#define AUTO_OFF 0
+#define AUTO_ALT 1    // turns
+#define AUTO_STOCK 2  // every field a stock turn
+#define AUTO_TRIM_STOCK 0x01  // flags: a stock turn plays at the learned trim
+#define AUTO_SWAP_FRAMES 2
+static struct {
+    uint8_t mode;
+    uint8_t flags;
+    bool turn_u1;     // the next field's turn
+    bool field_u1;    // this field's turn, at its start
+    uint16_t stock_fields, u1_fields, swaps;
+} m_auto;
 static struct {
     bool on;         // this field takes looks
     bool learning;   // bursts of one frame, a look at each frame edge, until a result settles the reader
@@ -1007,6 +1027,18 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
                 m_pl.seq = m_ql_field_seq;
                 m_pl.learning = !ql_slot_learned();
                 m_pl.check = m_pl.learning ? 0 : PL_CHECK_BURSTS;
+                if (m_auto.mode != AUTO_OFF) {
+                    m_auto.field_u1 = m_auto.mode == AUTO_ALT && m_auto.turn_u1;
+                    m_auto.turn_u1 = !m_auto.turn_u1;
+                    if (m_auto.field_u1) {
+                        m_auto.u1_fields++;
+                    } else {
+                        auto_stock_locked();
+                        m_fsk_trim_req = m_ql_next_trim;
+                        fsk_drive_set(m_ql_next_drive);
+                        m_auto.stock_fields++;
+                    }
+                }
             }
         }
     }
@@ -1925,6 +1957,37 @@ static void ql_choose(bool trimmed) {
     m_ql_next_drive = trimmed && fsk_wants_u1() ? LF_FSK_DRIVE_U1 : LF_FSK_DRIVE_LFMOD;
 }
 
+// Auto's stock turn (m_auto): LF_MOD for the rest of the field, at no trim or the learned one, with no looks
+static void auto_stock_locked(void) {
+    m_pl.learning = false;
+    m_pl.check = 0;
+    m_ql_next_trim = (m_auto.flags & AUTO_TRIM_STOCK) && ql_slot_learned() ? ql_trim() : 0;
+    m_ql_next_drive = LF_FSK_DRIVE_LFMOD;
+}
+
+// Auto, in the main loop: a field that stays on swaps drive every AUTO_SWAP_FRAMES frames, once the slot has learned
+static void auto_swap(void) {
+    if (m_auto.mode != AUTO_ALT || !m_is_lf_emulating || !fsk_quick() || !m_pl.on || m_pl.learning ||
+            m_ql_hold != QL_HOLD_NONE || !ql_slot_learned() || m_fsk_frame_ticks == 0) {
+        return;
+    }
+    // A quarter frame more than the frames, so a stock turn's last frame is followed by the next one's preamble
+    const uint32_t need_ms = (AUTO_SWAP_FRAMES * 4u + 1u) * m_fsk_frame_ticks / 64000u + 1u;
+    CRITICAL_REGION_ENTER();
+    const uint32_t played_ms = QL_MS(app_timer_cnt_diff_compute(app_timer_cnt_get(), m_ql_resume_t));
+    if (played_ms >= need_ms) {
+        if (fsk_on_u1()) {
+            auto_stock_locked();
+        } else {
+            ql_choose(true);
+            m_pl.check = 0;
+        }
+        m_auto.swaps++;
+        ql_apply_locked();
+    }
+    CRITICAL_REGION_EXIT();
+}
+
 // At a field check with QL_HOLD_APPLY (pwm_handler(), PWM0 stopped). The caller plays on.
 static void ql_apply(void) {
     m_fsk_trim_req = m_ql_next_trim;
@@ -2497,6 +2560,7 @@ void PL_SWI_IRQHandler(void) {
 }
 
 void lf_tag_em_quick_process(void) {
+    auto_swap();
     if (!m_ql_pending || m_ql_hold == QL_HOLD_APPLY) {
         return;
     }
@@ -2730,6 +2794,12 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
         m_u1_test.offset = req[2];
         m_u1_test.off = len == 4 ? req[3] : 0;
         memset(&m_u1_dbg, 0, sizeof(m_u1_dbg));
+    } else if (len == 3 && req[0] == 0x57) {
+        // Test only: m_auto, from the next field
+        m_auto.mode = req[1];
+        m_auto.flags = req[2];
+        m_auto.turn_u1 = false;
+        m_auto.stock_fields = m_auto.u1_fields = m_auto.swaps = 0;
     }
     uint16_t n = 0;
     o[n++] = 2;
@@ -2799,6 +2869,12 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
     n = put_u16(o, n, m_pl_dbg.u1_ms);
     o[n++] = 0x56;
     n = put_u16(o, n, m_pl_dbg.prior);
+    o[n++] = 0x57;
+    o[n++] = m_auto.mode;
+    o[n++] = m_auto.flags;
+    n = put_u16(o, n, m_auto.stock_fields);
+    n = put_u16(o, n, m_auto.u1_fields);
+    n = put_u16(o, n, m_auto.swaps);
     return n;
 }
 
