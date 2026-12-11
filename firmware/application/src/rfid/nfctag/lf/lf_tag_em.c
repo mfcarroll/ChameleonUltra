@@ -1116,6 +1116,9 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
         }
         present = is_lf_field_exists();
     } else {
+        // A crest from an earlier U1 burst is stale once stock has played: a move back to U1 would lock its first burst
+        // to that phase and refuse every later dump's correction
+        m_u1_phase.ok = false;
         if (m_pl.on && m_pl.learning) {
             // Phase learn's look at the frame's edge, as U1's dump takes one
             nrf_gpio_pin_set(LF_MOD);
