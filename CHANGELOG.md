@@ -23,6 +23,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
  - Fix emulation waiting for Bluetooth to start when woken by a field (@mfcarroll)
  - Fix CLI `--command` mode hanging after commands complete (@mfcarroll)
  - Fix `emv load --slot` and `emv scan --slot` loading the card into the active slot instead of the given one (@mfcarroll)
+ - Fix the wake time setting missing from the GUI, and `get_device_settings()` failing in the Python client (@mfcarroll)
  - Fix reset when BLE bonds are deleted while connected (@mfcarroll)
  - Fixed ISO14443-4 (T=CL) tag emulation silently truncating any received command of 32+ bytes (e.g. an EMV GPO with a full PDOL): `nfc_tag_14a_unwrap_frame` returned the data-bit count as `uint8_t`, wrapping it mod 256 (@whitewhidow)
  - Added `hw settings bleadv` to turn BLE advertising off for USB-only use (@naaraxi)
