@@ -19,6 +19,8 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
  - Fix static on the case lighting up the device or starting BLE (@mfcarroll)
  - Fix slow boot and emulation start when woken by an LF or HF field (@mfcarroll)
  - Fix stuck awake after a VBUS wake-up with no USB power (@mfcarroll)
+ - Fix reset at boot when an interrupt arrives during the crypto RNG setup (@mfcarroll)
+ - Fix emulation waiting for Bluetooth to start when woken by a field (@mfcarroll)
  - Fix reset when BLE bonds are deleted while connected (@mfcarroll)
  - Fixed ISO14443-4 (T=CL) tag emulation silently truncating any received command of 32+ bytes (e.g. an EMV GPO with a full PDOL): `nfc_tag_14a_unwrap_frame` returned the data-bit count as `uint8_t`, wrapping it mod 256 (@whitewhidow)
  - Added `hw settings bleadv` to turn BLE advertising off for USB-only use (@naaraxi)
