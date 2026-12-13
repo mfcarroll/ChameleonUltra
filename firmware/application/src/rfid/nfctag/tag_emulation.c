@@ -251,6 +251,10 @@ static void load_data_by_tag_type(uint8_t slot, tag_specific_type_t tag_type) {
     uint16_t length = buffer->length;
     bool ret = fds_read_sync(map_info.id, map_info.key, &length, buffer->buffer);
     if (ret) {
+        // fds_read_sync() copies the record into the buffer, but the record can be shorter than the buffer.
+        // Zero the rest of the buffer to remove the previous slot's data. HID Prox relies on this, because byte 19
+        // of its data indicates whether the slot holds a payload.
+        memset(buffer->buffer + length, 0, buffer->length - length);
         ret = tag_emulation_load_by_buffer(tag_type, true);
     } else {
         NRF_LOG_INFO("tag slot data no exists.");
