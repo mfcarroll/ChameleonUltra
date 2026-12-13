@@ -14,6 +14,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
  - Fix LF emulation going silent after switching to reader mode and back (@mfcarroll)
  - Fix PSK1 emulation add ~2 ms delay to mimic a T5577 startup (@mfcarroll)
  - Fix misread HID Prox cards returning as IND26 (@mfcarroll)
+ - Fix the CLI's HID Prox limits for Check Point, Optus, Smartpass and ACTProx (@mfcarroll)
  - Fix reset when BLE bonds are deleted while connected (@mfcarroll)
  - Fixed ISO14443-4 (T=CL) tag emulation silently truncating any received command of 32+ bytes (e.g. an EMV GPO with a full PDOL): `nfc_tag_14a_unwrap_frame` returned the data-bit count as `uint8_t`, wrapping it mod 256 (@whitewhidow)
  - Added `hw settings bleadv` to turn BLE advertising off for USB-only use (@naaraxi)
