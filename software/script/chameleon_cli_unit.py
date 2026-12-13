@@ -6169,7 +6169,7 @@ class LFHIDProxWriteT55xx(LFHIDIdArgsUnit, T55xxPasswordArgsUnit, ReaderRequired
     def on_exec(self, args: argparse.Namespace):
         raw = self.check_raw_args(args)
         if raw is not None:
-            self.cmd.hidprox_raw_write_to_t55xx(raw)
+            self.cmd.hidprox_raw_write_to_t55xx(raw, **self.t55xx_keys(args))
             print(f"HIDProx raw {raw:x}")
             print("write done.")
             return
@@ -6971,7 +6971,7 @@ class LFT55xxClone(T55xxPasswordArgsUnit, ReaderRequiredUnit):
 
         elif t == "hid" and args.raw is not None:
             raw = LFHIDIdArgsUnit.check_raw_args(args)
-            self.cmd.hidprox_raw_write_to_t55xx(raw)
+            self.cmd.hidprox_raw_write_to_t55xx(raw, **keys)
             print(" - HID Prox cloned to T55xx")
             print(f"   Raw    : {raw:x}")
 
