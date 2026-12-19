@@ -22,6 +22,7 @@
 #include "ble_main.h"
 #include "dataframe.h"
 #include "hw_connect.h"
+#include "lf_tag_em.h"
 #include "settings.h"
 
 #define NRF_LOG_MODULE_NAME ble_main
@@ -54,11 +55,11 @@ NRF_LOG_MODULE_REGISTER();
 #define APP_BLE_OBSERVER_PRIO           3                                           /**< Application's BLE observer priority. You shouldn't need to modify this value. */
 #define APP_ADV_INTERVAL                64                                          /**< The advertising interval (in units of 0.625 ms. This value corresponds to 40 ms). */
 
-#define MIN_CONN_INTERVAL               MSEC_TO_UNITS(20, UNIT_1_25_MS)             /**< Minimum acceptable connection interval (20 ms), Connection interval uses 1.25 ms units. */
-#define MAX_CONN_INTERVAL               MSEC_TO_UNITS(75, UNIT_1_25_MS)             /**< Maximum acceptable connection interval (75 ms), Connection interval uses 1.25 ms units. */
-#define SLAVE_LATENCY                   0                                           /**< Slave latency. */
+#define MIN_CONN_INTERVAL               MSEC_TO_UNITS(15, UNIT_1_25_MS)             /**< Minimum acceptable connection interval (15 ms). A command and its reply take about two intervals. */
+#define MAX_CONN_INTERVAL               MSEC_TO_UNITS(15, UNIT_1_25_MS)             /**< Maximum acceptable connection interval (15 ms). Kept equal to the minimum. A shorter interval would bring more radio events. */
+#define SLAVE_LATENCY                   4                                           /**< Connection events the CU may skip while it has nothing to send. It keeps an idle link's radio use low. */
 #define CONN_SUP_TIMEOUT                MSEC_TO_UNITS(4000, UNIT_10_MS)             /**< Connection supervisory timeout (4 seconds), Supervision Timeout uses 10 ms units. */
-#define FIRST_CONN_PARAMS_UPDATE_DELAY  APP_TIMER_TICKS(5000)                       /**< Time from initiating event (connect or start of notification) to first time sd_ble_gap_conn_param_update is called (5 seconds). */
+#define FIRST_CONN_PARAMS_UPDATE_DELAY  APP_TIMER_TICKS(100)                        /**< Time from initiating event (connect or start of notification) to first time sd_ble_gap_conn_param_update is called (100 ms). The interval above then applies almost at once. */
 #define NEXT_CONN_PARAMS_UPDATE_DELAY   APP_TIMER_TICKS(30000)                      /**< Time between each call to sd_ble_gap_conn_param_update after the first call (30 seconds). */
 #define MAX_CONN_PARAMS_UPDATE_COUNT    3                                           /**< Number of attempts before giving up the connection parameter negotiation. */
 
@@ -641,6 +642,32 @@ void advertising_stop(void) {
     sd_ble_gap_adv_stop(m_advertising.adv_handle);
 }
 
+/**@brief Stop advertising if it is enabled, running and nothing is connected. Returns true if it was stopped.
+ */
+bool advertising_pause(void) {
+    if (!settings_get_ble_advertising_enable() || g_is_ble_connected ||
+        m_advertising.adv_mode_current == BLE_ADV_MODE_IDLE) {
+        return false;
+    }
+    return sd_ble_gap_adv_stop(m_advertising.adv_handle) == NRF_SUCCESS;
+}
+
+/**@brief Restart advertising stopped by advertising_pause(). Logs a failure instead of asserting.
+ * Like advertising_start(), it leaves advertising off in USB-only mode.
+ */
+void advertising_resume(void) {
+    if (!settings_get_ble_advertising_enable() || g_is_ble_connected) {
+        return;
+    }
+    if (settings_get_ble_pairing_enable_first_load()) {
+        whitelist_set(PM_PEER_ID_LIST_SKIP_NO_ID_ADDR);
+    }
+    ret_code_t ret = ble_advertising_start(&m_advertising, BLE_ADV_MODE_FAST);
+    if (ret != NRF_SUCCESS) {
+        NRF_LOG_WARNING("advertising_resume: %d", ret);
+    }
+}
+
 /**
  * @brief Terminate the active BLE link, if any.
  */
@@ -767,6 +794,10 @@ static void battery_level_meas_timeout_handler(void *p_context) {
     if (m_lf_adc_callback != NULL) {
         return;
     }
+    // The LF emulator's field watch has the ADC while it runs
+    if (lf_field_watch_adc_busy()) {
+        return;
+    }
 
     // Here we fetch the conversion result from the ADC, convert the value into
     // percentage and send it to peer.
@@ -813,7 +844,12 @@ void create_battery_timer(void) {
  * @brief Function for init ble slave.
  */
 void ble_slave_init(void) {
-    adc_configure();                    // ADC initialization
+    // Emulation can start before this and hold the SAADC. Leave it; its release sets the SAADC up for the battery.
+    CRITICAL_REGION_ENTER();
+    if (m_lf_adc_callback == NULL) {
+        adc_configure();                // ADC initialization
+    }
+    CRITICAL_REGION_EXIT();
     create_battery_timer();             // Create a battery power update timer
     ble_stack_init();                   // BLE protocol stack initialization
     gap_params_init();                  // GAP parameter initialization
@@ -824,7 +860,17 @@ void ble_slave_init(void) {
     peer_manager_init();                // Peer manager Initialization
 }
 
+// True while LF code has the SAADC through register_lf_adc_callback*()
+bool lf_adc_claimed(void) {
+    return m_lf_adc_callback != NULL;
+}
+
 void register_lf_adc_callback(lf_adc_callback_t cb) {
+    register_lf_adc_callback_input(cb, NRF_SAADC_INPUT_AIN5, NRF_SAADC_ACQTIME_5US);
+}
+
+// As register_lf_adc_callback(), sampling the given input with the given acquisition time.
+void register_lf_adc_callback_input(lf_adc_callback_t cb, nrf_saadc_input_t input, nrf_saadc_acqtime_t acq) {
     m_lf_adc_callback = cb;
 
     nrfx_saadc_uninit();
@@ -835,8 +881,8 @@ void register_lf_adc_callback(lf_adc_callback_t cb) {
     err_code = nrfx_saadc_init(&cfg, saadc_event_handler);
     APP_ERROR_CHECK(err_code);
 
-    nrf_saadc_channel_config_t ch = NRFX_SAADC_DEFAULT_CHANNEL_CONFIG_SE(NRF_SAADC_INPUT_AIN5);
-    ch.acq_time = NRF_SAADC_ACQTIME_5US;
+    nrf_saadc_channel_config_t ch = NRFX_SAADC_DEFAULT_CHANNEL_CONFIG_SE(input);
+    ch.acq_time = acq;
     err_code = nrfx_saadc_channel_init(ADC_CHANNEL, &ch);
     APP_ERROR_CHECK(err_code);
 
@@ -845,6 +891,24 @@ void register_lf_adc_callback(lf_adc_callback_t cb) {
 
     err_code = nrfx_saadc_buffer_convert(&adc_buf[next_free_buf_index()][0], ADC_BUF_SIZE);
     APP_ERROR_CHECK(err_code);
+}
+
+static void lf_adc_claim_cb(nrf_saadc_value_t *samples, size_t n) {
+    (void)samples;
+    (void)n;
+}
+
+// Keeps the battery timer off the SAADC while the caller drives it directly. unregister_lf_adc_callback() hands it
+// back.
+void lf_adc_claim(void) {
+    m_lf_adc_callback = lf_adc_claim_cb;
+    nrfx_saadc_uninit();
+}
+
+// Hands the SAADC back to the battery timer after a claim. The caller has left the nrfx driver uninitialised.
+void lf_adc_release(void) {
+    adc_configure();
+    m_lf_adc_callback = NULL;
 }
 
 void unregister_lf_adc_callback(void) {

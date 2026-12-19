@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "fskdemod.h"
+#include "fsktrim.h"
 #include "t55xx.h"
 #include "tag_base_type.h"
 
@@ -15,6 +16,9 @@
 // to allow per-protocol timing tuning (do not move to a shared header).
 #define LF_FSK2a_PWM_LO_FREQ_LOOP (6)
 #define LF_FSK2a_PWM_LO_FREQ_TOP_VALUE (11)
+// With exact bits (g_lf_fsk_exact_bits): fc/10 for a 1, as a T5577 set to FSK2a RF/64, each bit 64 carrier cycles
+#define LF_FSK2a_EXACT_LO_FREQ_TOP_VALUE (10)
+#define LF_IOPROX_BIT_CYCLES (64)
 #define LF_FSK2a_PWM_HI_FREQ_LOOP (8)
 #define LF_FSK2a_PWM_HI_FREQ_TOP_VALUE (8)
 
@@ -336,19 +340,18 @@ static bool ioprox_decoder_feed(void *codec, uint16_t val) {
     return false;
 }
 
-static inline void ioprox_emit_bit(int *k, bool bit) {
-    if (!bit) {
-        for (int j = 0; j < LF_FSK2a_PWM_HI_FREQ_LOOP; j++) {
-            m_ioprox_pwm_seq_vals[*k].channel_0    = LF_FSK2a_PWM_HI_FREQ_TOP_VALUE / 2;
-            m_ioprox_pwm_seq_vals[*k].counter_top  = LF_FSK2a_PWM_HI_FREQ_TOP_VALUE;
-            (*k)++;
-        }
+static lf_fsk_bitclock_t m_ioprox_clk;  // the frame so far, for exact bits
+
+// Tops in 16 MHz ticks; lf_tag_em.c applies the trim (utils/fsktrim.c). Without exact bits, the stock waveform: fc/11
+// x 6 for a 1, fc/8 x 8 for a 0. With them, each bit ends at the subcarrier cycle nearest its 64-cycle boundary.
+static inline void ioprox_emit_bit(uint16_t *k, bool bit) {
+    if (bit) {
+        lf_fsk_emit_bit(m_ioprox_pwm_seq_vals, k, &m_ioprox_clk,
+                        g_lf_fsk_exact_bits ? LF_FSK2a_EXACT_LO_FREQ_TOP_VALUE : LF_FSK2a_PWM_LO_FREQ_TOP_VALUE,
+                        LF_FSK2a_PWM_LO_FREQ_LOOP, LF_IOPROX_BIT_CYCLES);
     } else {
-        for (int j = 0; j < LF_FSK2a_PWM_LO_FREQ_LOOP; j++) {
-            m_ioprox_pwm_seq_vals[*k].channel_0    = LF_FSK2a_PWM_LO_FREQ_TOP_VALUE / 2;
-            m_ioprox_pwm_seq_vals[*k].counter_top  = LF_FSK2a_PWM_LO_FREQ_TOP_VALUE;
-            (*k)++;
-        }
+        lf_fsk_emit_bit(m_ioprox_pwm_seq_vals, k, &m_ioprox_clk, LF_FSK2a_PWM_HI_FREQ_TOP_VALUE,
+                        LF_FSK2a_PWM_HI_FREQ_LOOP, LF_IOPROX_BIT_CYCLES);
     }
 }
 
@@ -359,7 +362,8 @@ const nrf_pwm_sequence_t *ioprox_modulator(ioprox_codec_t *d, uint8_t *buf) {
     // Raw card data starts at buf[4] (bytes 0-3 are decoded fields)
     uint8_t *raw = &buf[4];
 
-    int k = 0;
+    uint16_t k = 0;
+    m_ioprox_clk = (lf_fsk_bitclock_t){0};
 
     // Emit 64 bits MSB-first
     for (int bi = 0; bi < 8; bi++) {
