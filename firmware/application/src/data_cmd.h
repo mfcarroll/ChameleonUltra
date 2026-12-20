@@ -231,5 +231,7 @@
 #define DATA_CMD_FIELD_MEASURE_CAPTURE          (3164)
 #define DATA_CMD_FIELD_MEASURE_CAPTURE_READ     (3165)
 #define DATA_CMD_FIELD_MEASURE_CRASH_TEST       (3166)  // only with FM_CRASH_TEST defined
+#define DATA_CMD_FIELD_MEASURE_LOG_INFO         (3167)
+#define DATA_CMD_FIELD_MEASURE_LOG_READ         (3168)  // the same request and reply as the interactive log's 3193
 
 #endif

@@ -12,19 +12,40 @@
 // each drop flashes the LEDs red. When an HF field appears, the 14443-A receiver counts the frames the reader sends.
 // Every result goes to a log in the noinit RAM, which survives sleep, so the CU can measure on battery and report when
 // it is next connected.
+//
+// Log version 6: the results go to the flash log (flash_log.h) as entries, so they survive a flash, a power-on reset
+// and a flat battery, and every round is kept. The noinit RAM keeps the counters, the round, LF field and HF field in
+// progress, and the log's RAM buffer.
 
 #include <stdbool.h>
 #include <stdint.h>
 
 #include "fm_dsp.h"
 
-#define FM_VERSION      (5)
-#define FM_LF_RECS      (12)
+#define FM_VERSION      (6)
 #define FM_DIPS         (40)
 #define FM_RUNS         (48)
 #define FM_LEVEL_DIPS   (32)
-#define FM_LF_FIELDS    (32)
-#define FM_HF_FIELDS    (32)
+#define FM_HF_EMPTY_KEPT (8)  // HF fields with no frame kept per wake; the rest are counted (a phone's polling)
+#define FM_ROUND_RESERVE (4096u)  // flash log bytes kept free for field and status entries once rounds stop
+
+// The field measurement's entry types in the flash log. Little-endian, as everything in the log.
+// - FM_E_ROUND: FM_REC_LAYOUT (u8), 0 (u8), the fixed part's length (u16), then fm_lf_rec_t's bytes up to dips, from
+//   carrier_n up to runs, and from auth_mode up to level_dips (FM_REC_FIXED bytes), then n_dips dips, n_runs runs and
+//   n_level_dips level dips. The rest of the record is zero.
+// - FM_E_LF_FIELD: the field's number (u16), flags (u8, FM_FF_), 0 (u8), then fm_field_t.
+// - FM_E_HF_FIELD: the field's number (u16), 0 (u16), then fm_hf_t.
+// - FM_E_STATUS: fm_store_t up to lf_cur.
+#define FM_E_ROUND      (16u)
+#define FM_E_LF_FIELD   (17u)
+#define FM_E_HF_FIELD   (18u)
+#define FM_E_STATUS     (19u)
+#define FM_REC_LAYOUT   (5u)   // the record's layout is log version 5's
+#define FM_REC_FIXED    (108u)
+
+// FM_E_LF_FIELD flags
+#define FM_FF_FLASH_WAIT (0x01)  // the field came while the log was writing flash: its first round started late
+#define FM_FF_ABANDONED  (0x02)  // measuring was turned off during the field: its length is unknown
 
 // LF_MOD during a capture: off, on (Q3 holds a constant load), or a tone (fc/8 on our clock).
 enum { FM_MOD_LOW = 0, FM_MOD_HIGH = 1, FM_MOD_TONE = 2 };
@@ -127,7 +148,7 @@ typedef struct __attribute__((packed)) {
     uint8_t crashes;      // resets by the watchdog, a lockup or a firmware error since the log began (it survives them)
     uint16_t lf_rec_size; // sizeof(fm_lf_rec_t), for the page's check
     uint16_t wake;
-    uint16_t lf_recs;     // written so far; the next goes to lf[lf_recs % FM_LF_RECS]
+    uint16_t lf_recs;     // rounds measured since the clear
     uint16_t lf_fields;
     uint16_t hf_fields;
     uint16_t crash_kind;  // the last crash: FM_CRASH_*
@@ -137,9 +158,15 @@ typedef struct __attribute__((packed)) {
     uint16_t boot_reason; // this boot's RESETREAS, bits 0..3 as they are and bits 16..20 at 4..8
     uint16_t usb_dropped; // replies usb_cdc_write gave up on since the log began
     uint16_t usb_err;     // the last of those replies' error code
-    fm_lf_rec_t lf[FM_LF_RECS];
-    fm_field_t lf_field[FM_LF_FIELDS];
-    fm_hf_t hf[FM_HF_FIELDS];
+    // Log version 6.
+    uint16_t rounds_not_kept;  // rounds left out of the flash log, because it was nearly full or its RAM buffer was
+    uint16_t entries_not_kept; // field and status entries the log's RAM buffer had no room for
+    uint16_t hf_not_kept;      // HF fields with no frame after the first FM_HF_EMPTY_KEPT of their wake
+    uint8_t hf_empty_kept;     // this wake's HF fields with no frame kept so far
+    uint8_t reserved;
+    fm_field_t lf_cur;    // the LF field in progress, or the last one
+    fm_hf_t hf_cur;       // the HF field in progress, or the last one
+    fm_lf_rec_t rec;      // the round in progress, or the last one
 } fm_store_t;
 
 // At boot, in place of the first-power fill of the noinit RAM with 0xFF. After a crash it leaves the log out of the
@@ -152,6 +179,8 @@ void field_measure_set(bool enabled, uint8_t env_mode);
 uint8_t field_measure_env_mode(void);
 void field_measure_clear(void);
 const fm_store_t *field_measure_store(void);
+// Saves the flash log's RAM buffer, with a status entry first. Before System OFF and before an update.
+void field_measure_save_all(void);
 
 void field_measure_lf_up(void);   // LPCOMP saw a field (interrupt context)
 void field_measure_lf_drop(void); // LPCOMP saw the field drop while the probe watched (interrupt context)

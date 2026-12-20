@@ -1,6 +1,7 @@
 #include "field_measure.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
 
 #include "app_error.h"
@@ -9,6 +10,8 @@
 #include "ble_main.h"
 #include "bsp_delay.h"
 #include "bsp_wdt.h"
+#include "flash_log.h"
+#include "fm_round.h"
 #include "hw_connect.h"
 #include "lf_tag_em.h"
 #include "nrf_saadc.h"
@@ -118,8 +121,14 @@ static bool crashed(uint32_t resetreas) {
 void field_measure_noinit_wipe(uint32_t resetreas) {
     const bool keep = crashed(resetreas) && store_valid();
     const uint8_t *lo = (const uint8_t *)&m_store, *hi = lo + sizeof(m_store);
+    // The flash log's RAM state and buffer survive a crash with the store, so the entries not yet saved do too.
+    const void *log_at;
+    size_t log_size;
+    flash_log_retained(&log_at, &log_size);
+    const uint8_t *log_lo = log_at, *log_hi = log_lo + log_size;
     for (uint32_t *p = (uint32_t *)0x20038000; p < (uint32_t *)0x20040000; p++) {
-        const bool ours = (const uint8_t *)p >= lo && (const uint8_t *)p < hi;
+        const uint8_t *b = (const uint8_t *)p;
+        const bool ours = (b >= lo && b < hi) || (b >= log_lo && b < log_hi);
         if (!(keep && ours) && p != &m_crash_mark) {
             *p = 0xFFFFFFFFu;
         }
@@ -139,9 +148,72 @@ void app_error_fault_handler(uint32_t id, uint32_t pc, uint32_t info) {
     NVIC_SystemReset();
 }
 
+static bool m_recovering;  // field_measure_init is taking the counters from the flash log
+
+static uint16_t max16(uint16_t a, uint16_t b) {
+    return a > b ? a : b;
+}
+
+// Recovery after the noinit RAM was lost: the counters carry on from the entries in flash. A status entry holds them
+// all at the time it was written; the entries after it raise them.
+static void recover_entry(uint8_t type, const uint8_t *p, uint32_t len) {
+    if (!m_recovering) {
+        return;
+    }
+    fm_store_t *s = &m_store;
+    if (type == FM_E_STATUS && len >= offsetof(fm_store_t, lf_cur)) {
+        fm_store_t st;
+        memcpy(&st, p, offsetof(fm_store_t, lf_cur));
+        if (st.magic != FM_MAGIC || st.version != FM_VERSION) {
+            return;
+        }
+        s->env_mode = st.env_mode;
+        s->crashes = st.crashes;
+        s->wake = max16(s->wake, st.wake);
+        s->lf_recs = st.lf_recs;
+        s->lf_fields = max16(s->lf_fields, st.lf_fields);
+        s->hf_fields = max16(s->hf_fields, st.hf_fields);
+        s->crash_kind = st.crash_kind;
+        s->crash_err = st.crash_err;
+        s->crash_pc = st.crash_pc;
+        s->crash_wake = st.crash_wake;
+        s->usb_dropped = st.usb_dropped;
+        s->usb_err = st.usb_err;
+        s->rounds_not_kept = st.rounds_not_kept;
+        s->entries_not_kept = st.entries_not_kept;
+        s->hf_not_kept = st.hf_not_kept;
+    } else if (type == FM_E_ROUND && len >= 4u + 6u) {
+        uint16_t wake, field;
+        memcpy(&wake, p + 4, 2);
+        memcpy(&field, p + 6, 2);
+        s->wake = max16(s->wake, wake);
+        s->lf_fields = max16(s->lf_fields, field);
+        s->lf_recs++;
+    } else if (type == FM_E_LF_FIELD && len >= 4u + sizeof(fm_field_t)) {
+        uint16_t field, wake;
+        memcpy(&field, p, 2);
+        memcpy(&wake, p + 4, 2);
+        s->wake = max16(s->wake, wake);
+        s->lf_fields = max16(s->lf_fields, field);
+    } else if (type == FM_E_HF_FIELD && len >= 4u + sizeof(fm_hf_t)) {
+        uint16_t field, wake;
+        memcpy(&field, p, 2);
+        memcpy(&wake, p + 4, 2);
+        s->wake = max16(s->wake, wake);
+        s->hf_fields = max16(s->hf_fields, field);
+    }
+}
+
+static void append_status(void) {
+    if (!flash_log_append(FM_E_STATUS, &m_store, offsetof(fm_store_t, lf_cur)) && m_store.entries_not_kept < 0xFFFF) {
+        m_store.entries_not_kept++;
+    }
+}
+
 void field_measure_init(uint32_t resetreas) {
     // A fresh log, after a flash or a first power-up, starts with measurement on: this firmware is for measuring.
-    if (!store_valid()) {
+    const bool fresh = !store_valid();
+    if (fresh) {
         store_reset(true, FM_MOD_HIGH);
     } else if (crashed(resetreas)) {
         if (m_store.crashes < 0xFF) m_store.crashes++;
@@ -154,10 +226,19 @@ void field_measure_init(uint32_t resetreas) {
             m_store.crash_pc = 0;
         }
     }
+    const bool crash = !fresh && crashed(resetreas);
     m_crash_mark = 0;
+    // The SoftDevice is up (ble_slave_init), which the flash log's port needs.
+    m_recovering = fresh;
+    flash_log_init(recover_entry);
+    m_recovering = false;
     m_store.boot_reason = (uint16_t)((resetreas & 0xF) | ((resetreas >> 12) & 0x1F0));
+    m_store.hf_empty_kept = 0;
     if (m_store.enabled) {
         m_store.wake++;
+    }
+    if (crash) {
+        append_status();
     }
     clock_init();
     APP_ERROR_CHECK(app_timer_create(&m_check_timer, APP_TIMER_MODE_REPEATED, check_tick));
@@ -186,6 +267,15 @@ void field_measure_set(bool enabled, uint8_t env_mode) {
 
 void field_measure_clear(void) {
     store_reset(m_store.enabled, m_store.env_mode);
+    // The flash log is shared with the interactive LF log: the clear erases that one's entries too.
+    flash_log_clear();
+}
+
+void field_measure_save_all(void) {
+    if (store_valid()) {
+        append_status();
+    }
+    flash_log_save_all();
 }
 
 void field_measure_usb_dropped(uint32_t err) {
@@ -668,7 +758,7 @@ static bool m_lf_active = false;
 static uint8_t m_round = 0;
 static uint32_t m_field_start_ms = 0, m_next_check_ms = 0;
 static uint8_t m_absent = 0;
-static uint16_t m_field_slot = 0;  // index into lf_field of the field in progress
+static uint8_t m_field_flags = 0;  // FM_FF_ for the field in progress
 static volatile uint16_t m_drops;  // LPCOMP's drops in the field in progress
 static volatile uint32_t m_drop_ms;
 static volatile bool m_drop_shown = false;
@@ -723,10 +813,32 @@ void field_measure_lf_up(void) {
 }
 
 static fm_lf_rec_t *next_rec(void) {
-    fm_lf_rec_t *r = &m_store.lf[m_store.lf_recs % FM_LF_RECS];
+    fm_lf_rec_t *r = &m_store.rec;
     memset(r, 0, sizeof(*r));
     m_store.lf_recs++;
     return r;
+}
+
+static void round_done(const fm_lf_rec_t *r) {
+    static uint8_t p[FM_ROUND_MAX];
+    const uint32_t n = fm_round_encode(r, p);
+    // Once the flash log is nearly full, rounds stop and field and status entries keep the room left.
+    const bool kept = flash_log_room() >= FM_ROUND_RESERVE + n + 8u && flash_log_append(FM_E_ROUND, p, n);
+    if (!kept && m_store.rounds_not_kept < 0xFFFF) {
+        m_store.rounds_not_kept++;
+    }
+}
+
+static void lf_field_entry(uint8_t flags) {
+    uint8_t p[4u + sizeof(fm_field_t)];
+    const uint16_t field = m_store.lf_fields;
+    memcpy(p, &field, 2);
+    p[2] = flags;
+    p[3] = 0;
+    memcpy(p + 4, &m_store.lf_cur, sizeof(fm_field_t));
+    if (!flash_log_append(FM_E_LF_FIELD, p, sizeof(p)) && m_store.entries_not_kept < 0xFFFF) {
+        m_store.entries_not_kept++;
+    }
 }
 
 static void field_start(void) {
@@ -735,14 +847,19 @@ static void field_start(void) {
     m_absent = 0;
     m_field_start_ms = now_ms();
     m_next_check_ms = m_field_start_ms;
-    m_field_slot = m_store.lf_fields % FM_LF_FIELDS;
-    fm_field_t *f = &m_store.lf_field[m_field_slot];
+    fm_field_t *f = &m_store.lf_cur;
     f->wake = m_store.wake;
     f->t_ms = m_field_start_ms;
     f->dur_ms = 0xFFFFFFFFu;
     f->drops = 0;
     m_store.lf_fields++;
     m_drops = 0;
+    // A round never starts while flash is being written or erased: the write halts the CPU.
+    m_field_flags = 0;
+    if (flash_log_busy()) {
+        m_field_flags |= FM_FF_FLASH_WAIT;
+        flash_log_wait();
+    }
 
     sleep_timer_stop();
     APP_ERROR_CHECK(app_timer_start(m_check_timer, APP_TIMER_TICKS(FM_CHECK_MS), NULL));
@@ -758,8 +875,9 @@ static void field_end(uint32_t t) {
     lf_tag_em_probe_watch(false);
     m_lf_active = false;
     app_timer_stop(m_check_timer);
-    m_store.lf_field[m_field_slot].dur_ms = t - m_field_start_ms;
-    m_store.lf_field[m_field_slot].drops = m_drops;
+    m_store.lf_cur.dur_ms = t - m_field_start_ms;
+    m_store.lf_cur.drops = m_drops;
+    lf_field_entry(m_field_flags);
     g_is_tag_emulating = false;
     m_drop_shown = false;
     set_slot_light_color(RGB_CYAN);
@@ -776,7 +894,8 @@ static void field_abandon(void) {
     if (m_lf_active) {
         lf_tag_em_probe_watch(false);
         m_lf_active = false;
-        m_store.lf_field[m_field_slot].drops = m_drops;
+        m_store.lf_cur.drops = m_drops;
+        lf_field_entry(m_field_flags | FM_FF_ABANDONED);
         m_drop_shown = false;
         app_timer_stop(m_check_timer);
         g_is_tag_emulating = false;
@@ -785,7 +904,11 @@ static void field_abandon(void) {
     }
 }
 
+static fm_hf_t *volatile m_hf = NULL;
+
 void field_measure_process(void) {
+    // The flash log saves only while no field is present and nothing emulates: a write halts the CPU.
+    flash_log_process(!g_is_tag_emulating && !m_lf_pending && !m_lf_active && m_hf == NULL);
     if (!m_store.enabled || !lf_tag_em_probe_ready()) {
         return;
     }
@@ -797,7 +920,7 @@ void field_measure_process(void) {
         field_start();
     }
     drop_led_poll();
-    m_store.lf_field[m_field_slot].drops = m_drops;
+    m_store.lf_cur.drops = m_drops;
     const uint32_t t = now_ms();
     if ((int32_t)(t - m_next_check_ms) < 0) {
         return;
@@ -815,6 +938,7 @@ void field_measure_process(void) {
         if (!lf_tag_em_probe_field()) {
             r->flags |= FM_F_ENDED;
         }
+        round_done(r);
         return;
     }
     if (lf_tag_em_probe_field()) {
@@ -828,6 +952,7 @@ bool field_measure_lf_measure_now(fm_lf_rec_t *out) {
     if (!lf_tag_em_probe_ready()) {
         return false;
     }
+    flash_log_wait();
     fm_lf_rec_t *r = next_rec();
     r->wake = m_store.wake;
     r->field = m_store.lf_fields;
@@ -846,18 +971,17 @@ bool field_measure_lf_measure_now(fm_lf_rec_t *out) {
             lf_tag_em_probe_rearm();
         }
     }
+    round_done(r);
     memcpy(out, r, sizeof(*r));
     return true;
 }
 
 // ---------------------------------------------------------------- the HF field
 
-static fm_hf_t *volatile m_hf = NULL;
-
 void field_measure_hf_field(bool on) {
     const uint32_t t = now_ms();
     if (on) {
-        fm_hf_t *h = &m_store.hf[m_store.hf_fields % FM_HF_FIELDS];
+        fm_hf_t *h = &m_store.hf_cur;
         memset(h, 0, sizeof(*h));
         h->wake = m_store.wake;
         h->t_ms = t;
@@ -865,8 +989,27 @@ void field_measure_hf_field(bool on) {
         m_store.hf_fields++;
         m_hf = h;
     } else if (m_hf != NULL) {
-        m_hf->dur_ms = t - m_hf->t_ms;
+        fm_hf_t *h = m_hf;
+        h->dur_ms = t - h->t_ms;
         m_hf = NULL;
+        // A phone looking for a tag turns its field on for about 2 ms every half second, a field with no frame each
+        // time. A wake keeps the first few and counts the rest.
+        if (h->frames == 0 && m_store.hf_empty_kept >= FM_HF_EMPTY_KEPT) {
+            if (m_store.hf_not_kept < 0xFFFF) m_store.hf_not_kept++;
+            return;
+        }
+        if (h->frames == 0) {
+            m_store.hf_empty_kept++;
+        }
+        uint8_t p[4u + sizeof(fm_hf_t)];
+        const uint16_t field = m_store.hf_fields;
+        memcpy(p, &field, 2);
+        p[2] = 0;
+        p[3] = 0;
+        memcpy(p + 4, h, sizeof(fm_hf_t));
+        if (!flash_log_append(FM_E_HF_FIELD, p, sizeof(p)) && m_store.entries_not_kept < 0xFFFF) {
+            m_store.entries_not_kept++;
+        }
     }
 }
 

@@ -303,6 +303,11 @@ static void system_off_enter(void) {
     m_system_off_processing = true;
     // Save tag data
     tag_emulation_save();
+#if defined(PROJECT_CHAMELEON_ULTRA)
+    // EXPERIMENT exp/field-measure: save the field log to flash, on the low-battery shutdown too. The shutdown comes
+    // at about 3.6 V, well above what a flash write needs, and a write cut short fails its checksum at read-out.
+    field_measure_save_all();
+#endif
 
     if (g_is_low_battery_shutdown) {
         // Don't create too complex animations, just blink LED1 three times.

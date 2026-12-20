@@ -24,6 +24,7 @@
 #include "mf1_crapto1.h"
 #include "parity.h"
 #include "field_measure.h"
+#include "flash_log.h"
 #include "tag_emulation.h"
 #endif
 #include "nfc_14a.h"
@@ -101,6 +102,10 @@ static data_frame_tx_t *cmd_processor_enter_bootloader(uint16_t cmd, uint16_t st
 #define BOOTLOADER_DFU_GPREGRET_MASK            (0xB0)
 #define BOOTLOADER_DFU_START_BIT_MASK           (0x01)
 #define BOOTLOADER_DFU_START    (BOOTLOADER_DFU_GPREGRET_MASK |         BOOTLOADER_DFU_START_BIT_MASK)
+#if defined(PROJECT_CHAMELEON_ULTRA)
+    // EXPERIMENT exp/field-measure: the update keeps the field log's flash but restarts with the noinit RAM wiped.
+    field_measure_save_all();
+#endif
     APP_ERROR_CHECK(sd_power_gpregret_clr(0, 0xffffffff));
     APP_ERROR_CHECK(sd_power_gpregret_set(0, BOOTLOADER_DFU_START));
     nrf_pwr_mgmt_shutdown(NRF_PWR_MGMT_SHUTDOWN_GOTO_DFU);
@@ -2525,6 +2530,33 @@ static data_frame_tx_t *cmd_processor_field_measure_capture_read(uint16_t cmd, u
     return lf_sniff_chunk(cmd, data[0]);
 }
 
+/* The flash log's state (flash_log_info_t). */
+static data_frame_tx_t *cmd_processor_field_measure_log_info(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    flash_log_info_t info;
+    flash_log_info(&info);
+    return data_frame_make(cmd, STATUS_SUCCESS, sizeof(info), (uint8_t *)&info);
+}
+
+/* Request: [0..3] a stream offset (LE32), and optionally [4..5] the most bytes to return (LE16).
+ * Reply: the offset (LE32), the stream's end (LE32), then the bytes from the offset: flash, then RAM. */
+static data_frame_tx_t *cmd_processor_field_measure_log_read(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    static uint8_t out[NETDATA_MAX_DATA_LENGTH];
+    if (length != 4 && length != 6) {
+        return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+    }
+    uint32_t offset, end;
+    memcpy(&offset, data, 4);
+    size_t max = sizeof(out) - 8u;
+    if (length == 6) {
+        const uint16_t want = (uint16_t)(data[4] | data[5] << 8);
+        max = want < max ? want : max;
+    }
+    const size_t n = flash_log_read(offset, out + 8, max, &end);
+    memcpy(out, &offset, 4);
+    memcpy(out + 4, &end, 4);
+    return data_frame_make(cmd, STATUS_SUCCESS, (uint16_t)(8u + n), out);
+}
+
 #ifdef FM_CRASH_TEST
 /* Bench only: [0] 1 hangs until the watchdog resets the CU, 2 raises a firmware error. Checks that the log survives. */
 static data_frame_tx_t *cmd_processor_field_measure_crash_test(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
@@ -3640,6 +3672,8 @@ static cmd_data_map_t m_data_cmd_map[] = {
     {    DATA_CMD_FIELD_MEASURE_NOW,          NULL,                        cmd_processor_field_measure_measure,           NULL                   },
     {    DATA_CMD_FIELD_MEASURE_CAPTURE,          NULL,                        cmd_processor_field_measure_capture,           NULL                   },
     {    DATA_CMD_FIELD_MEASURE_CAPTURE_READ,     NULL,                        cmd_processor_field_measure_capture_read,      NULL                   },
+    {    DATA_CMD_FIELD_MEASURE_LOG_INFO,         NULL,                        cmd_processor_field_measure_log_info,          NULL                   },
+    {    DATA_CMD_FIELD_MEASURE_LOG_READ,         NULL,                        cmd_processor_field_measure_log_read,          NULL                   },
 #ifdef FM_CRASH_TEST
     {    DATA_CMD_FIELD_MEASURE_CRASH_TEST,       NULL,                        cmd_processor_field_measure_crash_test,        NULL                   },
 #endif

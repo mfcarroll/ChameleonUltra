@@ -370,6 +370,9 @@ ifeq	(${CURRENT_DEVICE_TYPE}, ${CHAMELEON_ULTRA})
     $(PROJ_DIR)/rfid/reader/lf/lf_indala_data.c \
     $(PROJ_DIR)/rfid/reader/lf/lf_indala_psk.c \
     $(PROJ_DIR)/rfid/nfctag/field_measure.c \
+    $(PROJ_DIR)/rfid/nfctag/flash_log.c \
+    $(PROJ_DIR)/rfid/nfctag/flash_log_port.c \
+    $(PROJ_DIR)/rfid/nfctag/fm_round.c \
     $(PROJ_DIR)/rfid/nfctag/lf/utils/fm_dsp.c \
 
   INC_FOLDERS +=\
