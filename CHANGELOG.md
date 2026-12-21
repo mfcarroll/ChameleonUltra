@@ -9,6 +9,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
  - Fix LF HID Prox and ioProx reads that sometimes fail with the card in place (@mfcarroll)
  - Fix LF ioProx reads sometimes reporting a wrong card (@mfcarroll)
  - Fix HF emulation that could stop answering a reader until the Ultra was restarted (@mfcarroll)
+ - Added HID Prox formats S12906B (HID Simplex Grinnell 36-bit) and C37 (Cansec C37 37-bit) (@mfcarroll)
  - Fix LF Viking reads failing when nothing disturbs the field (@mfcarroll)
  - Fix LF Viking reads sometimes reporting a wrong card number (@mfcarroll)
  - Fix LF reads disrupted by BLE advertising (@mfcarroll)

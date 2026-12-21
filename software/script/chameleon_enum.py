@@ -695,6 +695,7 @@ class HIDFormat(enum.IntEnum):
     C1K35S = 21
     C15001 = 22
     S12906 = 23
+    S12906B = 43
     ACTPHID = 42
     SIE36 = 24
     H10320 = 25
@@ -703,6 +704,7 @@ class HIDFormat(enum.IntEnum):
     P10004 = 28
     HGEN37 = 29
     MDI37 = 30
+    C37 = 44
 
     def __str__(self):
         descriptions = {
@@ -729,6 +731,7 @@ class HIDFormat(enum.IntEnum):
             HIDFormat.C1K35S: "HID Corporate 1000 35-bit Std",
             HIDFormat.C15001: "HID KeyScan 36-bit",
             HIDFormat.S12906: "HID Simplex 36-bit",
+            HIDFormat.S12906B: "HID Simplex Grinnell 36-bit",
             HIDFormat.ACTPHID: "HID ACTProx 36-bit",
             HIDFormat.SIE36: "HID 36-bit Siemens",
             HIDFormat.H10320: "HID H10320 37-bit BCD",
@@ -737,6 +740,7 @@ class HIDFormat(enum.IntEnum):
             HIDFormat.P10004: "HID P10004 37-bit PCSC",
             HIDFormat.HGEN37: "HID Generic 37-bit",
             HIDFormat.MDI37: "PointGuard MDI 37-bit",
+            HIDFormat.C37: "Cansec C37 37-bit",
         }
         if self in descriptions:
             return descriptions[self]
