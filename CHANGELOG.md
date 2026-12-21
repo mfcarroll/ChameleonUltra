@@ -14,6 +14,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
  - Restored `hf mfu nfcimport` and its `--amiibo` PWD/PACK option, originally added by @fmuk in #357 and subsequently removed accidentally (@ZenithSeraph).
  - Added Indala LF protocol support: read, emulate and T55xx clone (@kevihiiin, @mfcarroll)
  - Fix LF raw captures (`lf sniff`) dropping most samples: the capture buffer was smaller than one ADC batch (@mfcarroll)
+ - Fix LF reader carrier uses crystal (HFXO) not internal RC oscillator. More accurate 125 kHz field allows reading PSK emulation from a second Chameleon (@mfcarroll)
  - Fix reset when BLE bonds are deleted while connected (@mfcarroll)
  - Fixed ISO14443-4 (T=CL) tag emulation silently truncating any received command of 32+ bytes (e.g. an EMV GPO with a full PDOL): `nfc_tag_14a_unwrap_frame` returned the data-bit count as `uint8_t`, wrapping it mod 256 (@whitewhidow)
  - Added `hw settings bleadv` to turn BLE advertising off for USB-only use (@naaraxi)
