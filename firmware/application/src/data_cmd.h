@@ -233,6 +233,9 @@
 #define DATA_CMD_PARADOX_GET_EMU_ID             (5015)
 #define DATA_CMD_INDALA_SET_EMU_ID              (5016)
 #define DATA_CMD_INDALA_GET_EMU_ID              (5017)
+// Experiment: FSK2a RF/50 loop, not upstream
+#define DATA_CMD_FSK2A_LOOP_SET_EMU_ID          (5090)
+#define DATA_CMD_FSK2A_LOOP_GET_EMU_ID          (5091)
 
 #define DATA_CMD_EM4X05_SCAN                    (3030)
 #define DATA_CMD_EM4X05_READSNIFF               (3032)

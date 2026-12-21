@@ -11,6 +11,7 @@
 #include "nrfx_lpcomp.h"
 #include "nrfx_pwm.h"
 #include "protocols/em410x.h"
+#include "protocols/fsk2a_loop.h"
 #include "protocols/hidprox.h"
 #include "protocols/idteck.h"
 #include "protocols/indala.h"
@@ -360,6 +361,14 @@ int lf_tag_data_loadcb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
         return LF_INDALA_TAG_ID_SIZE;
     }
 
+    if (type == TAG_TYPE_FSK2A_LOOP && buffer->length >= LF_FSK2A_LOOP_TAG_ID_SIZE &&
+        fsk2a_loop_valid(buffer->buffer)) {
+        m_tag_type = type;
+        m_pwm_seq = fsk2a_loop_modulator(buffer->buffer);
+        NRF_LOG_INFO("load lf fsk2a loop data finish.");
+        return LF_FSK2A_LOOP_TAG_ID_SIZE;
+    }
+
     NRF_LOG_ERROR("no valid data exists in buffer for tag type: %d.", type);
     return 0;
 }
@@ -553,5 +562,15 @@ int lf_tag_indala_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffe
 /** @brief Indala default frame: 26-bit format, FC 123, card 1337. */
 bool lf_tag_indala_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
     uint8_t tag_id[8] = {0xA0, 0x00, 0x00, 0x00, 0x8F, 0x49, 0xD2, 0xA1};
+    return lf_tag_data_factory(slot, tag_type, tag_id, sizeof(tag_id));
+}
+
+int lf_tag_fsk2a_loop_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
+    return m_tag_type == TAG_TYPE_FSK2A_LOOP ? LF_FSK2A_LOOP_TAG_ID_SIZE : 0;
+}
+
+/** @brief FSK2a loop default: 32 zeros, 4 ones, 8 Manchester data bits 0xA5. */
+bool lf_tag_fsk2a_loop_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
+    uint8_t tag_id[LF_FSK2A_LOOP_TAG_ID_SIZE] = {8, 32, 4, FSK2A_LOOP_FLAG_MANCHESTER, 0xA5};
     return lf_tag_data_factory(slot, tag_type, tag_id, sizeof(tag_id));
 }
