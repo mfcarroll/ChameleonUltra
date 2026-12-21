@@ -26,6 +26,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
  - Fix an LF card written to a slot being lost on reboot when another slot's copy of the same card was loaded just before (@mfcarroll)
  - Fix stuck awake after a VBUS wake-up with no USB power (@mfcarroll)
  - Fix CLI `--command` mode hanging after commands complete (@mfcarroll)
+ - Fix `emv load --slot` and `emv scan --slot` loading the card into the active slot instead of the given one (@mfcarroll)
  - Fix reset when BLE bonds are deleted while connected (@mfcarroll)
  - Fixed ISO14443-4 (T=CL) tag emulation silently truncating any received command of 32+ bytes (e.g. an EMV GPO with a full PDOL): `nfc_tag_14a_unwrap_frame` returned the data-bit count as `uint8_t`, wrapping it mod 256 (@whitewhidow)
  - Added `hw settings bleadv` to turn BLE advertising off for USB-only use (@naaraxi)
