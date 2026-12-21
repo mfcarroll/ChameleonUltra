@@ -5,6 +5,10 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
 ## [unreleased][unreleased]
  - Fix static on the case lighting up the device or starting BLE (@mfcarroll)
  - Fix HID Prox, Paradox and ioProx emulation that another Chameleon couldn't read (@mfcarroll)
+ - Fix the CLI `data` commands crashing when run before `lf sniff` (@mfcarroll)
+ - Fix `data hexsamples` showing only the last row (@mfcarroll)
+ - Fix `hf seos eview` and `hf seos eload` failing with a Python error (@mfcarroll)
+ - Fix `hf mf autopwn` failing with a Python error when no tag is found (@mfcarroll)
  - Fix MIFARE Classic emulation refusing Key B authentication on sectors where Key B is readable, a v2.2 change that broke some readers. `hf mf econfig --enable_strict_key_b_auth` turns the strict check back on (@unkernet)
  - Fix LF HID Prox and ioProx reads that sometimes fail with the card in place (@mfcarroll)
  - Fix LF ioProx reads sometimes reporting a wrong card (@mfcarroll)
