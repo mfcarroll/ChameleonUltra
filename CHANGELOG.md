@@ -6,6 +6,7 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
  - Fix static on the case lighting up the device or starting BLE (@mfcarroll)
  - Fix HID Prox, Paradox and ioProx emulation that another Chameleon couldn't read (@mfcarroll)
  - Fix MIFARE Classic emulation refusing Key B authentication on sectors where Key B is readable, a v2.2 change that broke some readers. `hf mf econfig --enable_strict_key_b_auth` turns the strict check back on (@unkernet)
+ - Fix LF HID Prox and ioProx reads that sometimes fail with the card in place (@mfcarroll)
  - Fix LF Viking reads failing when nothing disturbs the field (@mfcarroll)
  - Fix LF Viking reads sometimes reporting a wrong card number (@mfcarroll)
  - Fix LF reads disrupted by BLE advertising (@mfcarroll)
