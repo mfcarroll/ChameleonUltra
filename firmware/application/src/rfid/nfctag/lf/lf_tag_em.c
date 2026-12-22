@@ -571,11 +571,12 @@ static void pl_settle(void);
 #define AUTO_STOCK 2  // every field a stock turn
 #define AUTO_TRIM_STOCK 0x01  // flags: a stock turn plays at the learned trim from the field's start, unconfirmed
 #define AUTO_EVERY_FIELD 0x02 // flags: the turn passes after every field, however short (the behaviour before the fix)
-// Two frames, the fewest a reader that checks a frame by the next frame's preamble reads, so a field gets both drives
-// soonest. A reader's field can last longer than its usual burst: the HID wall reader pulses 87 ms on and 237 off for a
-// tag it reads, but keeps its field on for seconds flush over U1, which it can't read (U1's field checks saw carrier
-// every 77 ms, 2026-12-11). With eight frames there, stock started 310 ms in and reads came 0.4 s later.
-#define AUTO_SWAP_FRAMES 2
+// Four frames, so a pulse of up to about 150 ms stays on the drive it started on. One printer reader pulses
+// about 126 ms, and a swap after two frames cut its stock pulses short. More frames make a long field slower to reach
+// the drive its reader reads: the HID wall reader keeps its field on for seconds flush over U1, which it can't read
+// there, and with eight frames its reads came 0.4 s later than with two. U1 swaps only at the end of a two-frame burst,
+// so this must be even.
+#define AUTO_SWAP_FRAMES 4
 static struct {
     uint8_t mode;
     uint8_t flags;
@@ -2096,8 +2097,10 @@ static void auto_swap(void) {
             !ql_slot_learned() || m_ql_hold != QL_HOLD_NONE || m_fsk_frame_ticks == 0) {
         return;
     }
-    // A quarter frame more than the frames, so a stock turn's last frame is followed by the next one's preamble
-    const uint32_t need_ms = (AUTO_SWAP_FRAMES * 4u + 1u) * m_fsk_frame_ticks / 64000u + 1u;
+    // Stock stops at once, so it plays a quarter frame more: its last frame is then followed by the next one's preamble.
+    // U1 is asked half a frame early, during its last burst, and stops at that burst's end.
+    const uint32_t quarters = fsk_on_u1() ? AUTO_SWAP_FRAMES * 4u - 2u : AUTO_SWAP_FRAMES * 4u + 1u;
+    const uint32_t need_ms = quarters * m_fsk_frame_ticks / 64000u + 1u;
     CRITICAL_REGION_ENTER();
     const uint32_t played_ms = QL_MS(app_timer_cnt_diff_compute(app_timer_cnt_get(), m_ql_resume_t));
     if (played_ms >= need_ms) {
