@@ -524,9 +524,11 @@ static bool pl_far(void);
 static void pl_settle(void);
 // Phase learn, on a quick-learn slot that can play U1 and has the fast start. It learns the reader from one unbroken
 // capture of the carrier, PL_LEARN_N samples (pl_learn_look()), before the field's first frame. If that look can't
-// learn the reader (a weak field, or one that changes), the field plays two stock frames and looks again.
+// learn the reader (a weak field, or one that changes), the field plays stock without a pause, as preset 0x00 does, and
+// looks again after PL_RETRY_FRAMES (pl_look_again()), or at the next field's start. Pauses every two frames lost the
+// HID wall reader at 18 mm: it switched its field off at the first one, 86 ms in, and read 2 of 15.
 // A slot that has learned a reader takes a look of PL_START_N samples instead, inside the fast start's delay, and plays
-// at once. If that look is more than PL_FAR_PPM from the learned reader (pl_far()), the field takes the long look too.
+// at once. If that look is far from the learned reader (pl_far()), the field takes the long look too.
 // Later looks, LF_U1_GAP_N samples in U1's dump after each burst, check the learned reader. Each gives the carrier's
 // phase on the count. The reader's offset moves that phase along the count, so a straight line through the looks'
 // phases gives the frequency (pl_solve()).
@@ -535,8 +537,15 @@ static void pl_settle(void);
 #define PL_START_BIAS16 14        // the first look places the carrier 0.88 ticks early against the dumps' looks
 #define PL_LEARN_N 512            // 5.06 ms. At half the length the learned trim's error is 3 to 4 times as large
 #define PL_BLOCK_N (PL_LEARN_N / 4)
+#define PL_RETRY_FRAMES 8         // stock frames between a field's long looks
+// The least ripple a long look or a start check is worked out from. Long looks at a ripple of 300 (the HID wall reader at
+// 18 mm) landed within 20 ppm of each other. Lower ripples are not measured: the spread and SNR limits guard those.
+#define PL_LEARN_WEAK_RANGE 100
 #define PL_LEARN_SPREAD_TICKS 2.0f  // blocks further than this from their line: the carrier changed during the look
+// The start check's limit: PL_FAR_PPM, or in a weaker field PL_FAR_PPM_COUNTS over the ripple. At the HID wall reader at
+// 18 mm, ripple 320, the learned reader's checks scattered by 80 ppm rms and 240 at most.
 #define PL_FAR_PPM 75.0f
+#define PL_FAR_PPM_COUNTS 90000.0f
 #define PL_REFINE_PPM10 30        // a confirming result this far from the learned frequency replaces it
 #define PL_ROUGH_SD_PPM 20.0      // the first look's own frequency, rms
 #define PL_LOOK_SD_TICKS 1.0      // a later look's phase, rms
@@ -560,9 +569,8 @@ static void pl_settle(void);
 #define PL_WEAK_RANGE 400
 // Auto (preset mode LF_FSK_AUTO), on a slot with phase learn: fields take turns. A stock turn plays LF_MOD as preset
 // 0x00 does, with no looks after its frames. A U1 turn plays as quick learn does: U1 at the learned trim. Until the
-// slot has learned, both turns play stock in phase learn's two-frame bursts, because a reader that checks a frame by the
-// next frame's preamble reads nothing from one-frame bursts. A field that stays on swaps drive every AUTO_SWAP_FRAMES
-// frames once the slot has learned. The CU can't tell a reader close by from one further off, so it doesn't choose: the
+// slot has learned, both turns play stock with no pause (pl_look_again()). A field that stays on swaps drive every
+// AUTO_SWAP_FRAMES frames once the slot has learned. The CU can't tell a reader close by from one further off, so it doesn't choose: the
 // reader reads the turns it can. The turn passes at a field's end, and only after a field of a frame or more: a
 // reader's short idle poll (13 ms every 100 ms at the HID wall reader) can't play a frame, and would otherwise use up a turn.
 // Test only, in RAM, off at a restart, set by 3130 request 0x57: mode overrides the preset's, and flags.
@@ -619,7 +627,9 @@ static inline uint8_t auto_mode(void) {
 }
 static struct {
     bool on;         // this field takes looks
-    bool learning;   // two-frame stock bursts, a long look after each, until one learns the reader
+    bool learning;   // stock, until a long look learns the reader
+    bool look;       // take a long look at the play's next stop
+    uint8_t retry;   // stock frames to play before that
     bool settled;    // a long look in this field learned or confirmed the reader
     uint8_t check;   // one-frame U1 bursts left in this field, to check a learned reader
     uint8_t n;       // looks kept
@@ -650,6 +660,27 @@ static struct {
     int16_t far_ppm;
     uint16_t far_us, fit_us, learn_us, play_us;
 } m_pl_dbg;
+
+// Test only, read through 3130 (tail 0x5D): the last LK_N long looks and start checks
+#define LK_N 20
+static struct {
+    uint32_t total;
+    struct {
+        uint8_t kind;       // 0: long look that learned or confirmed; 1: refused; 2: start check
+        uint8_t snr;        // long look: dB
+        uint16_t range;     // ripple
+        int32_t ppm10;      // long look: the reader's; start check: the distance from the learned one
+        uint16_t spread100; // long look: 1/100 tick
+    } e[LK_N];
+} m_lk_log;
+static void lk_note(uint8_t kind, float snr, uint16_t range, int32_t ppm10, float spread) {
+    const uint8_t k = (uint8_t)(m_lk_log.total++ % LK_N);
+    m_lk_log.e[k].kind = kind;
+    m_lk_log.e[k].snr = (uint8_t)(snr < 0.0f ? 0.0f : snr);
+    m_lk_log.e[k].range = range;
+    m_lk_log.e[k].ppm10 = ppm10;
+    m_lk_log.e[k].spread100 = (uint16_t)(spread > 655.0f ? 65535.0f : spread * 100.0f);
+}
 
 // The looks are worked out in a software interrupt of the lowest priority, as soon as they arrive: the main loop starts
 // only about 0.8 s into a wake, after Bluetooth, and stops for USB commands and flash writes. The play's interrupts
@@ -685,12 +716,21 @@ static uint16_t pl_range(const int16_t *x, uint32_t n) {
     return (uint16_t)(hi - lo);
 }
 
-static bool pl_one_frame(void) {
-    return m_pl.on && m_pl.check > 0;
+// The carrier's ripple in n samples, from the differences between neighbours, so that a slow change of the detector's
+// level doesn't count. A difference of the 23 to 25 kHz the carrier folds to is about 4/3 of the ripple.
+static uint16_t pl_ripple(const int16_t *x, uint32_t n) {
+    int32_t lo = x[1] - x[0], hi = lo;
+    for (uint32_t k = 2; k < n; k++) {
+        const int32_t d = x[k] - x[k - 1];
+        lo = d < lo ? d : lo;
+        hi = d > hi ? d : hi;
+    }
+    const int32_t v = (hi - lo) * 3 / 4;
+    return (uint16_t)(v > 65535 ? 65535 : v);
 }
 
-static bool pl_learning(void) {
-    return m_pl.on && m_pl.learning;
+static bool pl_one_frame(void) {
+    return m_pl.on && m_pl.check > 0;
 }
 
 // Makes the PL_START_N samples at x, sample 0 at count t0, the field's first look
@@ -698,7 +738,7 @@ static void pl_first_look(const int16_t *x, uint32_t t0) {
     memmove(m_pl.x, x, PL_START_N * sizeof(int16_t));
     m_pl.t0[0] = t0;
     m_pl.len[0] = PL_START_N;
-    m_pl.range0 = pl_range(m_pl.x, PL_START_N);
+    m_pl.range0 = pl_ripple(m_pl.x, PL_START_N);
     m_pl.cyc0 = DWT->CYCCNT;
     m_pl.n = 1;
     m_pl.solved = 0;
@@ -711,7 +751,7 @@ static void pl_keep(const int16_t *x, uint32_t t0) {
         return;
     }
     // A look with a third of the first look's ripple or less saw no field: the dump after a reader's field has gone
-    if (3u * pl_range(x, LF_U1_GAP_N) <= m_pl.range0) {
+    if (3u * pl_ripple(x, LF_U1_GAP_N) <= m_pl.range0) {
         return;
     }
     memcpy(&m_pl.x[PL_START_N + (m_pl.n - 1u) * LF_U1_GAP_N], x, LF_U1_GAP_N * sizeof(int16_t));
@@ -971,8 +1011,7 @@ static void lf_play(void) {
         watch_stop();
         u1_timer_start();
         u1_start_first();
-    } else if (m_watch.trusted && !fsk_flag(LF_FSK_NO_WATCH) && !selftrim_wants_adc() && !pl_one_frame() &&
-               !pl_learning()) {
+    } else if (m_watch.trusted && !fsk_flag(LF_FSK_NO_WATCH) && !selftrim_wants_adc() && !pl_one_frame()) {
         // An even count, so the PWM's loop plays the same frame from both of its sequences
         nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, 2, NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED);
         if (m_watch.on) {
@@ -986,7 +1025,7 @@ static void lf_play(void) {
         }
     } else {
         watch_stop();
-        const uint16_t frames = pl_learning() ? 2 : pl_one_frame() ? 1 : m_frames_per_burst;
+        const uint16_t frames = pl_one_frame() ? 1 : m_frames_per_burst;
         nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, frames, NRFX_PWM_FLAG_STOP);
     }
 }
@@ -1070,9 +1109,11 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
     if (fsk_loaded() && fsk_quick() && fsk_wants_u1() && fsk_flag(LF_FSK_FAST_START) && !(m_u1_test.off & 1u)) {
         // Phase learn's first look. A U1 field's first crest comes from its last LF_U1_START_N samples.
         nrf_gpio_pin_set(LF_MOD);
-        bsp_delay_us(LF_U1_START_SETTLE_US);
+        bsp_delay_us(LF_U1_START_SETTLE_US - 100);
         m_pl.settled = false;
         uint32_t t0;
+        // The first capture after a field comes up starts with one false sample, about 9,000 counts. This one takes it.
+        (void)u1_capture_into(m_pl.x, 4, &t0);
         if (!ql_slot_learned()) {
             // Test only: m_u1_test.off's bit 4 leaves the learning to the looks between bursts
             m_pl.settled = !(m_u1_test.off & 16u) && pl_learn_look();
@@ -1115,6 +1156,8 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
                 m_ql_pending = false;  // phase learn measures from its looks, without a pause
                 m_pl.seq = m_ql_field_seq;
                 m_pl.learning = !ql_slot_learned();
+                m_pl.look = false;
+                m_pl.retry = PL_RETRY_FRAMES;
                 m_pl.check = m_pl.learning ? 0 : PL_CHECK_BURSTS;
                 m_auto.field = auto_mode() != AUTO_OFF;
                 if (m_auto.field) {
@@ -1265,7 +1308,9 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
         // A crest from an earlier U1 burst is stale once stock has played: a move back to U1 would lock its first burst
         // to that phase and refuse every later dump's correction
         m_u1_phase.ok = false;
-        if (m_pl.on && m_pl.learning) {
+        if (m_pl.on && m_pl.learning && m_pl.look) {
+            m_pl.look = false;
+            m_pl.retry = PL_RETRY_FRAMES;
             // Phase learn's next try. If it learns the reader, the field plays on at the trim.
             nrf_gpio_pin_set(LF_MOD);
             bsp_delay_us(LF_U1_START_SETTLE_US);
@@ -2604,13 +2649,17 @@ static bool pl_learn_look(void) {
     ql_count(&m_pl_dbg.longs);
     pl_first_look(x + PL_LEARN_N - PL_START_N, t0 + pl_ticks(PL_LEARN_N - PL_START_N));
     ql_count(&m_pl_dbg.long_refused);  // taken back below
-    if (pl_range(x, PL_BLOCK_N) < PL_WEAK_RANGE || m_pl.range0 < PL_WEAK_RANGE) {
+    const uint16_t first = pl_ripple(x, PL_BLOCK_N);
+    const uint16_t range = first < m_pl.range0 ? first : m_pl.range0;
+    if (range < PL_LEARN_WEAK_RANGE) {
+        lk_note(1, 0, range, 0, 0);
         return false;
     }
     const uint32_t c0 = DWT->CYCCNT;
     float snr;
     const float hz = line_fit(x, PL_BLOCK_N, 256, QL_FS, 2000.0f, work, &snr);  // rough: the first block's
     if (hz <= 0.0f || snr < PL_MIN_SNR_DB) {
+        lk_note(1, snr, range, 0, 0);
         return false;
     }
     // The blocks' phases at hz, in turns, and the slope of a straight line through them
@@ -2631,7 +2680,10 @@ static bool pl_learn_look(void) {
     const double line_hz = (double)hz + (double)slope * (double)QL_FS / PL_BLOCK_N;
     const int32_t ppm10 = (int32_t)lround((((double)QL_FS + line_hz) / 125000.0 - 1.0) * 1e7);
     m_pl_dbg.fit_us = (uint16_t)((DWT->CYCCNT - c0) / 64u);
-    if ((hi - lo) * LF_FSK_TICKS_PER_CYCLE > PL_LEARN_SPREAD_TICKS || labs(ppm10) > (long)LF_FSK_TRIM_MAX_PPM * 10) {
+    const float spread = (hi - lo) * LF_FSK_TICKS_PER_CYCLE;
+    const bool bad = spread > PL_LEARN_SPREAD_TICKS || labs(ppm10) > (long)LF_FSK_TRIM_MAX_PPM * 10;
+    lk_note(bad, snr, range, ppm10, spread);
+    if (bad) {
         return false;
     }
     m_pl_dbg.long_refused--;
@@ -2653,23 +2705,32 @@ static void pl_settle(void) {
     m_ql_hold = QL_HOLD_APPLY;
 }
 
-// Whether the field's first look is more than PL_FAR_PPM from the learned reader: the carrier's phase at the learned
+// Whether the field's first look is far from the learned reader (PL_FAR_PPM): the carrier's phase at the learned
 // frequency moves between the look's two halves. A weak look can't tell.
 static bool pl_far(void) {
-    if (m_pl.range0 < PL_WEAK_RANGE) {
+    if (m_pl.range0 < PL_LEARN_WEAK_RANGE) {
         return false;
     }
     const uint32_t c0 = DWT->CYCCNT;
     const uint32_t h = PL_START_N / 2;
     const float carrier = 125000.0f * (1.0f + (float)ql_slot()->ppm10 / 1e7f);
     const float hz = (float)(125000.0 * (1.0 + ql_slot()->ppm10 / 1e7) - (double)QL_FS);
-    float turn = (line_phase(m_pl.x + h, h, hz, QL_FS) - line_phase(m_pl.x, h, hz, QL_FS)) / 6.2831853f -
+    // Of the differences between neighbours, which leave out a slow change of the detector's level. Both halves' phases
+    // move by the same amount.
+    int16_t d[PL_START_N];
+    for (uint32_t k = 0; k + 1 < PL_START_N; k++) {
+        d[k] = (int16_t)(m_pl.x[k + 1] - m_pl.x[k]);
+    }
+    d[PL_START_N - 1] = 0;
+    float turn = (line_phase(d + h, h, hz, QL_FS) - line_phase(d, h, hz, QL_FS)) / 6.2831853f -
                  hz / QL_FS * (float)h;
     turn -= roundf(turn);
     const float ppm = turn * QL_FS / (float)h / carrier * 1e6f;
     m_pl_dbg.far_us = (uint16_t)((DWT->CYCCNT - c0) / 64u);
     m_pl_dbg.far_ppm = (int16_t)lrintf(ppm);
-    if (fabsf(ppm) <= PL_FAR_PPM) {
+    lk_note(2, 0, m_pl.range0, (int32_t)lrintf(ppm * 10.0f), 0);
+    const float limit = PL_FAR_PPM_COUNTS / (float)m_pl.range0;
+    if (fabsf(ppm) <= (limit > PL_FAR_PPM ? limit : PL_FAR_PPM)) {
         return false;
     }
     ql_count(&m_pl_dbg.far);
@@ -2714,6 +2775,8 @@ static void pl_result(ql_slot_t *e, bool same, uint8_t n, bool line_ok, int32_t 
         fl_flag(FL_NEW_READER);
         m_auto.measured = false;
         m_pl.learning = true;
+        m_pl.look = !fsk_on_u1();  // a stock play stops for it now
+        m_pl.retry = 2;
         m_pl.check = 0;
         m_ql_played_learned = false;
         ql_choose(false);
@@ -2787,7 +2850,24 @@ void PL_SWI_IRQHandler(void) {
     pl_process();
 }
 
+// In the main loop: stops a stock play that has gone m_pl.retry frames with nothing learned, for another long look
+static void pl_look_again(void) {
+    if (!m_pl.on || !m_pl.learning || !m_is_lf_emulating || fsk_on_u1() || m_ql_hold != QL_HOLD_NONE ||
+            m_fsk_frame_ticks == 0) {
+        return;
+    }
+    // A quarter frame more, as auto_swap() gives a stock turn
+    const uint32_t need_ms = (m_pl.retry * 4u + 1u) * m_fsk_frame_ticks / 64000u + 1u;
+    CRITICAL_REGION_ENTER();
+    if (m_pl.on && m_pl.learning && QL_MS(app_timer_cnt_diff_compute(app_timer_cnt_get(), m_ql_resume_t)) >= need_ms) {
+        m_pl.look = true;
+        ql_ask_locked(QL_HOLD_APPLY);
+    }
+    CRITICAL_REGION_EXIT();
+}
+
 void lf_tag_em_quick_process(void) {
+    pl_look_again();
     auto_swap();
     if (!m_ql_pending || m_ql_hold == QL_HOLD_APPLY) {
         return;
@@ -3127,7 +3207,7 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
         o[n++] = m_ck_log.e[k].present;
         n = put_u16(o, n, m_ck_log.e[k].ripple);
     }
-    // Last: 17 bytes
+    // After 0x5C: 17 bytes
     o[n++] = 0x5A;
     n = put_u16(o, n, m_pl_dbg.longs);
     n = put_u16(o, n, m_pl_dbg.long_refused);
@@ -3137,6 +3217,17 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
     n = put_u16(o, n, m_pl_dbg.fit_us);
     n = put_u16(o, n, m_pl_dbg.learn_us);
     n = put_u16(o, n, m_pl_dbg.play_us);
+    // Last: 1 + 4 + LK_N x 10 bytes, oldest first
+    o[n++] = 0x5D;
+    n = put_u32(o, n, m_lk_log.total);
+    for (uint8_t i = 0; i < LK_N; i++) {
+        const uint8_t k = (uint8_t)((m_lk_log.total + i) % LK_N);
+        o[n++] = m_lk_log.e[k].kind;
+        o[n++] = m_lk_log.e[k].snr;
+        n = put_u16(o, n, m_lk_log.e[k].range);
+        n = put_u32(o, n, (uint32_t)m_lk_log.e[k].ppm10);
+        n = put_u16(o, n, m_lk_log.e[k].spread100);
+    }
     return n;
 }
 
