@@ -559,7 +559,7 @@ static void ql_apply_locked(void);
 #define AUTO_OFF 0    // as the preset
 #define AUTO_ALT 1    // turns, on a quick-learn slot too
 #define AUTO_STOCK 2  // every field a stock turn
-#define AUTO_TRIM_STOCK 0x01  // flags: a stock turn plays at the learned trim
+#define AUTO_TRIM_STOCK 0x01  // flags: a stock turn plays at the learned trim from the field's start, unconfirmed
 #define AUTO_EVERY_FIELD 0x02 // flags: the turn passes after every field, however short (the behaviour before the fix)
 // Two frames, the fewest a reader that checks a frame by the next frame's preamble reads, so a field gets both drives
 // soonest. A reader's field can last longer than its usual burst: the HID wall reader pulses 87 ms on and 237 off for a
@@ -573,6 +573,8 @@ static struct {
     bool field;       // this field takes turns
     bool start_u1;    // this field's turn at its start: the next field's is the other
     bool cur_u1;      // this field's drive now: at its start, then after each swap
+    bool measured;    // this field's looks confirmed the learned reader, or learned a new one
+    bool stock_trimmed;  // a stock turn in this field played at the learned trim
     uint16_t stock_fields, u1_fields, swaps, polls;
     uint8_t field_swaps;
     uint16_t gap_ms;  // this field: from the last field's end to its start
@@ -593,7 +595,7 @@ static struct {
 static struct {
     uint32_t total;
     struct {
-        uint8_t flags;  // bit 0: started on U1; bits 4-7: swaps, up to 15
+        uint8_t flags;  // bit 0: started on U1; bit 1: a stock turn played trimmed; bits 4-7: swaps, up to 15
         uint16_t ms, gap_ms;
     } e[AUTO_LOG_N];
 } m_auto_log;
@@ -1081,6 +1083,8 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
                     const uint32_t gap = auto_gap_ms();
                     m_auto.gap_ms = (uint16_t)(gap > 0xFFFF ? 0xFFFF : gap);
                     m_auto.field_swaps = 0;
+                    m_auto.measured = false;
+                    m_auto.stock_trimmed = false;
                     m_auto.cur_u1 = auto_mode() == AUTO_ALT && m_auto.turn_u1;
                     m_auto.start_u1 = m_auto.cur_u1;
                     if (m_auto.cur_u1) {
@@ -2034,12 +2038,16 @@ static void ql_choose(bool trimmed) {
     m_ql_next_drive = trimmed && fsk_wants_u1() ? LF_FSK_DRIVE_U1 : LF_FSK_DRIVE_LFMOD;
 }
 
-// Auto's stock turn (m_auto): LF_MOD for the rest of the field, at no trim or the learned one, with no looks
+// Auto's stock turn (m_auto): LF_MOD for the rest of the field, with no looks. It plays at the learned trim once this
+// field's looks have confirmed or learned the reader, and at no trim before that. A trim from another reader can put
+// stock's bit timing further off than no trim does.
 static void auto_stock_locked(void) {
     m_pl.learning = false;
     m_pl.check = 0;
-    m_ql_next_trim = (m_auto.flags & AUTO_TRIM_STOCK) && ql_slot_learned() ? ql_trim() : 0;
+    const bool trim = (m_auto.measured || (m_auto.flags & AUTO_TRIM_STOCK)) && ql_slot_learned();
+    m_ql_next_trim = trim ? ql_trim() : 0;
     m_ql_next_drive = LF_FSK_DRIVE_LFMOD;
+    m_auto.stock_trimmed |= trim;
 }
 
 // Auto, in the main loop: a field that stays on swaps drive every AUTO_SWAP_FRAMES frames, once the slot has learned
@@ -2131,7 +2139,7 @@ static void ql_field_end(void) {
     if (m_auto.field) {
         m_auto.field = false;
         const uint8_t k = (uint8_t)(m_auto_log.total % AUTO_LOG_N);
-        m_auto_log.e[k].flags = (uint8_t)(m_auto.start_u1 | (m_auto.field_swaps << 4));
+        m_auto_log.e[k].flags = (uint8_t)(m_auto.start_u1 | (m_auto.stock_trimmed << 1) | (m_auto.field_swaps << 4));
         m_auto_log.e[k].ms = (uint16_t)(ms > 0xFFFF ? 0xFFFF : ms);
         m_auto_log.e[k].gap_ms = m_auto.gap_ms;
         m_auto_log.total++;
@@ -2535,6 +2543,7 @@ static void pl_result(ql_slot_t *e, bool same, uint8_t n, bool line_ok, int32_t 
         m_pl_dbg.same++;
         if (same) {
             fl_flag(FL_RECHECK_SAME);
+            m_auto.measured = true;
             m_pl.check = 0;
             if (m_pl.learning) {
                 // An earlier result in this field moved it to stock: back to U1 at the learned trim
@@ -2573,6 +2582,7 @@ static void pl_result(ql_slot_t *e, bool same, uint8_t n, bool line_ok, int32_t 
         e->learned = 1;
         if (same) {
             fl_flag(was ? FL_NEW_READER | FL_LEARNED : FL_LEARNED);
+            m_auto.measured = true;
             m_pl.learning = false;
             m_pl.check = 0;
             m_ql_use_last = false;
@@ -2584,6 +2594,7 @@ static void pl_result(ql_slot_t *e, bool same, uint8_t n, bool line_ok, int32_t 
     } else if (same && was && !m_pl.learning) {
         // Another reader than the learned one: stock until a result settles it, with a look at each frame edge
         fl_flag(FL_NEW_READER);
+        m_auto.measured = false;
         m_pl.learning = true;
         m_pl.check = 0;
         m_ql_played_learned = false;
