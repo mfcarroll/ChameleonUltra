@@ -525,7 +525,7 @@ static void ql_ask_locked(uint8_t hold);
 // samples where the play stops anyway (U1's dump after each burst, or the field check after a stock burst), gives the
 // carrier's phase on the count. The reader's offset moves that phase along the count, so a straight line through the
 // looks' phases gives the frequency (pl_solve()). While a field learns, U1 and stock play one frame a burst, so a look
-// comes at every frame edge.
+// comes at every frame edge. Auto's stock turns learn in two-frame bursts instead (pl_one_frame()).
 #define PL_START_N 128            // 1.26 ms: with LF_U1_START_SETTLE_US it ends inside LF_START_DELAY_US
 #define PL_LOOKS 8                // looks a field keeps, the first included
 #define PL_START_BIAS16 14        // the first look places the carrier 0.88 ticks early against the dumps' looks
@@ -550,9 +550,10 @@ static void ql_ask_locked(uint8_t hold);
 // Proxmark flush, about 1,700. Two scattered results at 33 mm agreed by chance and relearned the trim 200 ppm off.
 #define PL_WEAK_RANGE 400
 // Auto (preset mode LF_FSK_AUTO), on a slot with phase learn: fields take turns. A stock turn plays LF_MOD as preset
-// 0x00 does, the whole field, with no looks after its frames (a reader that checks a frame by the next frame's preamble
-// reads nothing from one-frame bursts). A U1 turn plays as quick learn does: U1 at the learned trim, or, before the
-// slot has learned, phase learn's one-frame bursts. A field that stays on swaps drive every AUTO_SWAP_FRAMES frames
+// 0x00 does. Once the slot has learned, it takes no looks. Before that it learns in two-frame bursts, because a reader
+// that checks a frame by the next frame's preamble reads nothing from one-frame bursts. A U1 turn plays as quick learn
+// does: U1 at the learned trim, or, before the slot has learned, phase learn's one-frame bursts, which learn sooner in
+// a short field. A field that stays on swaps drive every AUTO_SWAP_FRAMES frames
 // once the slot has learned. The CU can't tell a reader close by from one further off, so it doesn't choose: the reader
 // reads the turns it can. The turn passes at a field's end, and only after a field of a frame or more: a reader's
 // short idle poll (13 ms every 100 ms at the HID wall reader) can't play a frame, and would otherwise use up a turn.
@@ -609,7 +610,8 @@ static inline uint8_t auto_mode(void) {
 }
 static struct {
     bool on;         // this field takes looks
-    bool learning;   // bursts of one frame, a look at each frame edge, until a result settles the reader
+    bool learning;   // short bursts, a look after each, until a result settles the reader
+    bool stock_turn; // learning on auto's stock turn, in bursts a reader can read
     uint8_t check;   // one-frame U1 bursts left in this field, to check a learned reader
     uint8_t n;       // looks kept
     uint8_t solved;  // looks pl_process() has used
@@ -668,8 +670,16 @@ static uint16_t pl_range(const int16_t *x, uint32_t n) {
     return (uint16_t)(hi - lo);
 }
 
-static bool pl_one_frame(void) {
+// The play stops for a look after each short burst.
+static bool pl_short_bursts(void) {
     return m_pl.on && (m_pl.learning || m_pl.check > 0);
+}
+
+// Whether the next short burst is one frame. Auto's stock turn plays two frames, then one, then two each time. The burst
+// after the second look must stay at one frame. pl_solve() can miscount the carrier's cycles between two looks, and
+// looks at equal spacing would still fit a line, at the wrong frequency.
+static bool pl_one_frame(void) {
+    return pl_short_bursts() && !(m_pl.learning && m_pl.stock_turn && m_pl.n != 2);
 }
 
 // Keeps a later look. In the LPCOMP and PWM handlers.
@@ -939,7 +949,7 @@ static void lf_play(void) {
         watch_stop();
         u1_timer_start();
         u1_start_first();
-    } else if (m_watch.trusted && !fsk_flag(LF_FSK_NO_WATCH) && !selftrim_wants_adc() && !pl_one_frame()) {
+    } else if (m_watch.trusted && !fsk_flag(LF_FSK_NO_WATCH) && !selftrim_wants_adc() && !pl_short_bursts()) {
         // An even count, so the PWM's loop plays the same frame from both of its sequences
         nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, 2, NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED);
         if (m_watch.on) {
@@ -953,7 +963,8 @@ static void lf_play(void) {
         }
     } else {
         watch_stop();
-        nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, pl_one_frame() ? 1 : m_frames_per_burst, NRFX_PWM_FLAG_STOP);
+        const uint16_t frames = pl_one_frame() ? 1 : pl_short_bursts() ? 2 : m_frames_per_burst;
+        nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, frames, NRFX_PWM_FLAG_STOP);
     }
 }
 
@@ -1078,6 +1089,7 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
                 m_ql_pending = false;  // phase learn measures from its looks, without a pause
                 m_pl.seq = m_ql_field_seq;
                 m_pl.learning = !ql_slot_learned();
+                m_pl.stock_turn = false;
                 m_pl.check = m_pl.learning ? 0 : PL_CHECK_BURSTS;
                 m_auto.field = auto_mode() != AUTO_OFF;
                 if (m_auto.field) {
@@ -2039,11 +2051,12 @@ static void ql_choose(bool trimmed) {
     m_ql_next_drive = trimmed && fsk_wants_u1() ? LF_FSK_DRIVE_U1 : LF_FSK_DRIVE_LFMOD;
 }
 
-// Auto's stock turn (m_auto): LF_MOD for the rest of the field, with no looks. It plays at the learned trim once this
-// field's looks have confirmed or learned the reader, and at no trim before that. A trim from another reader can put
-// stock's bit timing further off than no trim does.
+// Auto's stock turn (m_auto): LF_MOD, with looks only until the slot has learned a reader. It plays at the learned trim
+// once this field's looks have confirmed or learned the reader, and at no trim before that. A trim from another reader
+// can put stock's bit timing further off than no trim does.
 static void auto_stock_locked(void) {
-    m_pl.learning = false;
+    m_pl.learning = auto_mode() == AUTO_ALT && !ql_slot_learned();
+    m_pl.stock_turn = m_pl.learning;
     m_pl.check = 0;
     const bool trim = (m_auto.measured || (m_auto.flags & AUTO_TRIM_STOCK)) && ql_slot_learned();
     m_ql_next_trim = trim ? ql_trim() : 0;
@@ -2052,27 +2065,16 @@ static void auto_stock_locked(void) {
 }
 
 // Auto, in the main loop: a field that stays on swaps drive every AUTO_SWAP_FRAMES frames, once the slot has learned.
-// A slot that has learned no reader and started on stock moves to phase learn's bursts after AUTO_SWAP_FRAMES frames,
-// and stays on them until it learns. Stock's turns take no looks, so a reader that holds one long field would
-// otherwise never be learned.
 static void auto_swap(void) {
     if (!m_auto.field || auto_mode() != AUTO_ALT || !m_is_lf_emulating || !fsk_quick() || !m_pl.on || m_pl.learning ||
-            m_ql_hold != QL_HOLD_NONE || m_fsk_frame_ticks == 0) {
+            !ql_slot_learned() || m_ql_hold != QL_HOLD_NONE || m_fsk_frame_ticks == 0) {
         return;
     }
     // A quarter frame more than the frames, so a stock turn's last frame is followed by the next one's preamble
     const uint32_t need_ms = (AUTO_SWAP_FRAMES * 4u + 1u) * m_fsk_frame_ticks / 64000u + 1u;
     CRITICAL_REGION_ENTER();
     const uint32_t played_ms = QL_MS(app_timer_cnt_diff_compute(app_timer_cnt_get(), m_ql_resume_t));
-    if (played_ms >= need_ms && !ql_slot_learned()) {
-        if (!fsk_on_u1()) {
-            m_pl.learning = true;
-            m_auto.cur_u1 = true;
-            m_auto.swaps++;
-            m_auto.field_swaps += m_auto.field_swaps < 15;
-            ql_ask_locked(QL_HOLD_APPLY);  // the play restarts in one-frame bursts, with a look after each
-        }
-    } else if (played_ms >= need_ms) {
+    if (played_ms >= need_ms) {
         if (fsk_on_u1()) {
             auto_stock_locked();
         } else {
@@ -2608,6 +2610,7 @@ static void pl_result(ql_slot_t *e, bool same, uint8_t n, bool line_ok, int32_t 
         fl_flag(FL_NEW_READER);
         m_auto.measured = false;
         m_pl.learning = true;
+        m_pl.stock_turn = false;
         m_pl.check = 0;
         m_ql_played_learned = false;
         ql_choose(false);
