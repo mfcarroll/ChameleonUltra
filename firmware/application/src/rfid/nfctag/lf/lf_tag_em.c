@@ -518,6 +518,7 @@ static void auto_stock_locked(void);
 static uint32_t auto_gap_ms(void);
 static uint16_t ck_field_ms(void);
 static void ql_apply_locked(void);
+static void ql_ask_locked(uint8_t hold);
 // Phase learn, on a quick-learn slot that can play U1 and has the fast start: quick learn learns the reader from short
 // captures of the carrier ("looks") taken while the field plays, and never pauses the play to measure. The first look,
 // PL_START_N samples inside the fast start's delay, gives the carrier's frequency roughly. Each later look, LF_U1_GAP_N
@@ -2050,17 +2051,28 @@ static void auto_stock_locked(void) {
     m_auto.stock_trimmed |= trim;
 }
 
-// Auto, in the main loop: a field that stays on swaps drive every AUTO_SWAP_FRAMES frames, once the slot has learned
+// Auto, in the main loop: a field that stays on swaps drive every AUTO_SWAP_FRAMES frames, once the slot has learned.
+// A slot that has learned no reader and started on stock moves to phase learn's bursts after AUTO_SWAP_FRAMES frames,
+// and stays on them until it learns. Stock's turns take no looks, so a reader that holds one long field would
+// otherwise never be learned.
 static void auto_swap(void) {
     if (!m_auto.field || auto_mode() != AUTO_ALT || !m_is_lf_emulating || !fsk_quick() || !m_pl.on || m_pl.learning ||
-            m_ql_hold != QL_HOLD_NONE || !ql_slot_learned() || m_fsk_frame_ticks == 0) {
+            m_ql_hold != QL_HOLD_NONE || m_fsk_frame_ticks == 0) {
         return;
     }
     // A quarter frame more than the frames, so a stock turn's last frame is followed by the next one's preamble
     const uint32_t need_ms = (AUTO_SWAP_FRAMES * 4u + 1u) * m_fsk_frame_ticks / 64000u + 1u;
     CRITICAL_REGION_ENTER();
     const uint32_t played_ms = QL_MS(app_timer_cnt_diff_compute(app_timer_cnt_get(), m_ql_resume_t));
-    if (played_ms >= need_ms) {
+    if (played_ms >= need_ms && !ql_slot_learned()) {
+        if (!fsk_on_u1()) {
+            m_pl.learning = true;
+            m_auto.cur_u1 = true;
+            m_auto.swaps++;
+            m_auto.field_swaps += m_auto.field_swaps < 15;
+            ql_ask_locked(QL_HOLD_APPLY);  // the play restarts in one-frame bursts, with a look after each
+        }
+    } else if (played_ms >= need_ms) {
         if (fsk_on_u1()) {
             auto_stock_locked();
         } else {
