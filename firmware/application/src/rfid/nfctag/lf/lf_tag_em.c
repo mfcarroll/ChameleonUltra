@@ -2582,8 +2582,8 @@ static double pl_slope(const double *t, const double *u, uint8_t n, double prior
 }
 
 // The reader's frequency from n looks: the first's own line, then each look's phase at that frequency, moved by whole
-// cycles to the prediction from the looks before it, and a straight line through them. Sets *ppm10, the worst look's
-// distance from the line in ticks, and the first look's own ppm10. False if the first look has no line.
+// cycles to the prediction from the looks already placed, and a straight line through them. Sets *ppm10, the worst
+// look's distance from the line in ticks, and the first look's own ppm10. False if the first look has no line.
 static bool pl_solve(const int16_t *x, const uint32_t *t0, const uint8_t *len, uint8_t n, int32_t *ppm10,
                      double *resid, int32_t *rough10, const int32_t *prior10, bool *used_prior) {
     float snr;
@@ -2605,6 +2605,14 @@ static bool pl_solve(const int16_t *x, const uint32_t *t0, const uint8_t *len, u
     for (uint8_t k = 0; k < n; k++) {
         mid[k] = ((double)(uint32_t)(t0[k] - t0[0]) + (double)((len[k] - 1u) / 2u) * QL_CC) / 16e6;
     }
+    // Start from the two neighbours closest in time. If auto starts a field on stock, the second look comes about 0.23 s
+    // after the first. A whole cycle over that gap is 35 ppm, and a first look 16 ppm off was placed a cycle wrong.
+    uint8_t first = 0;
+    for (uint8_t k = 1; k + 1u < n; k++) {
+        if (mid[k + 1] - mid[k] < mid[first + 1] - mid[first]) {
+            first = k;
+        }
+    }
     double f = f_rough;
     *resid = 0;
     for (int it = 0; it < 2; it++) {
@@ -2618,17 +2626,25 @@ static bool pl_solve(const int16_t *x, const uint32_t *t0, const uint8_t *len, u
             ph[k] = p - floor(p);
             q += len[k];
         }
-        un[0] = ph[0];
-        for (uint8_t k = 1; k < n; k++) {
+        uint8_t lo = first, hi = first;  // the looks placed so far
+        un[first] = ph[first];
+        while (lo > 0 || hi < n - 1u) {
+            const uint8_t k = hi < n - 1u ? hi + 1u : lo - 1u;
+            const uint8_t m = hi - lo + 1u;
             double tm = 0, um = 0;
-            for (uint8_t j = 0; j < k; j++) {
+            for (uint8_t j = lo; j <= hi; j++) {
                 tm += mid[j];
                 um += un[j];
             }
-            tm /= k;
-            um /= k;
-            const double pred = um + pl_slope(mid, un, k, f_rough - f, var_p, var_ph) * (mid[k] - tm);
+            tm /= m;
+            um /= m;
+            const double pred = um + pl_slope(mid + lo, un + lo, m, f_rough - f, var_p, var_ph) * (mid[k] - tm);
             un[k] = ph[k] + round(pred - ph[k]);
+            if (k > hi) {
+                hi = k;
+            } else {
+                lo = k;
+            }
         }
         const double s = pl_slope(mid, un, n, f_rough - f, var_p, var_ph);
         double tm = 0, um = 0;
