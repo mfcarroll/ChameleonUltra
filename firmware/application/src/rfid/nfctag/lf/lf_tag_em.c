@@ -569,22 +569,26 @@ static void pl_settle(void);
 #define PL_WEAK_RANGE 400
 // Auto (preset mode LF_FSK_AUTO), on a slot with phase learn: fields take turns. A stock turn plays LF_MOD as preset
 // 0x00 does, with no looks after its frames. A U1 turn plays as quick learn does: U1 at the learned trim. Until the
-// slot has learned, both turns play stock with no pause (pl_look_again()). A field that stays on swaps drive every
-// AUTO_SWAP_FRAMES frames once the slot has learned. The CU can't tell a reader close by from one further off, so it doesn't choose: the
-// reader reads the turns it can. The turn passes at a field's end, and only after a field of a frame or more: a
-// reader's short idle poll (13 ms every 100 ms at the HID wall reader) can't play a frame, and would otherwise use up a turn.
+// slot has learned, both turns play stock with no pause (pl_look_again()). Once the slot has learned, a field that
+// stays on swaps drive, after AUTO_SWAP_FRAMES frames at first and AUTO_SWAP_FRAMES_MAX in the end. The CU can't tell
+// a reader close by from one further off, so it doesn't choose: the reader reads the turns it can. The turn passes at a
+// field's end, and only after a field of a frame or more: a reader's short idle poll (13 ms every 100 ms at the HID
+// wall reader) can't play a frame, and would otherwise use up a turn.
 // Test only, in RAM, off at a restart, set by 3130 request 0x57: mode overrides the preset's, and flags.
 #define AUTO_OFF 0    // as the preset
 #define AUTO_ALT 1    // turns, on a quick-learn slot too
 #define AUTO_STOCK 2  // every field a stock turn
 #define AUTO_TRIM_STOCK 0x01  // flags: a stock turn plays at the learned trim from the field's start, unconfirmed
 #define AUTO_EVERY_FIELD 0x02 // flags: the turn passes after every field, however short (the behaviour before the fix)
-// Four frames, so a pulse of up to about 150 ms stays on the drive it started on. One printer reader pulses
-// about 126 ms, and a swap after two frames cut its stock pulses short. More frames make a long field slower to reach
-// the drive its reader reads: the HID wall reader keeps its field on for seconds flush over U1, which it can't read
-// there, and with eight frames its reads came 0.4 s later than with two. U1 swaps only at the end of a two-frame burst,
-// so this must be even.
+// The frames of a field's first turn on each drive. Four, so a pulse of up to about 150 ms stays on the drive it
+// started on. One printer reader pulses about 126 ms, and a swap after two frames cut its stock pulses short. More
+// frames make a long field slower to reach the drive its reader reads: the HID wall reader keeps its field on for
+// seconds flush over U1, which it can't read there, and with eight frames its reads came 0.4 s later than with two. U1
+// swaps only at the end of a two-frame burst, so this must be even.
 #define AUTO_SWAP_FRAMES 4
+// Each later pair of turns, one on each drive, is twice as long, up to this many frames. A Flipper (2026-12-23) read no
+// field reliably with turns of 4 to 10 frames, and every one from 12. It must be even too.
+#define AUTO_SWAP_FRAMES_MAX 16
 static struct {
     uint8_t mode;
     uint8_t flags;
@@ -2165,7 +2169,8 @@ static void auto_stock_locked(void) {
     m_auto.stock_trimmed |= trim;
 }
 
-// Auto, in the main loop: a field that stays on swaps drive every AUTO_SWAP_FRAMES frames, once the slot has learned.
+// Auto, in the main loop: a field that stays on swaps drive, once the slot has learned. The turns grow
+// (AUTO_SWAP_FRAMES_MAX).
 static void auto_swap(void) {
     if (!m_auto.field || auto_mode() != AUTO_ALT || !m_is_lf_emulating || !fsk_quick() || !m_pl.on || m_pl.learning ||
             !ql_slot_learned() || m_ql_hold != QL_HOLD_NONE || m_fsk_frame_ticks == 0) {
@@ -2173,7 +2178,9 @@ static void auto_swap(void) {
     }
     // Stock stops at once, so it plays a quarter frame more: its last frame is then followed by the next one's preamble.
     // U1 is asked half a frame early, during its last burst, and stops at that burst's end.
-    const uint32_t quarters = fsk_on_u1() ? AUTO_SWAP_FRAMES * 4u - 2u : AUTO_SWAP_FRAMES * 4u + 1u;
+    const uint32_t grown = (uint32_t)AUTO_SWAP_FRAMES << (m_auto.field_swaps / 2);
+    const uint32_t frames = grown < AUTO_SWAP_FRAMES_MAX ? grown : AUTO_SWAP_FRAMES_MAX;
+    const uint32_t quarters = fsk_on_u1() ? frames * 4u - 2u : frames * 4u + 1u;
     const uint32_t need_ms = quarters * m_fsk_frame_ticks / 64000u + 1u;
     CRITICAL_REGION_ENTER();
     const uint32_t played_ms = QL_MS(app_timer_cnt_diff_compute(app_timer_cnt_get(), m_ql_resume_t));
