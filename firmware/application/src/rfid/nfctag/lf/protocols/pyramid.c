@@ -1,5 +1,7 @@
 #include "pyramid.h"
 
+#include "fsk2a_loop.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -25,7 +27,8 @@
 #define PYRAMID_BIT_TICKS (50)   // RF/50: carrier ticks per data bit
 
 // Worst case is all-fc/8: ceil(128*50/8) = 800 cycles. Round up for headroom.
-static nrf_pwm_values_wave_form_t m_pyramid_pwm_seq_vals[PYRAMID_RAW_BITS * 7] = {};
+_Static_assert(PYRAMID_RAW_BITS * 7 <= FSK2A_LOOP_MAX_PERIODS, "the shared waveform table is too small");
+#define m_pyramid_pwm_seq_vals g_fsk2a_loop_pwm_vals  // shared: see fsk2a_loop.h
 
 static nrf_pwm_sequence_t m_pyramid_pwm_seq = {
     .values.p_wave_form = m_pyramid_pwm_seq_vals,

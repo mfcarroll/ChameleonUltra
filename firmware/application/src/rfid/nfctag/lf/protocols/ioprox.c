@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "fskdemod.h"
+#include "fsk2a_loop.h"
 #include "fsktrim.h"
 #include "t55xx.h"
 #include "tag_base_type.h"
@@ -22,7 +23,8 @@
 #define LF_FSK2a_PWM_HI_FREQ_LOOP (8)
 #define LF_FSK2a_PWM_HI_FREQ_TOP_VALUE (8)
 
-static nrf_pwm_values_wave_form_t m_ioprox_pwm_seq_vals[IOPROX_RAW_SIZE * 6] = {};
+_Static_assert(IOPROX_RAW_SIZE * 6 <= FSK2A_LOOP_MAX_PERIODS, "the shared waveform table is too small");
+#define m_ioprox_pwm_seq_vals g_fsk2a_loop_pwm_vals  // shared: see fsk2a_loop.h
 
 nrf_pwm_sequence_t m_ioprox_pwm_seq = {
     .values.p_wave_form = m_ioprox_pwm_seq_vals,

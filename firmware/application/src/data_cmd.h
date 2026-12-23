@@ -261,6 +261,9 @@
 #define DATA_CMD_LF_RDR_TRACE_READ              (3190)
 #define DATA_CMD_LF_RDR_TRACE_CLEAR             (3191)
 #define DATA_CMD_HITAG2_RESET_PROBE             (3195)
+// Experiment: FSK2a RF/50 loop, not upstream
+#define DATA_CMD_FSK2A_LOOP_SET_EMU_ID          (5090)
+#define DATA_CMD_FSK2A_LOOP_GET_EMU_ID          (5091)
 #define DATA_CMD_LF_FSK_PRESET                  (3120)  /* FSK presets per slot (lf_fsk_preset.h) */
 #define DATA_CMD_LF_FSK_QUICK                   (3130)  /* FSK quick learn per slot, and the last fields (lf_tag_em.h) */
 

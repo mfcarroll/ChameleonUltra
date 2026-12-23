@@ -48,6 +48,9 @@ uint8_t lf_fsk_default_preset(uint8_t slot) {
     }
     tag_slot_specific_type_t types;
     tag_emulation_get_specific_types_by_slot(slot, &types);
+    if (types.tag_lf == TAG_TYPE_FSK2A_LOOP) {
+        return LF_FSK_DEFAULT_FSK2A_LOOP;
+    }
     return types.tag_lf == TAG_TYPE_HID_PROX ? LF_FSK_DEFAULT_HIDPROX : LF_FSK_DEFAULT_OTHER;
 }
 

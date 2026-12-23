@@ -54,6 +54,7 @@ SRC_FILES += \
   $(PROJ_DIR)/rfid/nfctag/lf/protocols/wiegand.c \
   $(PROJ_DIR)/rfid/nfctag/lf/protocols/idteck.c \
   $(PROJ_DIR)/rfid/nfctag/lf/protocols/pyramid.c \
+  $(PROJ_DIR)/rfid/nfctag/lf/protocols/fsk2a_loop.c \
   $(PROJ_DIR)/rfid/nfctag/lf/interactive/lf_ia_codec.c \
   $(PROJ_DIR)/rfid/nfctag/lf/interactive/lf_ia_carrier.c \
   $(PROJ_DIR)/rfid/nfctag/lf/interactive/lf_ia_engine.c \

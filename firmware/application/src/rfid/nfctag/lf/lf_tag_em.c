@@ -30,6 +30,7 @@
 #include "nrfx_pwm.h"
 #include "nrfx_saadc.h"
 #include "protocols/em410x.h"
+#include "protocols/fsk2a_loop.h"
 #include "protocols/hidprox.h"
 #include "protocols/idteck.h"
 #include "protocols/indala.h"
@@ -74,7 +75,8 @@ static nrf_pwm_clk_t m_pwm_clk = NRF_PWM_CLK_125kHz;
 // HID Prox and ioProx play at a 16 MHz base (128 ticks per carrier cycle), so the subcarrier can be trimmed by single
 // ticks to the reader's carrier, on the pin their slot's preset picks (lf_fsk_preset.h). The trim is applied to the
 // sequence only while the PWM is stopped: at pwm_init() and before each lf_play().
-#define IS_FSK_EMU_TYPE(t) ((t) == TAG_TYPE_HID_PROX || (t) == TAG_TYPE_IOPROX)
+#define IS_FSK_EMU_TYPE(t) \
+    ((t) == TAG_TYPE_HID_PROX || (t) == TAG_TYPE_IOPROX || (t) == TAG_TYPE_FSK2A_LOOP)
 #define LF_FSK_DRIVE_LFMOD (0u)
 #define LF_FSK_DRIVE_U1 (1u)  // LF_ANT_DRIVER
 static uint8_t m_fsk_preset = LF_FSK_STOCK;  // the active slot's, read when its data loaded
@@ -1719,12 +1721,25 @@ static int lf_tag_data_load(tag_specific_type_t type, tag_data_buffer_t *buffer)
         return LF_INDALA_TAG_ID_SIZE;
     }
 
+    if (type == TAG_TYPE_FSK2A_LOOP && buffer->length >= FSK2A_LOOP_DATA_SIZE && fsk2a_loop_valid(buffer->buffer)) {
+        m_tag_type = type;
+        fsk_load_preset();
+        m_pwm_seq = fsk2a_loop_modulator(buffer->buffer, !(m_fsk_preset & LF_FSK_NO_WATCH));
+        NRF_LOG_INFO("load lf fsk2a loop data finish.");
+        return FSK2A_LOOP_DATA_SIZE;
+    }
+
     NRF_LOG_ERROR("no valid data exists in buffer for tag type: %d.", type);
     return 0;
 }
 
 // Sizes bursts for the loaded waveform, at the clock pwm_init() picks for its type
 static void update_frames_per_burst(void) {
+    if (m_tag_type == TAG_TYPE_FSK2A_LOOP) {
+        // As on exp/fsk2a-raw-loop, so LF_FSK_NO_WATCH plays this type as that build does
+        m_frames_per_burst = FSK2A_LOOP_BURST_LOOPS;
+        return;
+    }
     const size_t entries = (size_t)m_pwm_seq->length / 4u;
     uint64_t ticks = 0;
     for (size_t i = 0; i < entries; i++) {
@@ -1953,6 +1968,16 @@ int lf_tag_indala_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffe
 /** @brief Indala default frame: 26-bit format, FC 123, card 1337. */
 bool lf_tag_indala_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
     uint8_t tag_id[8] = {0xA0, 0x00, 0x00, 0x00, 0x8F, 0x49, 0xD2, 0xA1};
+    return lf_tag_data_factory(slot, tag_type, tag_id, sizeof(tag_id));
+}
+
+int lf_tag_fsk2a_loop_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
+    return m_tag_type == TAG_TYPE_FSK2A_LOOP ? FSK2A_LOOP_DATA_SIZE : 0;
+}
+
+/** @brief FSK2a loop default: 32 zeros, 4 ones, 8 Manchester data bits 0xA5. */
+bool lf_tag_fsk2a_loop_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
+    uint8_t tag_id[FSK2A_LOOP_DATA_SIZE] = {8, 32, 4, FSK2A_LOOP_FLAG_MANCHESTER, 0xA5};
     return lf_tag_data_factory(slot, tag_type, tag_id, sizeof(tag_id));
 }
 

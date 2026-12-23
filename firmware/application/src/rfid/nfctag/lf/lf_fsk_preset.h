@@ -41,6 +41,7 @@
 #define LF_FSK_DEFAULT_HIDPROX (LF_FSK_STOCK | LF_FSK_EXACT_BITS | LF_FSK_FAST_START)  // 0x14
 #endif
 #define LF_FSK_DEFAULT_OTHER LF_FSK_STOCK
+#define LF_FSK_DEFAULT_FSK2A_LOOP (LF_FSK_STOCK | LF_FSK_NO_WATCH)  // as exp/fsk2a-raw-loop plays it
 
 // The preset a slot with none set plays, by its LF type.
 uint8_t lf_fsk_default_preset(uint8_t slot);
