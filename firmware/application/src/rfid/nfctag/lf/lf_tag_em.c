@@ -875,16 +875,21 @@ static uint32_t u1_sample_at(void) {
     return t;
 }
 
+// Turns the start channel on, for a PWM that waits for its start task
+static void u1_arm_on(void) {
+    nrf_pwm_event_clear(m_broadcast.p_registers, NRF_PWM_EVENT_SEQSTARTED0);
+    nrf_timer_cc_write(U1_TIMER, U1_CC_START, u1_now() - 1u);
+    nrf_timer_event_clear(U1_TIMER, nrf_timer_compare_event_get(U1_CC_START));
+    nrfx_ppi_channel_enable(m_u1.start);
+}
+
 // Arms the PWM to start when the count reaches U1_CC_START. The start channel goes on while U1_CC_START holds a count
 // just passed, which matches again only after a wrap (268 s). Once it is on, a match always starts the PWM.
 static void u1_arm_begin(void) {
     nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, u1_burst_frames(),
                              NRFX_PWM_FLAG_STOP | NRFX_PWM_FLAG_START_VIA_TASK);
     u1_burst_one();
-    nrf_pwm_event_clear(m_broadcast.p_registers, NRF_PWM_EVENT_SEQSTARTED0);
-    nrf_timer_cc_write(U1_TIMER, U1_CC_START, u1_now() - 1u);
-    nrf_timer_event_clear(U1_TIMER, nrf_timer_compare_event_get(U1_CC_START));
-    nrfx_ppi_channel_enable(m_u1.start);
+    u1_arm_on();
 }
 
 // Sets the start to cc. False if the count had passed cc before the start was set, so no start will come.
@@ -1001,6 +1006,29 @@ static void u1_restart(void) {
     fl_u1_restart(m_u1.plan_periods, m_u1.plan_phased, m_u1.plan_shift16);
 }
 
+// A stock play that follows a U1 burst starts at the carrier phase u1_plan() gave the next burst, plus this many ticks.
+// On one Ultra at a Proxmark 3's coil, offsets of 104 to 128 read best. At 6 to 90 the Proxmark lost most of the captures
+// that had the change of drive near their middle.
+#define LF_JOIN_TICKS 114
+static bool m_join;  // the next stock play follows a U1 burst
+
+// Starts a stock play. After a U1 burst the timer starts it, as it starts a U1 burst, so the code's run time doesn't move
+// the phase between the two. The timer starts the PWM's first sequence, and the PWM starts an odd count with its second,
+// so an odd count starts at once.
+static void lf_start_stock(uint16_t count, uint32_t flags) {
+    const bool join = m_join && (count & 1u) == 0;
+    m_join = false;
+    if (!join) {
+        nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, count, flags);
+        return;
+    }
+    nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, count, flags | NRFX_PWM_FLAG_START_VIA_TASK);
+    u1_arm_on();
+    const double from = m_u1.plan_slot + LF_JOIN_TICKS, p = m_u1.plan_period;
+    m_u1.start_cc = u1_arm_slot(from + ceil(((double)(u1_now() + U1_ARM_TICKS) - from) / p) * p, p);
+    m_u1.armed = true;
+}
+
 // Plays the waveform: without a break while the watch is trusted, else in bursts with a field check after each. U1
 // always plays in bursts of LF_U1_BURST_FRAMES.
 static void lf_play(void) {
@@ -1013,7 +1041,7 @@ static void lf_play(void) {
         u1_start_first();
     } else if (m_watch.trusted && !fsk_flag(LF_FSK_NO_WATCH) && !selftrim_wants_adc() && !pl_one_frame()) {
         // An even count, so the PWM's loop plays the same frame from both of its sequences
-        nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, 2, NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED);
+        lf_start_stock(2, NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED);
         if (m_watch.on) {
             m_watch.paused = false;
             m_watch.absent = 0;
@@ -1025,8 +1053,7 @@ static void lf_play(void) {
         }
     } else {
         watch_stop();
-        const uint16_t frames = pl_one_frame() ? 1 : m_frames_per_burst;
-        nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, frames, NRFX_PWM_FLAG_STOP);
+        lf_start_stock(pl_one_frame() ? 1 : m_frames_per_burst, NRFX_PWM_FLAG_STOP);
     }
 }
 
@@ -1335,7 +1362,9 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
             watch_stop();
             m_ql_hold = QL_HOLD_HELD;  // lf_tag_em_quick_process() measures and plays on
         } else if (m_ql_hold == QL_HOLD_APPLY) {
+            const bool from_u1 = fsk_on_u1();
             ql_apply();
+            m_join = from_u1 && !fsk_on_u1() && m_u1.plan_ok;
             lf_play();
         } else if (fsk_on_u1()) {
             u1_restart();
