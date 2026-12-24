@@ -539,8 +539,9 @@ static void pl_settle(void);
 #define PL_BLOCK_N (PL_LEARN_N / 4)
 #define PL_RETRY_FRAMES 8         // stock frames between a field's long looks
 // The least ripple a long look or a start check is worked out from. Long looks at a ripple of 300 (the HID wall reader at
-// 18 mm) landed within 20 ppm of each other. Lower ripples are not measured: the spread and SNR limits guard those.
-#define PL_LEARN_WEAK_RANGE 100
+// 18 mm) landed within 20 ppm of each other. At 80 to 115 (33 mm) the accepted looks were at most 90 ppm off. The spread
+// and SNR limits refuse most looks this weak. Ripples under 80 are not measured.
+#define PL_LEARN_WEAK_RANGE 50
 #define PL_LEARN_SPREAD_TICKS 2.0f  // blocks further than this from their line: the carrier changed during the look
 // The start check's limit: PL_FAR_PPM, or in a weaker field PL_FAR_PPM_COUNTS over the ripple. At the HID wall reader at
 // 18 mm, ripple 320, the learned reader's checks scattered by 80 ppm rms and 240 at most.
