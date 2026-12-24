@@ -93,6 +93,12 @@ static inline bool fsk_flag(uint8_t flag) {
     return fsk_loaded() && (m_fsk_preset & flag) != 0;
 }
 
+// Test only, for one printer reader: LF_FSK_EMULATE_FIRST picks a second way to play U1. With auto, U1's phase offset
+// alternates (u1_offset()). With quick learn, U1 plays without a break and at no chosen phase (fsk_u1_loop()).
+static inline bool fsk_test_play(void) {
+    return fsk_flag(LF_FSK_EMULATE_FIRST);
+}
+
 static inline bool fsk_quick(void) {
     return fsk_loaded() && (m_fsk_preset & LF_FSK_MODE_MASK) >= LF_FSK_QUICK;  // quick learn, or auto
 }
@@ -111,6 +117,13 @@ static inline bool fsk_on_u1(void) {
     return fsk_loaded() && m_fsk_drive == LF_FSK_DRIVE_U1;
 }
 
+// Test only: a quick-learn slot with fsk_test_play() plays U1 as one unbroken loop. The watch can't see a reader leave
+// under U1, so the loop stops for a field check every LF_LOOP_CHECK_MS.
+#define LF_LOOP_CHECK_MS 2000
+static inline bool fsk_u1_loop(void) {
+    return fsk_on_u1() && fsk_test_play() && (m_fsk_preset & LF_FSK_MODE_MASK) == LF_FSK_QUICK;
+}
+
 // The U1 drive's own signal charges the field line to the top with or without a reader, so the field watch can't see a
 // reader leave. A field played on U1 plays in bursts of LF_U1_BURST_FRAMES frames instead, with a field check after
 // each burst. The check first empties the detector: LF_MOD on for LF_U1_DUMP_US discharges LF_RSSI through its load.
@@ -120,7 +133,7 @@ static inline bool fsk_on_u1(void) {
 // LF_U1_BURST_FRAMES must stay at 2 or more. A reader that checks a frame by the next frame's preamble needs two frames
 // with no gap between them.
 #define LF_SETTLE_MS 2
-#define LF_U1_BURST_FRAMES 2
+#define LF_U1_BURST_FRAMES 4  // must be even, and divide auto's turns (AUTO_SWAP_FRAMES)
 #define LF_U1_DUMP_US 500
 #define LF_U1_RISE_US 200
 // LF_FSK_FAST_START: a T5577 starts its frame about 2.2 ms after the field comes on, and a reader that listens from
@@ -171,6 +184,7 @@ static void fsk_drive_set(uint8_t drive) {
 #define FL_END_ABSENT 1     // the watch saw no field for LF_WATCH_ABSENT_WINDOWS windows, and the check agreed
 #define FL_END_NOT_SURE 2   // no sure window for LF_WATCH_RECHECK_MS
 #define FL_END_BACKSTOP 3   // LF_WATCH_BACKSTOP_MS
+#define FL_END_LOOP 6       // test only: fsk_u1_loop()'s LF_LOOP_CHECK_MS
 #define FL_END_MEASURING 5  // the field went while quick learn measured
 #define FL_END_PULSE_SKIP 0x40  // with the above: the field skipped the recheck, as a pulsed reader's
 static uint8_t m_fl_pause = FL_END_OTHER;  // why the watch last paused the play
@@ -396,9 +410,10 @@ static void watch_tick(void *ctx) {
     const bool absent = m_watch.absent >= LF_WATCH_ABSENT_WINDOWS;
     const bool not_sure = m_watch.since_sure_ms >= LF_WATCH_RECHECK_MS;
     const bool backstop = m_watch.since_check_ms >= LF_WATCH_BACKSTOP_MS;
-    if (absent || not_sure || backstop) {
+    const bool loop = fsk_u1_loop() && m_watch.since_check_ms >= LF_LOOP_CHECK_MS;
+    if (absent || not_sure || backstop || loop) {
         // Pause to confirm: pwm_handler() checks the field once the PWM has stopped
-        m_fl_pause = absent ? FL_END_ABSENT : not_sure ? FL_END_NOT_SURE : FL_END_BACKSTOP;
+        m_fl_pause = absent ? FL_END_ABSENT : not_sure ? FL_END_NOT_SURE : backstop ? FL_END_BACKSTOP : FL_END_LOOP;
         m_watch.paused = true;
         m_watch.stop_was_absent = absent;
         nrfx_pwm_stop(&m_broadcast, false);
@@ -516,6 +531,7 @@ static bool u1_capture_into(int16_t *buf, uint32_t n, uint32_t *t0);
 static void u1_crest(const int16_t *x, uint32_t n, uint32_t t0, double period);
 static void auto_stock_locked(void);
 static uint32_t auto_gap_ms(void);
+static bool ql_new_visit(void);
 static uint16_t ck_field_ms(void);
 static void ql_apply_locked(void);
 static void ql_ask_locked(uint8_t hold);
@@ -599,7 +615,6 @@ static struct {
     bool cur_u1;      // this field's drive now: at its start, then after each swap
     bool measured;    // this field's looks confirmed the learned reader, or learned a new one
     bool stock_trimmed;  // a stock turn in this field played at the learned trim
-    uint16_t stock_fields, u1_fields, swaps, polls;
     uint8_t field_swaps;
     uint16_t gap_ms;  // this field: from the last field's end to its start
 } m_auto;
@@ -616,10 +631,14 @@ static struct {
 } m_ck_log;
 // Test only, read through 3130 (tail 0x5B): auto's last AUTO_LOG_N fields
 #define AUTO_LOG_N 16
-static struct {
+static __attribute__((section(".noinit_autolog"))) struct {
+    uint32_t magic;
+    uint16_t stock_fields, u1_fields, swaps, polls;
+    uint8_t offsets;  // this field: bit 0: a U1 turn at the first offset; bit 1: at the other (u1_offset())
     uint32_t total;
     struct {
-        uint8_t flags;  // bit 0: started on U1; bit 1: a stock turn played trimmed; bits 4-7: swaps, up to 15
+        // bit 0: started on U1; bit 1: a stock turn played trimmed; bits 2 and 3: offsets; bits 4-7: swaps, up to 15
+        uint8_t flags;
         uint16_t ms, gap_ms;
     } e[AUTO_LOG_N];
 } m_auto_log;
@@ -650,7 +669,7 @@ static struct {
 // refused by their looks' spread, and failed solves; the last result's looks, worst residual (1/16 tick), first-look
 // and final ppm x10; the last and longest solve (us); and, from the field's first look, when the last result in its own
 // field came and when a result last moved its field to U1 at a learned trim (ms)
-static struct {
+static __attribute__((section(".noinit_autolog"))) struct {
     uint16_t results, direct, pairs, same, refused, fails;
     uint8_t last_n;
     uint16_t last_resid16;
@@ -668,7 +687,7 @@ static struct {
 
 // Test only, read through 3130 (tail 0x5D): the last LK_N long looks and start checks
 #define LK_N 20
-static struct {
+static __attribute__((section(".noinit_autolog"))) struct {
     uint32_t total;
     struct {
         uint8_t kind;       // 0: long look that learned or confirmed; 1: refused; 2: start check
@@ -678,6 +697,19 @@ static struct {
         uint16_t spread100; // long look: 1/100 tick
     } e[LK_N];
 } m_lk_log;
+// The logs keep through sleep, like m_ql. A field's start or a 3130 request sets them up after a cold start.
+#define AUTO_LOG_MAGIC (0x414C4F31u)
+static void auto_log_clear(void) {
+    memset(&m_auto_log, 0, sizeof(m_auto_log));
+    memset(&m_pl_dbg, 0, sizeof(m_pl_dbg));
+    memset(&m_lk_log, 0, sizeof(m_lk_log));
+    m_auto_log.magic = AUTO_LOG_MAGIC;
+}
+static void auto_log_init(void) {
+    if (m_auto_log.magic != AUTO_LOG_MAGIC) {
+        auto_log_clear();
+    }
+}
 static void lk_note(uint8_t kind, float snr, uint16_t range, int32_t ppm10, float spread) {
     const uint8_t k = (uint8_t)(m_lk_log.total++ % LK_N);
     m_lk_log.e[k].kind = kind;
@@ -909,8 +941,17 @@ static void u1_arm_done(uint32_t cc) {
     m_u1.armed = true;
 }
 
+// Test only: with auto and fsk_test_play(), each U1 turn takes the other of two offsets, LF_U1_PHASE_ALT ticks apart.
+// U1's strength repeats every 64 ticks, so where one offset is weakest the other is strongest.
+#define LF_U1_PHASE_ALT 32
+static bool m_u1_alt;
+static bool u1_alternates(void) {
+    return fsk_test_play() && (m_fsk_preset & LF_FSK_MODE_MASK) == LF_FSK_AUTO;
+}
+
 static uint8_t u1_offset(void) {
-    return m_u1_test.offset_set ? m_u1_test.offset : LF_U1_PHASE_OFFSET;
+    return m_u1_test.offset_set ? m_u1_test.offset
+           : LF_U1_PHASE_OFFSET + (m_u1_alt && u1_alternates() ? LF_U1_PHASE_ALT : 0);
 }
 
 // The first count from m_u1_phase's crest plus the offset, a whole number of periods on, that is at or after earliest
@@ -935,6 +976,8 @@ static void u1_start_first(void) {
     const uint32_t delay = fsk_flag(LF_FSK_FAST_START) ? LF_START_DELAY_US * U1_TICKS_US : 0u;
     uint32_t cc;
     m_u1.locked = m_u1_phase.ok;
+    m_u1_alt = !m_u1_alt;
+    m_auto_log.offsets |= m_u1_alt && u1_alternates() ? 2u : 1u;
     if (!m_u1_phase.ok) {
         while ((int32_t)(u1_now() - (m_u1.t_on + delay)) < 0) {
         }
@@ -1040,7 +1083,18 @@ static void lf_play(void) {
     m_fl_pause = FL_END_OTHER;  // a burst's own check, unless the watch pauses this play
     fsk_sync();
     lf_selftrim_apply(m_pwm_seq, IS_PSK1_TYPE(m_tag_type));
-    if (fsk_on_u1()) {
+    if (fsk_u1_loop()) {
+        nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, 2, NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED);
+        if (m_watch.on) {
+            m_watch.paused = false;
+            m_watch.absent = 0;
+            m_watch.since_sure_ms = 0;
+            m_watch.since_check_ms = 0;
+            watch_capture_start();
+        } else {
+            watch_start();
+        }
+    } else if (fsk_on_u1()) {
         watch_stop();
         u1_timer_start();
         u1_start_first();
@@ -1122,6 +1176,8 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
         return;
     }
 
+    auto_log_init();
+    m_auto_log.offsets = 0;
     m_u1_phase.ok = false;
     // The count runs for every slot that can play U1, because quick learn may move a field to U1 once it knows the
     // reader, and its capture takes sample times from the count.
@@ -1152,7 +1208,9 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
             m_pl.on = m_pl.on || (m_u1_test.off & 16u);
         } else if (u1_capture_into(m_pl.x, PL_START_N, &t0)) {
             pl_first_look(m_pl.x, t0);
-            if (pl_far()) {
+            // The first field of a visit takes the long look too: a reader's frequency drifts between visits, and a burst
+            // of four frames fades if its trim is some tens of ppm off.
+            if (pl_far() || ql_new_visit()) {
                 m_pl.settled = pl_learn_look();
             }
         }
@@ -1201,12 +1259,12 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
                     m_auto.cur_u1 = auto_mode() == AUTO_ALT && m_auto.turn_u1;
                     m_auto.start_u1 = m_auto.cur_u1;
                     if (m_auto.cur_u1) {
-                        m_auto.u1_fields++;
+                        m_auto_log.u1_fields++;
                     } else {
                         auto_stock_locked();
                         m_fsk_trim_req = m_ql_next_trim;
                         fsk_drive_set(m_ql_next_drive);
-                        m_auto.stock_fields++;
+                        m_auto_log.stock_fields++;
                     }
                 }
             }
@@ -1296,7 +1354,16 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
     // Now ANT_NO_MOD() and the settle delay are effective.
     ANT_NO_MOD();
     bool present;
-    if (fsk_on_u1()) {
+    if (fsk_u1_loop()) {
+        m_u1_phase.ok = false;
+        // The same emptying of the detector as after a burst. LF_SETTLE_MS alone still finds U1's own signal, and the loop
+        // then plays on after the reader has gone.
+        nrf_gpio_pin_set(LF_MOD);
+        bsp_delay_us(LF_U1_DUMP_US);
+        ANT_NO_MOD();
+        bsp_delay_us(LF_U1_RISE_US);
+        present = is_lf_field_exists();
+    } else if (fsk_on_u1()) {
         u1_burst_end();
         if (m_ql_frames < UINT8_MAX - LF_U1_BURST_FRAMES) {
             m_ql_frames += LF_U1_BURST_FRAMES;
@@ -1371,7 +1438,7 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
             ql_apply();
             m_join = from_u1 && !fsk_on_u1() && m_u1.plan_ok;
             lf_play();
-        } else if (fsk_on_u1()) {
+        } else if (fsk_on_u1() && !fsk_u1_loop()) {
             u1_restart();
         } else {
             lf_play();
@@ -2090,6 +2157,11 @@ static uint32_t auto_gap_ms(void) {
     return QL_MS(app_timer_cnt_diff_compute(app_timer_cnt_get(), m_ql_prev.end));
 }
 
+// This slot's last field ended long ago, or the CU has slept since
+static bool ql_new_visit(void) {
+    return m_ql_prev.slot != tag_emulation_get_slot() || auto_gap_ms() > QL_PULSE_GAP_MS;
+}
+
 static void ql_init(void) {
     if (m_ql.magic != QL_MAGIC) {
         memset(&m_ql, 0, sizeof(m_ql));
@@ -2193,7 +2265,7 @@ static void auto_swap(void) {
             m_pl.check = 0;
         }
         m_auto.cur_u1 = !m_auto.cur_u1;
-        m_auto.swaps++;
+        m_auto_log.swaps++;
         m_auto.field_swaps += m_auto.field_swaps < 15;
         ql_apply_locked();
     }
@@ -2264,7 +2336,8 @@ static void ql_field_end(void) {
     if (m_auto.field) {
         m_auto.field = false;
         const uint8_t k = (uint8_t)(m_auto_log.total % AUTO_LOG_N);
-        m_auto_log.e[k].flags = (uint8_t)(m_auto.start_u1 | (m_auto.stock_trimmed << 1) | (m_auto.field_swaps << 4));
+        m_auto_log.e[k].flags = (uint8_t)(m_auto.start_u1 | (m_auto.stock_trimmed << 1) |
+                                            (m_auto_log.offsets << 2) | (m_auto.field_swaps << 4));
         m_auto_log.e[k].ms = (uint16_t)(ms > 0xFFFF ? 0xFFFF : ms);
         m_auto_log.e[k].gap_ms = m_auto.gap_ms;
         m_auto_log.total++;
@@ -2273,7 +2346,7 @@ static void ql_field_end(void) {
             // at its very end (the wall reader's 87 ms), and every field would start on the same drive
             m_auto.turn_u1 = !m_auto.start_u1;
         } else {
-            m_auto.polls++;
+            m_auto_log.polls++;
         }
     }
     m_ql_prev.slot = tag_emulation_get_slot();
@@ -2672,6 +2745,9 @@ static void pl_learn(int32_t ppm10) {
     ql_count(&e->measures);
     if (e->learned && abs(ppm10 - e->ppm10) <= QL_RECHECK_PPM10) {
         ql_count(&e->re_same);
+        if (m_pl.range0 >= PL_WEAK_RANGE) {
+            e->ppm10 = ppm10;
+        }
         return;
     }
     if (e->learned) {
@@ -3143,9 +3219,10 @@ static uint16_t put_u32(uint8_t *o, uint16_t n, uint32_t v) {
 uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
     ql_init();
     fl_init();
+    auto_log_init();
     if (len == 1 && req[0] == 0xC1) {
         lf_tag_em_quick_clear();
-        memset(&m_pl_dbg, 0, sizeof(m_pl_dbg));
+        auto_log_clear();
     } else if (len == 3 && req[0] == 0x0F) {
         m_ql_offset_ppm10 = (int16_t)((req[1] << 8) | req[2]);  // applies from the next field
     } else if ((len == 3 || len == 4) && req[0] == 0x50) {
@@ -3160,7 +3237,7 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
         m_auto.mode = req[1];
         m_auto.flags = req[2];
         m_auto.turn_u1 = false;
-        m_auto.stock_fields = m_auto.u1_fields = m_auto.swaps = m_auto.polls = 0;
+        m_auto_log.stock_fields = m_auto_log.u1_fields = m_auto_log.swaps = m_auto_log.polls = 0;
     }
     uint16_t n = 0;
     o[n++] = 2;
@@ -3233,14 +3310,14 @@ uint16_t lf_tag_em_quick_status(const uint8_t *req, uint16_t len, uint8_t *o) {
     o[n++] = 0x57;
     o[n++] = m_auto.mode;
     o[n++] = m_auto.flags;
-    n = put_u16(o, n, m_auto.stock_fields);
-    n = put_u16(o, n, m_auto.u1_fields);
-    n = put_u16(o, n, m_auto.swaps);
+    n = put_u16(o, n, m_auto_log.stock_fields);
+    n = put_u16(o, n, m_auto_log.u1_fields);
+    n = put_u16(o, n, m_auto_log.swaps);
     o[n++] = 0x58;
     n = put_u16(o, n, m_pl_dbg.weak);
     n = put_u16(o, n, m_pl.range0);
     o[n++] = 0x59;
-    n = put_u16(o, n, m_auto.polls);
+    n = put_u16(o, n, m_auto_log.polls);
     // Last, so a reader of the older tails strips it first: 1 + 4 + AUTO_LOG_N x 5 bytes, oldest first
     o[n++] = 0x5B;
     n = put_u32(o, n, m_auto_log.total);
