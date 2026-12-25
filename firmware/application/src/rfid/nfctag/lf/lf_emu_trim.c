@@ -121,6 +121,8 @@ bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t 
     const bool wanted = mode == LF_EMU_MODE_TRIM || (mode == LF_EMU_MODE_DEFAULT && (emu_flags & LF_EMU_TRIM));
     // At 134.2 kHz the carrier's harmonics fold onto its own line for common readers, and a look there can be over
     // 100 ppm off. lf_carrier.h has the ranges.
+    // If these cards get the trim, render them after a refused look too: LF_TICKS_PER_CYCLE_134 is about 1890 ppm fast,
+    // and a trim of 0 corrects that.
     if (!wanted || mod == NULL || (mod->flags & LF_MODF_CARRIER_134)) {
         return false;
     }
