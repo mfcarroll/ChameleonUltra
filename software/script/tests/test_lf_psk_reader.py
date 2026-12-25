@@ -8,7 +8,7 @@ The cards come from the modulators the emulation uses, and from Proxmark3's own 
 import unittest
 
 from lf_host import compile_and_run
-from lf_host_card import CFLAGS, LOOP_CFLAGS
+from lf_host_card import CFLAGS, LOOP_CFLAGS, READER
 from lf_host_psk import PSK, PSK_LOOP, PSK_LOOP_HEADERS, PSK_LOOP_SOURCES, PSK_SOURCES
 
 DEMOD = (
@@ -358,14 +358,14 @@ int main(void) {
         const uint32_t frame_ms = p.mod.frame_bits * p.mod.bit_cycles / 125;
         const uint32_t bits_ms = 64 * p.mod.bit_cycles / 125;
         tag = &a;
-        // Every phase between the tag's subcarrier and the sample points. The read takes the time for the four points,
-        // the bit boundary and at most four frames, in whole batches.
+        // Every phase between the tag's subcarrier and the sample points. The read takes the time for the four points
+        // twice, the bit boundary and at most four frames, in whole batches.
         for (uint32_t i = 0; i < 32; i++) {
             capture = (capture_t) {random_below(cycles) + i / 16.0, 0, 0, 500, 50, 0};
             memset(data, 0, sizeof(data));
             const uint32_t ms = scan_tag(&p, data);
             assert(ms != 0 && memcmp(data, card, p.data_size) == 0);
-            assert(ms < 80 + bits_ms + 4 * frame_ms + 2 * 17);
+            assert(ms < 2 * 80 + bits_ms + 4 * frame_ms + 2 * 17);
             reads++;
         }
         // A batch that the loop is late for, while it measures the points or after that. The card still comes.
@@ -401,6 +401,114 @@ int main(void) {
 """
 )
 
+# The points where the tag's signal is weak show another card in every frame, as captures of a real tag did
+WEAK_POINT = (
+    PSK
+    + PSK_LOOP
+    + r"""
+int main(void) {
+    const protocol p = psk_type(LF_PSK_1, 32, 64);
+    uint8_t card[CARD_DATA_MAX];
+    uint8_t wrong[CARD_DATA_MAX];
+    uint8_t data[LF_PROTOCOL_DATA_MAX];
+    random_card(card, p.data_size);
+    random_card(wrong, p.data_size);
+    const antenna_t a = antenna_from_card(&p, card);
+    antenna_t weak = antenna_from_card(&p, wrong);
+    for (uint32_t i = 0; i < weak.count; i++) {
+        weak.value[i] *= 0.5f;
+    }
+    tag = &a;
+    uint32_t reads = 0;
+    uint32_t right = 0;
+    for (uint8_t strong = 24; strong < 128; strong += 32) {
+        for (size_t i = 0; i < COUNT(weak_tag); i++) {
+            weak_tag[i] = 24 + 32 * i == strong ? NULL : &weak;
+        }
+        // Without a tag, noise picks the point
+        for (tag_from = 0; tag_from < 60000; tag_from += 1500) {
+            // The start puts the subcarrier's peak at the strong point
+            const double start = 1 + random_below(a.count / STEPS) + 0.9 - strong / 128.0;
+            capture = (capture_t) {start, 0, 0, 500, 20, 0};
+            if (scan_tag(&p, data)) {
+                assert(memcmp(data, card, p.data_size) == 0);
+                right++;
+            }
+            reads++;
+        }
+    }
+    printf("weak points: %u right of %u, 0 wrong\n", right, reads);
+    free(a.value);
+    free(weak.value);
+    return right != reads;
+}
+"""
+)
+
+STREAM = r"""
+#include <assert.h>
+#include <stddef.h>
+#include "../../reader/lf/lf_125khz_radio.h"
+#include "../../reader/lf/lf_adc_stream.h"
+
+static lf_adc_callback_t callback;
+void lf_125khz_radio_saadc_enable(lf_adc_callback_t cb) { callback = cb; }
+void lf_125khz_radio_saadc_disable(void) { callback = NULL; }
+
+static nrf_saadc_value_t batch[2][8] = {{-3, 1, 2, 3, 4, 5, 6, 7}, {10, 11, 12, 13, 14, 15, 16, 17}};
+static int fed;
+static int losses;
+static uint32_t sum;
+static int next_batch_at;  // the next batch arrives while the demodulator has this sample. 0: not during the poll
+static int card_at;
+static bool feed(void *demod, uint16_t sample, uint8_t *data) {
+    (void)data;
+    assert(demod == batch);
+    sum += sample;
+    fed++;
+    if (fed == next_batch_at) {
+        callback(batch[1], 8);
+    }
+    return fed == card_at;
+}
+static void lost(void *demod) {
+    assert(demod == batch);
+    losses++;
+}
+
+int main(void) {
+    uint8_t data[1];
+    lf_adc_stream_t s = {.demod = batch, .feed = feed, .lost = lost};
+    lf_adc_stream_start(&s);
+    assert(!lf_adc_stream_poll(&s, data) && fed == 0);
+    // Each batch once, and a level below zero counts as zero
+    callback(batch[0], 8);
+    assert(!lf_adc_stream_poll(&s, data) && fed == 8 && sum == 28 && losses == 0);
+    assert(!lf_adc_stream_poll(&s, data) && fed == 8);
+    // Two batches since the last poll: the first is lost
+    callback(batch[0], 8);
+    callback(batch[1], 8);
+    fed = sum = 0;
+    assert(!lf_adc_stream_poll(&s, data) && fed == 8 && sum == 108 && losses == 1);
+    // A batch arrives during the poll: the rest of the older one is lost, and the new one is whole
+    callback(batch[0], 8);
+    fed = losses = 0;
+    next_batch_at = 3;
+    assert(!lf_adc_stream_poll(&s, data) && fed == 3 && losses == 1);
+    fed = next_batch_at = 0;
+    assert(!lf_adc_stream_poll(&s, data) && fed == 8 && losses == 1);
+    // It stops at a card, and starts again at batch 1
+    lf_adc_stream_stop();
+    assert(callback == NULL);
+    lf_adc_stream_start(&s);
+    callback(batch[0], 8);
+    fed = losses = 0;
+    card_at = 2;
+    assert(lf_adc_stream_poll(&s, data) && fed == 2 && losses == 0);
+    return 0;
+}
+"""
+
 
 def run(source):
     return compile_and_run(source, sources=PSK_SOURCES, cflags=CFLAGS)
@@ -427,6 +535,23 @@ class TestLfPskReader(unittest.TestCase):
             headers=PSK_LOOP_HEADERS,
         )
         print(output, end="")
+
+    def test_weak_points(self):
+        output = compile_and_run(
+            WEAK_POINT,
+            sources=PSK_LOOP_SOURCES,
+            cflags=LOOP_CFLAGS,
+            headers=PSK_LOOP_HEADERS,
+        )
+        print(output, end="")
+
+    def test_stream(self):
+        compile_and_run(
+            STREAM,
+            sources=(READER + "lf_adc_stream.c",),
+            cflags=LOOP_CFLAGS,
+            headers=PSK_LOOP_HEADERS,
+        )
 
 
 if __name__ == "__main__":

@@ -37,9 +37,13 @@ void lf_frame_check_break(lf_frame_check_t *c, uint8_t stream);
 
 // Adds one bit to a stream. Returns true once enough frames have decoded to the same card, and writes p->data_size
 // bytes to data. Unless min_frames asks for more, two frames in a row are enough. Frames with gaps between them count
-// only if their distances, in repeats of the frame, have no common divisor. A card that decodes in exactly every second frame is therefore never reported.
-// Types of more than half LF_FRAME_MAX_BITS bits need two frames at any whole number of repeats. If min_frames is 3 or
-// more, a frame that decodes to another card starts the count again.
+// only if their distances, in repeats of the frame, have no common divisor. A card that decodes in exactly every second
+// frame is therefore never reported. Types of more than half LF_FRAME_MAX_BITS bits need two frames at any whole number
+// of repeats.
+// If min_frames is 3 or more, a frame that decodes to another card starts the count again. A card whose frame holds a
+// second valid frame, at another start or inverted, is then never reported.
+// Every bit calls decode() twice, or once for biphase. A slow decode() can make the reader too slow for the ADC, so it
+// should check the fixed bits first.
 bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *data);
 
 // How long to look for a card of this type, in ms. At least min_ms.

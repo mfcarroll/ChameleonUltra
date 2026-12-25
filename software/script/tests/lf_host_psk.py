@@ -108,6 +108,7 @@ static uint8_t point;
 static uint32_t now;
 
 static const antenna_t *tag;  // NULL: no tag
+static const antenna_t *weak_tag[4];  // what the points 24, 56, 88 and 120 show instead of the tag, if set
 static float no_tag[STEPS];
 static const antenna_t none = {no_tag, STEPS};
 static uint32_t tag_from;     // the tag starts in this cycle
@@ -134,9 +135,10 @@ static void play_batch(void) {
     nrf_saadc_value_t *buffer = buffers[next_buffer];
     next_buffer = !next_buffer;
     capture.point = point / 128.0;
+    const antenna_t *shown = point >= 24 && weak_tag[(point - 24) / 32] != NULL ? weak_tag[(point - 24) / 32] : tag;
     for (uint32_t i = 0; i < BATCH; i++, now++) {
         const bool present = tag != NULL && now >= tag_from;
-        buffer[i] = (nrf_saadc_value_t)sample_antenna(present ? tag : &none, &capture, now);
+        buffer[i] = (nrf_saadc_value_t)sample_antenna(present ? shown : &none, &capture, now);
     }
     if (lost_sample != 0 && random_below(lost_sample) == 0) {
         now++;

@@ -10,7 +10,6 @@
 // carrier's cycles, so these places stay the same for the whole read. If the signal crosses its middle there, the card
 // can't be read. The points below, in 62.5 ns ticks, are 45 degrees of the subcarrier apart. One of them is always
 // close enough to a peak to see 92 % of the subcarrier.
-// Take the strongest point, not the first one that reads. A weak point can give the same wrong card in every frame.
 static const uint8_t sample_points[] = {24, 56, 88, 120};
 #define POINT_COUNT (sizeof(sample_points) / sizeof(sample_points[0]))
 // How many samples decide how strong a point is
@@ -29,9 +28,29 @@ static void lost(void *demod) {
 // Starts over at another sample point. The ADC loses count of the carrier cycles, and the field stays on.
 static void start_at(lf_adc_stream_t *stream, const protocol *p, uint8_t point) {
     lf_adc_stream_stop();
-    lf_125khz_radio_saadc_phase_set(point);
+    lf_125khz_radio_saadc_phase_set(sample_points[point]);
     lf_psk_demod_start(stream->demod, p);
     lf_adc_stream_start(stream);
+}
+
+// Measures how strong the card is at every point. Returns false if the time ends first.
+static bool measure_points(lf_adc_stream_t *stream, const protocol *p, autotimer *timer, uint32_t end_ms,
+                           uint32_t *strength) {
+    const lf_psk_demod_t *demod = stream->demod;
+    uint8_t unused[LF_PROTOCOL_DATA_MAX];
+    for (uint8_t i = 0; i < POINT_COUNT; i++) {
+        start_at(stream, p, i);
+        // A lost batch sets demod->samples back to 0
+        while (demod->samples < POINT_SAMPLES) {
+            if (!NO_TIMEOUT_1MS(timer, end_ms)) {
+                return false;
+            }
+            bsp_wdt_feed();
+            lf_adc_stream_poll(stream, unused);
+        }
+        strength[i] = lf_psk_demod_strength(demod);
+    }
+    return true;
 }
 
 bool lf_psk_read(const protocol *p, uint8_t *data, uint32_t timeout_ms) {
@@ -44,32 +63,31 @@ bool lf_psk_read(const protocol *p, uint8_t *data, uint32_t timeout_ms) {
     start_lf_125khz_radio();
     bsp_delay_ms(FIELD_START_MS);
 
+    bool have_card = false;
     bool found = false;
+    uint8_t point = 0;
+    uint32_t strength[POINT_COUNT];
     autotimer *timer = bsp_obtain_timer(0);
-    // The tag may have moved, or it may have come later. So half the time goes to a second choice of the point.
-    for (uint8_t attempt = 1; !found && attempt <= 2; attempt++) {
-        const uint32_t end_ms = timeout_ms * attempt / 2;
-        uint8_t best_point = sample_points[0];
-        uint32_t best_strength = 0;
-        for (uint8_t i = 0; !found && i < POINT_COUNT; i++) {
-            start_at(&stream, p, sample_points[i]);
-            // A lost batch sets demod.samples back to 0
-            while (!found && demod.samples < POINT_SAMPLES && NO_TIMEOUT_1MS(timer, end_ms)) {
-                bsp_wdt_feed();
-                found = lf_adc_stream_poll(&stream, data);
-            }
-            const uint32_t strength = lf_psk_demod_strength(&demod);
-            if (strength > best_strength) {
-                best_strength = strength;
-                best_point = sample_points[i];
-            }
+    while (measure_points(&stream, p, timer, timeout_ms, strength)) {
+        uint8_t best = 0;
+        for (uint8_t i = 1; i < POINT_COUNT; i++) {
+            best = strength[i] > strength[best] ? i : best;
         }
-        if (!found) {
-            start_at(&stream, p, best_point);
+        // At a weak point, every frame can decode to the same wrong card, so equal frames prove nothing there. The point
+        // may be weak because the card came after it was chosen. So measure again with the card present, and accept the
+        // card only from a point that is about as strong as the best one.
+        if (have_card && strength[point] >= strength[best] / 4 * 3) {
+            found = true;
+            break;
         }
-        while (!found && NO_TIMEOUT_1MS(timer, end_ms)) {
+        // Read at the best point. If no card comes in half the time, measure again, because the card may have moved.
+        have_card = false;
+        point = best;
+        start_at(&stream, p, point);
+        const uint32_t read_end_ms = timer->time + timeout_ms / 2;
+        while (!have_card && NO_TIMEOUT_1MS(timer, read_end_ms) && NO_TIMEOUT_1MS(timer, timeout_ms)) {
             bsp_wdt_feed();
-            found = lf_adc_stream_poll(&stream, data);
+            have_card = lf_adc_stream_poll(&stream, data);
         }
     }
 

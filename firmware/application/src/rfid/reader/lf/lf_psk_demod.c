@@ -8,8 +8,6 @@
 #define BLOCK_BITS (64)
 // Most PSK types have no checksum, and in noise two wrong frames can agree. So wait for a third equal frame.
 #define MIN_FRAMES (3)
-// Keeps the strength of BLOCK_BITS bits of the longest type within 32 bits
-#define STRENGTH_DIVISOR (16)
 
 bool lf_psk_demod_supports(const protocol *p) {
     const lf_modulation_t *m = &p->mod;
@@ -63,7 +61,7 @@ static void choose_boundary(lf_psk_demod_t *d) {
         d->has_phase = false;
         lf_frame_check_break(&d->check, 0);
     }
-    // Old samples fade out
+    // Old samples fade out. This also keeps the totals within 32 bits.
     for (uint8_t i = 0; i < bit_cycles; i++) {
         d->strength[i] /= 2;
     }
@@ -98,7 +96,7 @@ bool lf_psk_demod_feed(lf_psk_demod_t *d, uint16_t sample, uint8_t *data) {
     const uint8_t at = d->at;
     d->sum += value - d->filtered[at];
     d->filtered[at] = (int16_t)value;
-    d->strength[at] += (uint32_t)abs(d->sum) / STRENGTH_DIVISOR;
+    d->strength[at] += (uint32_t)abs(d->sum);
     d->at++;
 
     const bool found = d->locked && at == d->boundary && end_bit(d, data);
