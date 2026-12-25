@@ -26,8 +26,8 @@ static uint8_t random_byte(void) {
 
 // What the type's own reader reports for a card that repeats this frame
 static bool read_card(const protocol *p, const lf_modulation_t *mod, const uint8_t *frame, uint8_t *data) {
-    static nrf_pwm_values_wave_form_t v[256];
-    lf_wave_t w = {.v = v, .cap = 256, .ticks_per_cycle = 1};
+    static nrf_pwm_values_wave_form_t v[1024];
+    lf_wave_t w = {.v = v, .cap = 1024, .ticks_per_cycle = 1};
     assert(lf_wave_render(mod, frame, &w));
     uint8_t *levels = lf_host_wave_levels(&w);
     void *codec = p->alloc();
@@ -162,6 +162,59 @@ int main(void) {
 """
 )
 
+PYRAMID = (
+    r"""
+#include <stdbool.h>
+#include "protocols/pyramid.h"
+
+// The reader gets one ADC sample per carrier cycle
+static bool play(const protocol *p, void *codec, const uint8_t *levels, uint32_t cycles) {
+    for (uint32_t t = 0; t < 3 * cycles; t++) {
+        if (p->decoder.feed(codec, levels[t % cycles] ? 3000 : 1000)) {
+            return true;
+        }
+    }
+    return false;
+}
+"""
+    + COMMON
+    + r"""
+// CRC-8/Maxim
+static uint8_t crc8(const uint8_t *data, uint8_t size) {
+    uint8_t crc = 0;
+    for (uint8_t i = 0; i < 8 * size; i++) {
+        const uint8_t bit = (crc ^ (data[i / 8] >> (i % 8))) & 1;
+        crc = (uint8_t)(crc >> 1 ^ (bit ? 0x8C : 0));
+    }
+    return crc;
+}
+
+int main(void) {
+    const lf_modulation_t mod = {
+        .modulation = LF_MODULATION_FSK, .bit_cycles = 50, .sub_div_0 = 8, .sub_div_1 = 10,
+        .flags = LF_MODF_FSK_EDGE_SET(LF_FSK_CEIL), .frame_bits = 128,
+    };
+    for (uint8_t round = 0; round < 20; round++) {
+        // The preamble, twelve bytes that each have odd parity, and a CRC that has it too
+        uint8_t card[16] = {0x00, 0x01, 0x01};
+        do {
+            for (uint8_t i = 3; i < 15; i++) {
+                card[i] = random_byte();
+                card[i] ^= !(__builtin_popcount(card[i]) & 1);
+            }
+            card[15] = crc8(card + 2, 13);
+        } while (!(__builtin_popcount(card[15]) & 1));
+        uint32_t blocks[5];
+        for (uint8_t i = 0; i < 4; i++) {
+            blocks[1 + i] = lf_bits_get(card, i * 32, 32);
+        }
+        check(&pyramid, &mod, card, blocks);
+    }
+    return 0;
+}
+"""
+)
+
 SOURCES = (
     "protocols/lf_protocol.c",
     "utils/lf_modulation.c",
@@ -178,6 +231,18 @@ class TestDecode(unittest.TestCase):
 
     def test_pac(self):
         compile_and_run(PAC, sources=("protocols/pac.c", *SOURCES), cflags=CFLAGS)
+
+    def test_pyramid(self):
+        compile_and_run(
+            PYRAMID,
+            sources=(
+                "protocols/pyramid.c",
+                "utils/circular_buffer.c",
+                "utils/fskdemod.c",
+                *SOURCES,
+            ),
+            cflags=CFLAGS,
+        )
 
 
 if __name__ == "__main__":

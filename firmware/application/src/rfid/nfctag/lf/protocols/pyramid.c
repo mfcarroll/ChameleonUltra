@@ -126,6 +126,20 @@ static uint8_t pyramid_crc8_maxim(const uint8_t *data, uint8_t len) {
     return crc;
 }
 
+// The same checks as pyramid_scan(), on a whole frame
+static bool pyramid_decode(const uint8_t *frame, uint8_t *data) {
+    if (frame[0] != 0x00 || frame[1] != 0x01 || frame[2] != 0x01 || pyramid_crc8_maxim(frame + 2, 13) != frame[15]) {
+        return false;
+    }
+    for (uint8_t i = 3; i < PYRAMID_DATA_SIZE; i++) {
+        if ((__builtin_popcount(frame[i]) & 1u) == 0u) {
+            return false;
+        }
+    }
+    memcpy(data, frame, PYRAMID_DATA_SIZE);
+    return true;
+}
+
 static void pyramid_reset_bits(pyramid_codec_t *d) {
     d->bit_len = 0;
 }
@@ -229,4 +243,5 @@ const protocol pyramid = {
         .start = (decoder_start)pyramid_decoder_start,
         .feed  = (decoder_feed)pyramid_decoder_feed,
     },
+    .decode = pyramid_decode,
 };
