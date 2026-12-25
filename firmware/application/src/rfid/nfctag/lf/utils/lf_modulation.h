@@ -1,0 +1,82 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "nrf_pwm.h"
+
+// The largest frame: seven T5577 data blocks
+#define LF_FRAME_MAX_BITS (224)
+#define LF_FRAME_MAX_BYTES (LF_FRAME_MAX_BITS / 8)
+
+typedef enum {
+    LF_MODULATION_ASK = 1,
+    LF_MODULATION_FSK = 2,
+    LF_MODULATION_PSK = 3,
+} lf_modulation_kind_t;
+
+typedef enum {
+    LF_ASK_NRZ = 0,         // one level per bit. T5577 direct
+    LF_ASK_MANCHESTER = 1,  // the level changes in the middle of every bit
+    LF_ASK_BIPHASE = 2,     // the level changes at the start of every bit, and in the middle of a 1
+} lf_ask_coding_t;
+
+typedef enum {
+    LF_PSK_1 = 1,  // the phase flips when the bit differs from the one before
+    LF_PSK_2 = 2,  // the phase flips at the start of every 1
+    LF_PSK_3 = 3,  // the phase flips when a 1 follows a 0
+} lf_psk_coding_t;
+
+// Where an FSK bit ends. Every rule uses whole subcarrier periods. The value 3 is free.
+typedef enum {
+    LF_FSK_NEAREST = 0,  // at the period edge nearest the bit boundary, counted from the frame's start
+    LF_FSK_CEIL = 1,     // at the first period edge at or past the boundary
+    LF_FSK_FIXED = 2,    // after bit_cycles / divisor periods, rounded to the nearest whole number
+} lf_fsk_edge_t;
+
+// ASK NRZ and Manchester: swaps the two levels. ASK biphase: the level changes in the middle of a 0 instead of a 1,
+// which is T5577 diphase. FSK: swaps the two divisors. PSK: starts at the other phase.
+#define LF_MODF_INVERT (0x01)
+// Writes the frame twice and carries the level or the phase over. A biphase frame with an odd number of level changes
+// needs this, and so does a PSK2 frame with an odd number of ones. Otherwise the repeat starts at the wrong level.
+#define LF_MODF_TWICE (0x02)
+// The T5577 sequence terminator. Reserved: lf_wave_render() refuses it.
+#define LF_MODF_TERMINATOR (0x04)
+// The FSK edge rule, in bits 4 and 5
+#define LF_MODF_FSK_EDGE_SHIFT (4)
+#define LF_MODF_FSK_EDGE(flags) ((lf_fsk_edge_t)(((flags) >> LF_MODF_FSK_EDGE_SHIFT) & 0x03))
+#define LF_MODF_FSK_EDGE_SET(edge) ((edge) << LF_MODF_FSK_EDGE_SHIFT)
+
+// How a frame goes on the air. One carrier cycle is 8 us at 125 kHz.
+typedef struct {
+    uint8_t modulation;   // lf_modulation_kind_t
+    uint8_t coding;       // lf_ask_coding_t or lf_psk_coding_t. 0 for FSK
+    uint8_t bit_cycles;   // carrier cycles per bit: 64 for RF/64
+    uint8_t sub_div_0;    // FSK: carrier cycles per subcarrier period in a 0. PSK: the same for every bit. ASK: 0
+    uint8_t sub_div_1;    // FSK: carrier cycles per subcarrier period in a 1. Otherwise 0
+    uint8_t flags;        // LF_MODF_*
+    uint16_t frame_bits;  // 1 to LF_FRAME_MAX_BITS
+} lf_modulation_t;
+
+_Static_assert(sizeof(lf_modulation_t) == 8, "lf_modulation_t has padding");
+
+typedef struct {
+    nrf_pwm_values_wave_form_t *v;  // in: where the entries go
+    uint16_t cap;                   // in: entries that fit in v
+    uint8_t ticks_per_cycle;        // in: PWM ticks per carrier cycle. 1 at a 125 kHz base clock, 8 at 1 MHz
+    bool allow_repeats;             // in: a PSK bit may be one entry that the PWM repeats
+    uint16_t n;                     // out: entries written
+    uint16_t repeats;               // out: extra plays of each entry
+} lf_wave_t;
+
+// Each function writes one frame's waveform. The frame holds frame_bits bits, starting at the most significant bit of
+// frame[0]. They return false if the description is invalid or the waveform doesn't fit.
+bool lf_mod_ask(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w);
+bool lf_mod_fsk(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w);
+bool lf_mod_psk(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w);
+
+// Calls the function above that matches m->modulation
+bool lf_wave_render(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w);
+
+// The ticks_per_cycle for this description: 8 for PSK, 1 for ASK and FSK
+uint8_t lf_wave_ticks_per_cycle(const lf_modulation_t *m);

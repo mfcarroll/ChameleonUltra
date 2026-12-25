@@ -6,6 +6,7 @@
 
 #include "nrf_pwm.h"
 #include "tag_base_type.h"
+#include "utils/lf_modulation.h"
 
 typedef void *(*codec_alloc)(void);
 typedef void (*codec_free)(void* codec);
@@ -21,6 +22,15 @@ typedef struct {
     decoder_feed feed;
 } decoder_t;
 
+// Turns slot data into one frame, most significant bit first. The caller passes LF_FRAME_MAX_BYTES bytes of zeros.
+// Returns false if the data isn't valid for this type.
+typedef bool (*lf_encode_t)(const uint8_t *data, uint8_t *frame);
+// Turns one frame, aligned at its first bit, into slot data. Returns false if the frame isn't this type or a check
+// fails. lf_protocol_search() calls it for every rotation and both polarities, so check every fixed bit and checksum.
+typedef bool (*lf_decode_t)(const uint8_t *frame, uint8_t *data);
+// Fills in the air description from the slot data, for a type whose air format depends on its data
+typedef bool (*lf_describe_t)(const uint8_t *data, lf_modulation_t *mod);
+
 typedef struct {
     tag_specific_type_t tag_type;
     const size_t data_size;
@@ -29,4 +39,30 @@ typedef struct {
     codec_get_data get_data;
     decoder_t decoder;
     modulator modulator;
+
+    // The fields below are for thin codecs. An entry with `encode` set needs no `modulator`.
+    lf_modulation_t mod;
+    lf_encode_t encode;
+    lf_decode_t decode;
+    lf_describe_t describe;       // NULL if `mod` always applies
+    const uint8_t *factory_data;  // data_size bytes for a new slot
+    uint32_t t55xx_block0;        // 0: derived from `mod`. Never includes the password bit
+    uint8_t emu_flags;            // LF_EMU_*. 0 for now
 } protocol;
+
+// The thin codec in lf_protocol_list.h with this type, or NULL
+const protocol *lf_protocol_find(tag_specific_type_t type);
+
+// Writes block 0 and the frame, 32 bits to a block. blks needs room for 8 blocks. Returns the number of blocks, or 0 if
+// this data can't go on a T5577.
+uint8_t lf_protocol_t55xx_blocks(const protocol *p, const uint8_t *data, uint32_t *blks);
+
+// Block 0 for this description, without the password bit. Returns 0 if a T5577 can't produce it.
+uint32_t lf_modulation_to_t55xx(const lf_modulation_t *m);
+
+// The reverse of lf_modulation_to_t55xx(). Returns false if block 0 asks for something the modulators can't play.
+bool lf_modulation_from_t55xx(uint32_t block0, lf_modulation_t *m);
+
+// Looks for one frame in a window of demodulated bits, at every start position and in both polarities. The window needs
+// at least one whole frame.
+bool lf_protocol_search(const protocol *p, const uint8_t *bits, uint16_t nbits, uint8_t *data);
