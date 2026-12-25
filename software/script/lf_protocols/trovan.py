@@ -12,8 +12,8 @@ ID_MAX = 0x7FFFFFFFFF
 
 
 def parse_id(text: str) -> bytes:
-    """Return the slot data of an ID, with dashes or spaces between its digits or without"""
-    digits = text.replace("-", "").replace(" ", "")
+    """Return the slot data of an ID, with or without dashes between its digits"""
+    digits = text.replace("-", "")
     if not re.fullmatch("[0-9A-Fa-f]{10}", digits):
         raise ArgsParserError("The ID must be 10 hex digits")
     if int(digits, 16) > ID_MAX:
@@ -29,12 +29,14 @@ class Trovan(LFProtocol):
     def add_card_args(self, parser: argparse.ArgumentParser):
         parser.add_argument(
             "--id",
+            nargs="+",
             metavar="<hex>",
             help="Animal ID, 10 hex digits, with or without dashes (00-1234-5678)",
         )
 
     def card_from_args(self, args: argparse.Namespace) -> Union[bytes, None]:
-        return None if args.id is None else parse_id(args.id)
+        # The CLI splits a command at every space, also inside quotes
+        return None if args.id is None else parse_id("".join(args.id))
 
     def describe_card(self, card_data: bytes) -> list[tuple[str, str]]:
         if len(card_data) != 5 or card_data[0] & 0x80:
