@@ -259,6 +259,12 @@ static bool weak_decode(const uint8_t *frame, uint8_t *data) {
     return true;
 }
 
+static bool describe_short(const uint8_t *data, lf_modulation_t *mod) {
+    (void)data;
+    mod->frame_bits = 40;
+    return true;
+}
+
 static protocol weak_type(size_t data_size) {
     const protocol p = {
         .data_size = data_size,
@@ -308,6 +314,21 @@ int main(void) {
         const bool near = gap <= 2 || (gap >= 6 && gap <= 10) || gap >= 62;
         assert((feed_frame(&c, good, data) == 64) == near);
     }
+    // Several repeats of the longer card must not add up to one either. 72 bits is Proxmark3's repeat.
+    for (uint16_t gap = 11; gap < 62; gap++) {
+        lf_frame_check_start(&c, &p);
+        for (uint8_t i = 0; i < 12; i++) {
+            assert(!feed_frame(&c, good, data));
+            c.cycles += gap * 32;
+        }
+    }
+    // The card's own length counts, if describe() says that it is shorter
+    protocol short_card = p;
+    short_card.describe = describe_short;
+    lf_frame_check_start(&c, &short_card);
+    assert(!feed_frame(&c, good, data));
+    c.cycles -= 24 * 32;
+    assert(feed_frame(&c, good, data) == 64);
     // With the terminator, each frame comes 4 bits later. Some cards of these types don't send it.
     protocol term = p;
     term.mod.flags = LF_MODF_TERMINATOR;

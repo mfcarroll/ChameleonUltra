@@ -1,5 +1,6 @@
 #include "lf_frame_check.h"
 
+#include <stddef.h>
 #include <string.h>
 
 #include "utils/lf_bits.h"
@@ -16,9 +17,9 @@
 #define CARRIER_CYCLES_PER_MS (125)
 
 // The longest time from one frame to the next, in carrier cycles
-static uint32_t frame_cycles(const protocol *p) {
-    const uint16_t extra_bits = (p->mod.flags & LF_MODF_TERMINATOR) ? LF_TERMINATOR_BITS : 0;
-    return (uint32_t)(p->mod.frame_bits + extra_bits) * p->mod.bit_cycles;
+static uint32_t frame_cycles(const lf_modulation_t *m) {
+    const uint16_t extra_bits = (m->flags & LF_MODF_TERMINATOR) ? LF_TERMINATOR_BITS : 0;
+    return (uint32_t)(m->frame_bits + extra_bits) * m->bit_cycles;
 }
 
 // Whether `cycles` is close to one or more times `period`
@@ -48,15 +49,19 @@ static void push(lf_frame_stream_t *s, uint16_t frame_bits, bool bit) {
     }
 }
 
-// Whether two frames of this type can be `apart` carrier cycles apart
-static bool can_repeat(const protocol *p, uint32_t apart) {
-    const lf_modulation_t *m = &p->mod;
+// Whether two frames of this card can be `apart` carrier cycles apart
+static bool can_repeat(const protocol *p, const uint8_t *card, uint32_t apart) {
+    lf_modulation_t described = p->mod;
+    if (p->describe != NULL && !p->describe(card, &described)) {
+        return false;
+    }
+    const lf_modulation_t *m = &described;
     const uint32_t slack = (uint32_t)FRAME_SLACK_BITS * m->bit_cycles;
     const bool manchester = m->modulation == LF_MODULATION_ASK && m->coding == LF_ASK_MANCHESTER;
     const uint32_t silence = manchester ? PM3_SILENCE_BITS * m->bit_cycles : 0;
     // A type with the T5577 terminator can also be on a card that doesn't send it
     const uint32_t without_terminator = (uint32_t)m->frame_bits * m->bit_cycles;
-    const uint32_t with_terminator = frame_cycles(p);
+    const uint32_t with_terminator = frame_cycles(m);
     return is_multiple(apart, without_terminator, slack) || is_multiple(apart, with_terminator, slack) ||
            is_multiple(apart, without_terminator + silence, slack) ||
            is_multiple(apart, with_terminator + silence, slack);
@@ -68,7 +73,7 @@ static bool confirmed(const lf_frame_check_t *c, const uint8_t *card) {
     for (uint8_t i = 0; i < LF_FRAME_STREAMS; i++) {
         const lf_frame_stream_t *s = &c->stream[i];
         if (s->has_candidate && memcmp(s->candidate, card, c->p->data_size) == 0 &&
-                can_repeat(c->p, c->cycles - s->candidate_cycles)) {
+                can_repeat(c->p, card, c->cycles - s->candidate_cycles)) {
             return true;
         }
     }
@@ -89,9 +94,11 @@ bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *
         memcpy(data, card, c->p->data_size);
         return true;
     }
-    // Keep the older candidate for a while. Bits that decode to a second card in every frame would otherwise replace the
-    // first one each time, and neither would be confirmed.
-    if (!s->has_candidate || c->cycles - s->candidate_cycles > CANDIDATE_FRAMES * frame_cycles(c->p)) {
+    // Keep an older candidate that is another card for a while. Bits that decode to a second card in every frame would
+    // otherwise replace the first one each time, and neither would be confirmed. The same card at a distance that
+    // confirmed() refused starts over. If it didn't, several repeats of a longer card could add up to a distance that fits.
+    if (!s->has_candidate || memcmp(s->candidate, card, c->p->data_size) == 0 ||
+            c->cycles - s->candidate_cycles > CANDIDATE_FRAMES * frame_cycles(&c->p->mod)) {
         memcpy(s->candidate, card, c->p->data_size);
         s->candidate_cycles = c->cycles;
         s->has_candidate = true;
@@ -100,6 +107,6 @@ bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *
 }
 
 uint32_t lf_frame_timeout_ms(const protocol *p, uint32_t min_ms) {
-    const uint32_t ms = TIMEOUT_FRAMES * frame_cycles(p) / CARRIER_CYCLES_PER_MS;
+    const uint32_t ms = TIMEOUT_FRAMES * frame_cycles(&p->mod) / CARRIER_CYCLES_PER_MS;
     return ms > min_ms ? ms : min_ms;
 }
