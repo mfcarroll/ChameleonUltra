@@ -20,7 +20,7 @@ LF_PROTOCOL(gallagher)
 // 130, G-Prox II, also sold as Guardall
 LF_PROTOCOL(gproxii)
 // 140, InstaFob
-// LF_PROTOCOL(instafob)
+LF_PROTOCOL(instafob)
 // 160, Presco
 // LF_PROTOCOL(presco)
 // 165, Visa2000

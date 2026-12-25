@@ -50,7 +50,7 @@ typedef enum {
     // G-Prox II, also sold as Guardall
     TAG_TYPE_GPROXII = 130,
     // InstaFob
-    // TAG_TYPE_INSTAFOB = 140,
+    TAG_TYPE_INSTAFOB = 140,
     // PAC/Stanley
     TAG_TYPE_PAC = 150,
     // Presco
