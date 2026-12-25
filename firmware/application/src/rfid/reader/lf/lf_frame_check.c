@@ -41,6 +41,7 @@ static uint32_t greatest_common_divisor(uint32_t a, uint32_t b) {
 void lf_frame_check_start(lf_frame_check_t *c, const protocol *p) {
     memset(c, 0, sizeof(*c));
     c->p = p;
+    c->min_frames = 2;
 }
 
 void lf_frame_check_break(lf_frame_check_t *c, uint8_t stream) {
@@ -118,7 +119,7 @@ bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *
     // which comes again after two EM410x repeats, never after one. So accept two frames in a row, or more frames whose
     // distances have no common divisor.
     for (uint8_t i = 0; i < LF_FRAME_STREAMS; i++) {
-        if (repeats_between(c, &c->stream[i], card) == 1) {
+        if (repeats_between(c, &c->stream[i], card) == 1 && c->stream[i].candidate_frames + 1 >= c->min_frames) {
             memcpy(data, card, c->p->data_size);
             return true;
         }
@@ -129,7 +130,9 @@ bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *
     // distance that fits.
     if (!s->has_candidate || memcmp(s->candidate, card, c->p->data_size) == 0 ||
             c->cycles - s->candidate_cycles > CANDIDATE_FRAMES * frame_cycles(&c->p->mod)) {
-        s->candidate_repeats = (uint16_t)repeats_between(c, s, card);
+        const uint32_t repeats = repeats_between(c, s, card);
+        s->candidate_frames = repeats == 0 ? 1 : s->candidate_frames < UINT8_MAX ? s->candidate_frames + 1 : UINT8_MAX;
+        s->candidate_repeats = (uint16_t)repeats;
         memcpy(s->candidate, card, c->p->data_size);
         s->candidate_cycles = c->cycles;
         s->has_candidate = true;

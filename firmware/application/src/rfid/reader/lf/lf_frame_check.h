@@ -16,6 +16,7 @@ typedef struct {
     uint8_t bits[LF_FRAME_MAX_BYTES];  // the newest frame_bits bits, packed like a frame
     uint16_t count;                    // valid bits, up to frame_bits
     bool has_candidate;
+    uint8_t candidate_frames;                 // frames that decoded to the candidate, up to 255
     uint16_t candidate_repeats;               // greatest common divisor of the repeats between frames. 0 for one frame
     uint32_t candidate_cycles;                // lf_frame_check_t.cycles when the candidate was last decoded
     uint8_t candidate[LF_PROTOCOL_DATA_MAX];  // a card that one frame decoded to
@@ -24,6 +25,7 @@ typedef struct {
 typedef struct {
     const protocol *p;
     uint32_t cycles;  // carrier cycles since the read started. The demodulator adds to it
+    uint8_t min_frames;  // equal frames that a card needs. lf_frame_check_start() sets 2, and fewer has no effect
     lf_frame_stream_t stream[LF_FRAME_STREAMS];
 } lf_frame_check_t;
 
@@ -34,8 +36,8 @@ void lf_frame_check_start(lf_frame_check_t *c, const protocol *p);
 void lf_frame_check_break(lf_frame_check_t *c, uint8_t stream);
 
 // Adds one bit to a stream. Returns true once enough frames have decoded to the same card, and writes p->data_size
-// bytes to data. Two frames in a row are enough. Frames with gaps between them count only if their distances, in repeats
-// of the frame, have no common divisor. A card that decodes in exactly every second frame is therefore never reported.
+// bytes to data. Unless min_frames asks for more, two frames in a row are enough. Frames with gaps between them count
+// only if their distances, in repeats of the frame, have no common divisor. A card that decodes in exactly every second frame is therefore never reported.
 // Types of more than half LF_FRAME_MAX_BITS bits need two frames at any whole number of repeats.
 bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *data);
 
