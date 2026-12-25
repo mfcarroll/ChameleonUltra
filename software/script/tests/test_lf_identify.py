@@ -93,12 +93,13 @@ int main(int argc, char **argv) {
         for (uint8_t i = 0; (p = lf_protocol_at(i)) != NULL; i++) {
             uint8_t data[LF_PROTOCOL_DATA_MAX + 1];
             memset(data, 0x5A, sizeof(data));
-            const bool found = lf_protocol_identify(p, &mod, frame, data);
+            uint8_t differences;
+            const bool found = lf_protocol_identify(p, &mod, frame, data, &differences);
             assert(data[found ? p->data_size : 0] == 0x5A);  // it writes data_size bytes, or none
             if (found) {
                 printf("%d ", p->tag_type);
                 print_hex(data, p->data_size);
-                printf(" ");
+                printf(" %d ", differences);
             }
         }
         printf("\n");
@@ -116,15 +117,24 @@ def run(args=(), stdin=None):
     ).splitlines()
 
 
-def identify(records):
-    """A list of {type number: card data as hex} for the records"""
+def identify_signals(records):
+    """A list of {type number: (card data as hex, differences)} for the records"""
     lines = run(stdin="\n".join(record.hex() for record in records) + "\n")
     assert len(lines) == len(records)
     found = []
     for line in lines:
         fields = line.split()
-        found.append(dict(zip(map(int, fields[::2]), fields[1::2])))
+        matches = zip(map(int, fields[::3]), fields[1::3], map(int, fields[2::3]))
+        found.append({number: (data, flags) for number, data, flags in matches})
     return found
+
+
+def identify(records):
+    """A list of {type number: card data as hex} for the records"""
+    return [
+        {number: data for number, (data, _) in matches.items()}
+        for matches in identify_signals(records)
+    ]
 
 
 class FakeDevice:
@@ -157,6 +167,20 @@ class TestIdentify(unittest.TestCase):
         found = identify([lf_raw.record_from_t55xx(b) for _, _, b in self.cards])
         for (number, data, _), matches in zip(self.cards, found):
             self.assertEqual(data, matches.get(number), TagSpecificType(number))
+
+    def test_only_a_terminator_differs(self):
+        """Every type here plays its own T55x7 clone's signal, except for the terminator."""
+        records, expected = [], []
+        for number, data, blocks in self.cards:
+            records.append(lf_raw.record_from_t55xx(blocks))
+            expected.append((number, (data, 0)))
+            if blocks[0] & 0x08 and not blocks[0] & 0x20000:
+                blocks = [blocks[0] ^ 0x08, *blocks[1:]]
+                records.append(lf_raw.record_from_t55xx(blocks))
+                expected.append((number, (data, lf_raw.TERMINATOR)))
+        self.assertIn(lf_raw.TERMINATOR, [match[1] for _, match in expected])
+        for (number, match), matches in zip(expected, identify_signals(records)):
+            self.assertEqual(match, matches.get(number), TagSpecificType(number))
 
     def test_frame_can_start_anywhere(self):
         rng = random.Random(2)
@@ -215,7 +239,7 @@ class TestIdentify(unittest.TestCase):
     def test_command(self):
         record = lf_raw.record_from_t55xx([0x00148040, 0xFFEFB4DD, 0xFBDF4620])
         card = bytes.fromhex("DEADBEEF88")
-        answer = struct.pack("!H?B", TagSpecificType.EM410X, False, 5) + card
+        answer = struct.pack("!HBB", TagSpecificType.EM410X, 0, 5) + card
         slot = {
             Command.LF_PROTOCOL_GET_EMU_DATA: (Status.SUCCESS, record),
             Command.LF_RAW_IDENTIFY: (Status.SUCCESS, answer),
@@ -226,7 +250,7 @@ class TestIdentify(unittest.TestCase):
         self.assertEqual([get, ask], requests)
         self.assertIn("EM410X", output)
         self.assertIn("DEADBEEF88", output)
-        self.assertNotIn("terminator", output)
+        self.assertNotIn("Not the same signal", output)
         blocks = ["--blocks", "00148040,FFEFB4DD,FBDF4620"]
         requests, _ = self.run_cli(blocks, slot)
         self.assertEqual([ask], requests)
@@ -248,19 +272,39 @@ class TestIdentify(unittest.TestCase):
                 )
             self.assertEqual([get, ask], self.device.requests)
 
-        # A type that this client doesn't know, and a terminator on one side
-        other = struct.pack("!H?B", 998, True, 1) + b"\xab"
+        # A type that this client doesn't know
+        other = struct.pack("!HBB", 998, 0, 1) + b"\xab"
         _, output = self.run_cli(
             [], {**slot, Command.LF_RAW_IDENTIFY: (Status.SUCCESS, other)}
         )
         self.assertIn("998", output)
-        self.assertIn("terminator", output)
+
+    def test_command_reports_another_signal(self):
+        record = lf_raw.record_from_t55xx([0x00148040, 0xFFEFB4DD, 0xFBDF4620])
+        texts = ("sequence terminator", "two signal levels", "difference 0x80")
+        for differences, expected in (
+            (0, ()),
+            (lf_raw.TERMINATOR, texts[:1]),
+            (lf_raw.INVERT, texts[1:2]),
+            (lf_raw.TERMINATOR | lf_raw.INVERT | 0x80, texts),
+        ):
+            answer = struct.pack("!HBB", TagSpecificType.EM410X, differences, 5)
+            answers = {
+                Command.LF_PROTOCOL_GET_EMU_DATA: (Status.SUCCESS, record),
+                Command.LF_RAW_IDENTIFY: (Status.SUCCESS, answer + b"\x01" * 5),
+            }
+            for argv in ([], ["--convert"]):
+                with self.subTest(differences=differences, argv=argv):
+                    _, output = self.run_cli(argv, answers)
+                    self.assertEqual(len(expected), output.count("Not the same signal"))
+                    for text in expected:
+                        self.assertIn(text, output)
 
     def test_failed_convert_restores_the_raw_card(self):
         """Only the new card is refused, so the restore works, and the command must still fail."""
         record = lf_raw.record_from_t55xx([0x00148040, 0xFFEFB4DD, 0xFBDF4620])
         card = b"\x01" * 5
-        answer = struct.pack("!H?B", TagSpecificType.EM410X, False, 5) + card
+        answer = struct.pack("!HBB", TagSpecificType.EM410X, 0, 5) + card
         refused = (Command.LF_PROTOCOL_SET_EMU_DATA, b"\x00\x64" + card)
         with self.assertRaises(UnexpectedResponseError):
             self.run_cli(

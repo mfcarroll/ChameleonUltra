@@ -90,8 +90,12 @@ bool lf_modulation_from_t55xx(uint32_t block0, lf_modulation_t *m);
 const protocol *lf_protocol_at(uint8_t index);
 
 // Whether a frame that plays in a loop with this air format is a card of type p. `data` then gets the card, and playing
-// it as type p sends the same bits. A sequence terminator may differ. `frame` has mod->frame_bits bits.
-bool lf_protocol_identify(const protocol *p, const lf_modulation_t *mod, const uint8_t *frame, uint8_t *data);
+// it as type p sends the same bits. `frame` has mod->frame_bits bits.
+// The signal can still differ, and `differences` gets the flags that say how. LF_MODF_INVERT means that the two levels
+// are swapped. Any other flag, such as LF_MODF_TERMINATOR, is one that only one of the two has. The FSK edge rule isn't
+// reported.
+bool lf_protocol_identify(const protocol *p, const lf_modulation_t *mod, const uint8_t *frame, uint8_t *data,
+                          uint8_t *differences);
 
 // Looks for one frame in a window of nbits demodulated bits, at every start position and in both polarities. The bits
 // are packed like a frame. A window of twice the frame's length always holds a whole frame.

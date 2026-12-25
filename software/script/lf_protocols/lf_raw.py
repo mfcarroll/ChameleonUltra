@@ -78,6 +78,19 @@ class Modulation(NamedTuple):
         return f"{name}, RF/{self.bit_cycles}, {self.frame_bits} bits"
 
 
+def describe_differences(flags: int) -> list[str]:
+    """How a card type's signal differs from the raw record's, from an answer to LF_RAW_IDENTIFY"""
+    texts = {
+        TERMINATOR: "only one of the raw card and this type has a sequence terminator",
+        INVERT: "this type swaps the raw card's two signal levels",
+    }
+    known = [text for flag, text in texts.items() if flags & flag]
+    unknown = flags & ~sum(texts)
+    if unknown:
+        known.append(f"this client doesn't know the difference 0x{unknown:02X}")
+    return known
+
+
 def is_extended(block0: int) -> bool:
     """Whether block 0 turns on extended mode, which also needs a master key of 6 or 9"""
     return bool(block0 & X_MODE) and block0 >> 28 in (6, 9)
