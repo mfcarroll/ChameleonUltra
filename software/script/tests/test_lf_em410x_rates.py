@@ -75,8 +75,10 @@ int main(int argc, char **argv) {
     const lf_wave_t w = {.v = seq->values.p_wave_form, .n = 64, .ticks_per_cycle = 1};
     assert(lf_host_wave_matches(mod, &w, frame));
 
-    // Every start position in both polarities. Only the true one may pass.
+    // Every start position in both polarities. Only the true one may pass, and never the ID 0.
     const uint8_t untouched[5] = {1, 2, 3, 4, 5};
+    const uint8_t zeros[5] = {0};
+    const bool valid = memcmp(data, zeros, sizeof(data)) != 0;
     uint8_t back[5];
     for (uint16_t shift = 0; shift < 64; shift++) {
         for (int invert = 0; invert < 2; invert++) {
@@ -85,7 +87,7 @@ int main(int argc, char **argv) {
             for (uint16_t i = 0; i < 64; i++) {
                 lf_bit_set(turned, i, lf_bit_get(frame, (i + shift) % 64) != invert);
             }
-            const bool aligned = shift == 0 && !invert;
+            const bool aligned = shift == 0 && !invert && valid;
             assert(p->decode(turned, back) == aligned);
             assert(memcmp(back, aligned ? data : untouched, sizeof(back)) == 0);
         }
