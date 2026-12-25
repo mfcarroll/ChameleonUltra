@@ -210,6 +210,10 @@ const nrf_pwm_sequence_t *lf_protocol_render(int32_t trim_ppm10, uint8_t *ticks_
     return lf_wave_sequence(w.n, w.repeats);
 }
 
+const lf_modulation_t *lf_protocol_loaded(void) {
+    return &m_loaded.mod;
+}
+
 uint8_t lf_protocol_t55xx_blocks(const protocol *p, const uint8_t *data, uint32_t *blks) {
     lf_modulation_t mod;
     uint8_t frame[LF_FRAME_MAX_BYTES];

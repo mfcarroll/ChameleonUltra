@@ -1,0 +1,192 @@
+#include "lf_emu_trim.h"
+
+#include <math.h>
+#include <string.h>
+
+#include "lf_carrier_look.h"
+#include "lf_emu_options.h"
+#include "protocols/protocols.h"
+
+// A look's error is about 2000 ppm over its ripple, rms, and at best 1 ppm. A PSK card that plays 5 ppm off fades after
+// about half a second, so one look is good enough in a strong field only. In a weak one, looks have to be averaged.
+// Every estimate therefore has a weight, 1 / (its rms error in ppm)^2. Averaging adds the weights.
+#define LOOK_ERROR_COUNTS (2000.0f)
+// An average gets no heavier than one perfect look, so that it follows a carrier that drifts
+#define MAX_WEIGHT (1.0f)
+// Good enough to stop measuring and to store: 2 ppm rms
+#define GOOD_WEIGHT (0.25f)
+// Two estimates are the same reader's if they differ by at most this many times their combined rms error
+#define SAME_READER_ERRORS (3.0f)
+// Looks at less ripple than this only count in their own field
+#define STRONG_RIPPLE (400u)
+// The stored value changes if the reader is further from it than this
+#define STORE_PPM (5.0f)
+// The bursts of about 0.5 s that a look follows, until the estimate is good: each of the first 8, then every tenth
+#define LOOK_EVERY_BURST (8u)
+#define LOOK_LATER_BURSTS (10u)
+
+typedef struct {
+    float ppm;
+    float weight;  // 0: no estimate
+    uint8_t n;     // looks in it. The stored value counts as one
+} estimate_t;
+
+static struct {
+    uint8_t slot;
+    bool active;
+    bool look_first;   // the first frame waits for a look, even if the reader is known
+    bool settled;      // no more looks in this field
+    uint16_t bursts;   // in this field
+    estimate_t known;  // from strong looks, in this field and before, or the stored value
+    estimate_t weak;   // from this field's weak looks
+    lf_emu_trim_status_t status;
+} m_trim;
+
+static bool same_reader(const estimate_t *a, const estimate_t *b) {
+    if (a->weight == 0.0f || b->weight == 0.0f) {
+        return false;
+    }
+    return fabsf(a->ppm - b->ppm) <= SAME_READER_ERRORS * sqrtf(1.0f / a->weight + 1.0f / b->weight);
+}
+
+static void average_in(estimate_t *to, const estimate_t *from) {
+    const float sum = to->weight + from->weight;
+    if (sum == 0.0f) {
+        return;
+    }
+    to->ppm = (to->ppm * to->weight + from->ppm * from->weight) / sum;
+    to->weight = sum > MAX_WEIGHT ? MAX_WEIGHT : sum;
+    to->n = to->n > UINT8_MAX - from->n ? UINT8_MAX : to->n + from->n;
+}
+
+static estimate_t stored_estimate(void) {
+    const lf_emu_slot_options_t options = lf_emu_options_get(m_trim.slot);
+    if (!(options.flags & LF_EMU_LEARNED_VALID)) {
+        return (estimate_t) {0};
+    }
+    return (estimate_t) {.ppm = options.learned_ppm, .weight = GOOD_WEIGHT, .n = 1};
+}
+
+static void set_trim(const estimate_t *e) {
+    m_trim.status.trim_ppm10 = e->weight > 0.0f ? (int32_t)lroundf(e->ppm * 10.0f) : 0;
+}
+
+// Takes a long look. A refused one leaves the trim as it is.
+static void look(void) {
+    lf_carrier_result_t r;
+    m_trim.status.looks++;
+    if (!lf_carrier_look(&r) || r.status != LF_CARRIER_OK) {
+        m_trim.status.refused++;
+        return;
+    }
+    const float accuracy = (float)r.ripple / LOOK_ERROR_COUNTS;
+    const estimate_t now = {
+        .ppm = (float)r.ppm10 / 10.0f,
+        .weight = accuracy < 1.0f ? accuracy * accuracy : MAX_WEIGHT,
+        .n = 1,
+    };
+    if (r.ripple >= STRONG_RIPPLE) {
+        if (!same_reader(&m_trim.known, &now)) {
+            // Another reader, or a wrong look, now or before. The stored value decides between the last two.
+            const estimate_t stored = stored_estimate();
+            m_trim.known = same_reader(&stored, &now) ? stored : (estimate_t) {0};
+        }
+        average_in(&m_trim.known, &now);
+        set_trim(&m_trim.known);
+        m_trim.settled = m_trim.known.n >= 2 && m_trim.known.weight >= GOOD_WEIGHT;
+    } else {
+        if (!same_reader(&m_trim.weak, &now)) {
+            m_trim.weak = (estimate_t) {0};
+        }
+        average_in(&m_trim.weak, &now);
+        estimate_t best = m_trim.weak;
+        if (same_reader(&m_trim.known, &m_trim.weak)) {
+            average_in(&best, &m_trim.known);
+        }
+        set_trim(&best);
+        m_trim.settled = m_trim.weak.n >= 2 && best.weight >= GOOD_WEIGHT;
+    }
+}
+
+bool lf_emu_mode_supported(uint8_t mode) {
+    return mode <= LF_EMU_MODE_TRIM;
+}
+
+bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t *mod, lf_emu_plan_t *plan) {
+    memset(&m_trim, 0, sizeof(m_trim));
+    m_trim.slot = slot;
+    m_trim.status.mode = LF_EMU_MODE_STOCK;
+    const uint8_t mode = lf_emu_options_get(slot).mode;
+    const bool wanted = mode == LF_EMU_MODE_TRIM || (mode == LF_EMU_MODE_DEFAULT && (emu_flags & LF_EMU_TRIM));
+    // At 134.2 kHz the carrier's harmonics fold onto its own line for common readers, and a look there can be over
+    // 100 ppm off. lf_carrier.h has the ranges.
+    if (!wanted || mod == NULL || (mod->flags & LF_MODF_CARRIER_134)) {
+        return false;
+    }
+    m_trim.active = true;
+    m_trim.status.mode = LF_EMU_MODE_TRIM;
+    // The short check lets a reader up to 75 ppm away pass, and PSK reads already fail at half of that
+    m_trim.look_first = mod->modulation == LF_MODULATION_PSK;
+    m_trim.known = stored_estimate();
+    set_trim(&m_trim.known);
+    plan->trim_ppm10 = m_trim.status.trim_ppm10;
+    return true;
+}
+
+bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
+    if (!m_trim.active) {
+        return false;
+    }
+    const int32_t rendered = m_trim.status.trim_ppm10;
+    m_trim.status.fields++;
+    m_trim.bursts = 0;
+    m_trim.settled = false;
+    m_trim.weak = (estimate_t) {0};
+    set_trim(&m_trim.known);
+
+    bool differs = false;
+    if (m_trim.look_first || m_trim.known.weight < GOOD_WEIGHT) {
+        look();
+    } else {
+        m_trim.status.checks++;
+        // If the check can't run, a look can't either, and the known reader is the best guess
+        if (lf_carrier_check(m_trim.status.trim_ppm10, &differs) && differs) {
+            m_trim.status.differed++;
+            look();
+        }
+    }
+    plan->trim_ppm10 = m_trim.status.trim_ppm10;
+    return plan->trim_ppm10 != rendered;
+}
+
+bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan) {
+    if (!m_trim.active || m_trim.settled) {
+        return false;
+    }
+    m_trim.bursts++;
+    if (m_trim.bursts > LOOK_EVERY_BURST && m_trim.bursts % LOOK_LATER_BURSTS != 0) {
+        return false;
+    }
+    const int32_t rendered = m_trim.status.trim_ppm10;
+    look();
+    plan->trim_ppm10 = m_trim.status.trim_ppm10;
+    return plan->trim_ppm10 != rendered;
+}
+
+void lf_emu_trim_on_field_lost(void) {
+    // One look isn't safe to store: a field that comes or goes during a look can give a wrong answer
+    if (!m_trim.active || m_trim.known.n < 2 || m_trim.known.weight < GOOD_WEIGHT) {
+        return;
+    }
+    lf_emu_slot_options_t options = lf_emu_options_get(m_trim.slot);
+    if ((options.flags & LF_EMU_LEARNED_VALID) && fabsf(m_trim.known.ppm - options.learned_ppm) <= STORE_PPM) {
+        return;
+    }
+    options.flags |= LF_EMU_LEARNED_VALID;
+    options.learned_ppm = (int16_t)lroundf(m_trim.known.ppm);
+    lf_emu_options_set(m_trim.slot, options);
+}
+
+void lf_emu_trim_status(lf_emu_trim_status_t *s) {
+    *s = m_trim.status;
+}

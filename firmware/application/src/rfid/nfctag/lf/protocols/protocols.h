@@ -35,7 +35,8 @@ typedef bool (*lf_decode_t)(const uint8_t *frame, uint8_t *data);
 // Fills in the air description from the slot data, for a type whose air format depends on its data
 typedef bool (*lf_describe_t)(const uint8_t *data, lf_modulation_t *mod);
 
-// emu_flags: what a type's emulation does unless the slot's options say otherwise. No type sets one yet.
+// emu_flags: what a type's emulation does unless the slot's options say otherwise. No type sets one yet, and only
+// LF_EMU_TRIM does anything.
 #define LF_EMU_TRIM (0x01)   // match the reader's carrier frequency
 #define LF_EMU_DRIVE (0x02)  // drive the antenna. Ultra only
 #define LF_EMU_AUTO (0x04)   // pick by what the reader does
@@ -75,6 +76,9 @@ const nrf_pwm_sequence_t *lf_protocol_load(const protocol *p, const uint8_t *dat
 // Stop the PWM first. Call this only while the slot still plays that thin codec. After lf_tag_data_clear() or a load of
 // another kind of type, it would play the earlier card.
 const nrf_pwm_sequence_t *lf_protocol_render(int32_t trim_ppm10, uint8_t *ticks_per_cycle);
+
+// The air description of the last successful lf_protocol_load(). frame_bits is 0 before the first one.
+const lf_modulation_t *lf_protocol_loaded(void);
 
 // Writes block 0 and the frame, 32 bits to a block. blks needs room for 8 blocks. Returns the number of blocks, or 0 if
 // this data can't go on a T5577.

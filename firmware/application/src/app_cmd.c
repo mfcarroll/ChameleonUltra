@@ -32,6 +32,7 @@ extern void nfc_tag_14a_clear_tx_sniff_cb(void);
 extern void nfc_tag_14a_set_sniff_passive(bool passive);
 #include "nfc_14a_4.h"
 #include "lf_emu_options.h"
+#include "lf_emu_trim.h"
 #include "protocols/protocols.h"
 
 #define NRF_LOG_MODULE_NAME app_cmd
@@ -1783,8 +1784,17 @@ static data_frame_tx_t *cmd_processor_lf_emu_options(uint16_t cmd, uint16_t stat
             .flags = request->flags,
             .learned_ppm = (int16_t)U16NTOHS(request->learned_ppm),
         };
+        if (options.mode <= LF_EMU_MODE_AUTO && !lf_emu_mode_supported(options.mode)) {
+            return data_frame_make(cmd, STATUS_NOT_IMPLEMENTED, 0, NULL);
+        }
         if (!lf_emu_options_set(data[0], options)) {
             return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+        }
+        if (data[0] == tag_emulation_get_slot()) {
+            // The mode takes effect when the card loads
+            tag_slot_specific_type_t tag_types;
+            tag_emulation_get_specific_types_by_slot(data[0], &tag_types);
+            tag_emulation_load_by_buffer(tag_types.tag_lf, false);
         }
     }
     const lf_emu_slot_options_t options = lf_emu_options_get(data[0]);
@@ -1811,17 +1821,37 @@ static data_frame_tx_t *cmd_processor_lf_emu_status(uint16_t cmd, uint16_t statu
     if (length == 1 && data[0] == 1 && !lf_tag_carrier_look(&looks[0])) {
         return data_frame_make(cmd, STATUS_DEVICE_MODE_ERROR, 0, NULL);
     }
-    look_t response[LF_CARRIER_LOG_N];
+    lf_emu_trim_status_t s;
+    lf_emu_trim_status(&s);
+    struct {
+        uint8_t mode;
+        uint32_t trim_ppm10;
+        uint16_t fields;
+        uint16_t looks;
+        uint16_t refused;
+        uint16_t checks;
+        uint16_t differed;
+        look_t look[LF_CARRIER_LOG_N];
+    } PACKED response = {
+        .mode = s.mode,
+        .trim_ppm10 = U32HTONL((uint32_t)s.trim_ppm10),
+        .fields = U16HTONS(s.fields),
+        .looks = U16HTONS(s.looks),
+        .refused = U16HTONS(s.refused),
+        .checks = U16HTONS(s.checks),
+        .differed = U16HTONS(s.differed),
+    };
     const uint8_t count = lf_carrier_log(looks);
     for (uint8_t i = 0; i < count; i++) {
-        response[i] = (look_t) {
+        response.look[i] = (look_t) {
             .ppm10 = U32HTONL((uint32_t)looks[i].ppm10),
             .ripple = U16HTONS(looks[i].ripple),
             .snr_db = looks[i].snr_db,
             .status = looks[i].status,
         };
     }
-    return data_frame_make(cmd, STATUS_SUCCESS, count * sizeof(look_t), (uint8_t *)response);
+    return data_frame_make(cmd, STATUS_SUCCESS, offsetof(__typeof__(response), look) + count * sizeof(look_t),
+                           (uint8_t *)&response);
 }
 
 static nfc_tag_14a_coll_res_reference_t *get_coll_res_data(bool write) {

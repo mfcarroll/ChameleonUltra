@@ -192,6 +192,7 @@ LOAD_PRELUDE = r"""
 #include <assert.h>
 #include <string.h>
 
+#include "lf_emu_trim.h"
 #include "nrf_log.h"
 #include "protocols/protocols.h"
 
@@ -215,6 +216,20 @@ static bool lf_emulation_stop(void) { return true; }
 static void lf_emulation_resume(bool was_emulating) {
     assert(was_emulating);
     started_clk = m_pwm_clk;
+}
+
+static void render_trim(const lf_emu_plan_t *plan);
+
+// The policy, which trims by -108.6 ppm if the test says so
+static bool trim;
+static uint8_t tag_emulation_get_slot(void) { return 5; }
+bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t *m, lf_emu_plan_t *plan) {
+    assert(slot == 5 && (emu_flags == LF_EMU_TRIM) == (m != NULL));
+    if (!trim || m == NULL) {
+        return false;
+    }
+    plan->trim_ppm10 = -1086;
+    return true;
 }
 
 // The types with a modulator of their own all play one frame of 128 ms here, at 125 kHz
@@ -244,7 +259,9 @@ static bool encode(const uint8_t *data, uint8_t *frame) {
 }
 #define THIN_TYPE ((tag_specific_type_t)105)
 const protocol *lf_protocol_find(tag_specific_type_t type) {
-    static const protocol thin = {.data_size = 8, .describe = describe, .encode = encode};
+    static const protocol thin = {
+        .data_size = 8, .describe = describe, .encode = encode, .emu_flags = LF_EMU_TRIM,
+    };
     return type == THIN_TYPE ? &thin : NULL;
 }
 """
@@ -275,6 +292,20 @@ int main(void) {
     load(TAG_TYPE_HID_PROX, NRF_PWM_CLK_125kHz, 4);
     mod.flags = LF_MODF_CARRIER_134;
     load(THIN_TYPE, NRF_PWM_CLK_16MHz, 33);
+
+    // A trimmed card plays at 16 MHz, and its frame is 108.6 ppm longer: 28 ticks of 2048 * 128. The next stock load
+    // gets its own clock back.
+    trim = true;
+    mod = psk;
+    load(THIN_TYPE, NRF_PWM_CLK_16MHz, 31);
+    uint32_t ticks = 0;
+    for (size_t i = 0; i < m_pwm_seq->length / 4u; i++) {
+        ticks += m_pwm_seq->values.p_wave_form[i].counter_top;
+    }
+    assert(ticks * (m_pwm_seq->repeats + 1) == 2048 * 128 + 28);
+    load(TAG_TYPE_HID_PROX, NRF_PWM_CLK_125kHz, 4);
+    trim = false;
+    load(THIN_TYPE, NRF_PWM_CLK_1MHz, 31);
     return 0;
 }
 """

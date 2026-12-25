@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""
+Host tests for lf_emu_trim.c, the policy that trims a card to its reader, with the real options record.
+
+The first program scripts every look. The second one gives looks the error that the estimator had in its own test, and
+measures how far off the trim is.
+"""
+
+import unittest
+
+from lf_host import compile_and_run
+
+HEADERS = {
+    "fds_util.h": r"""
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+bool fds_read_sync(uint16_t id, uint16_t key, uint16_t *length, uint8_t *buffer);
+bool fds_write_sync(uint16_t id, uint16_t key, uint16_t length, void *buffer);
+""",
+    "tag_emulation.h": "#pragma once\n#define TAG_MAX_SLOT_NUM 8\n",
+}
+
+PRELUDE = r"""
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "fds_util.h"
+#include "lf_carrier_look.h"
+#include "lf_emu_options.h"
+#include "lf_emu_trim.h"
+#include "protocols/protocols.h"
+
+#define SLOT 7
+static int writes;
+bool fds_read_sync(uint16_t id, uint16_t key, uint16_t *length, uint8_t *buffer) {
+    (void)id; (void)key; (void)length; (void)buffer;
+    return false;
+}
+bool fds_write_sync(uint16_t id, uint16_t key, uint16_t length, void *buffer) {
+    (void)id; (void)key; (void)length; (void)buffer;
+    writes++;
+    return true;
+}
+
+static const lf_modulation_t PSK = {.modulation = LF_MODULATION_PSK};
+static int looks;
+static int32_t playing;
+static bool trimmed;
+
+static void load(uint8_t emu_flags, const lf_modulation_t *mod) {
+    lf_emu_plan_t plan;
+    trimmed = lf_emu_trim_on_load(SLOT, emu_flags, mod, &plan);
+    playing = trimmed ? plan.trim_ppm10 : 0;
+}
+static void options(uint8_t mode, bool learned, int16_t ppm) {
+    assert(lf_emu_options_set(SLOT, (lf_emu_slot_options_t) {mode, learned ? LF_EMU_LEARNED_VALID : 0, ppm}));
+}
+static bool learned(int16_t *ppm) {
+    const lf_emu_slot_options_t o = lf_emu_options_get(SLOT);
+    *ppm = o.learned_ppm;
+    return o.flags & LF_EMU_LEARNED_VALID;
+}
+static void field_on(void) {
+    lf_emu_plan_t plan;
+    if (lf_emu_trim_on_field(&plan)) {
+        assert(plan.trim_ppm10 != playing);
+        playing = plan.trim_ppm10;
+    }
+}
+static void burst_end(void) {
+    lf_emu_plan_t plan;
+    if (lf_emu_trim_on_burst_end(&plan)) {
+        assert(plan.trim_ppm10 != playing);
+        playing = plan.trim_ppm10;
+    }
+}
+"""
+
+SCRIPTED = r"""
+static int checks;
+static const lf_modulation_t ASK = {.modulation = LF_MODULATION_ASK};
+static const lf_modulation_t FSK = {.modulation = LF_MODULATION_FSK};
+// The reader in the field, and what the measurement makes of it
+static double reader;
+static uint16_t ripple = 1700;
+static uint8_t status = LF_CARRIER_OK;
+static bool adc_free = true;
+
+bool lf_carrier_look(lf_carrier_result_t *r) {
+    looks++;
+    *r = (lf_carrier_result_t) {.ppm10 = (int32_t)lround(reader * 10), .ripple = ripple, .status = status};
+    return adc_free;
+}
+bool lf_carrier_check(int32_t learned_ppm10, bool *differs) {
+    checks++;
+    *differs = fabs(reader - learned_ppm10 / 10.0) > 75;
+    return adc_free;
+}
+
+// A field that lasts `ms`. The card first checks for it after a burst of 500 ms.
+static void field(double ppm, int ms) {
+    reader = ppm;
+    field_on();
+    for (int t = 500; t <= ms; t += 500) {
+        burst_end();
+    }
+    lf_emu_trim_on_field_lost();
+}
+static void reset(uint8_t mode, bool is_learned, int16_t ppm, const lf_modulation_t *mod) {
+    looks = checks = 0;
+    ripple = 1700;
+    status = LF_CARRIER_OK;
+    adc_free = true;
+    options(mode, is_learned, ppm);
+    lf_emu_options_save();
+    writes = 0;
+    load(0, mod);
+}
+
+int main(void) {
+    int16_t ppm;
+    lf_emu_trim_status_t s;
+    lf_emu_options_load();
+
+    // Which slots play trimmed. The slot's mode wins over the type's flag.
+    static const struct {
+        uint8_t mode, emu_flags;
+        bool trimmed;
+    } modes[] = {
+        {LF_EMU_MODE_DEFAULT, 0, false}, {LF_EMU_MODE_DEFAULT, LF_EMU_TRIM, true},
+        {LF_EMU_MODE_STOCK, LF_EMU_TRIM, false}, {LF_EMU_MODE_TRIM, 0, true},
+        // Not built, so they play as stock
+        {LF_EMU_MODE_DEFAULT, LF_EMU_AUTO, false}, {LF_EMU_MODE_AUTO, LF_EMU_TRIM, false},
+    };
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        options(modes[i].mode, true, 36);
+        load(modes[i].emu_flags, &PSK);
+        assert(trimmed == modes[i].trimmed && playing == (trimmed ? 360 : 0));
+        lf_emu_trim_status(&s);
+        assert(s.mode == (trimmed ? LF_EMU_MODE_TRIM : LF_EMU_MODE_STOCK));
+    }
+    for (uint8_t mode = 0; mode <= 5; mode++) {
+        assert(lf_emu_mode_supported(mode) == (mode <= LF_EMU_MODE_TRIM));
+    }
+
+    // Stock never measures. Neither do a type without a description and a 134.2 kHz card, whatever the mode.
+    const lf_modulation_t fdx_b = {.modulation = LF_MODULATION_ASK, .flags = LF_MODF_CARRIER_134};
+    reset(LF_EMU_MODE_STOCK, false, 0, &PSK);
+    field(-108.6, 20000);
+    reset(LF_EMU_MODE_TRIM, false, 0, NULL);
+    field(-108.6, 20000);
+    reset(LF_EMU_MODE_TRIM, false, 0, &fdx_b);
+    field(-108.6, 20000);
+    assert(looks == 0 && checks == 0 && playing == 0 && !learned(&ppm));
+
+    // PSK measures before its first frame, whatever is stored
+    reset(LF_EMU_MODE_TRIM, true, 36, &PSK);
+    reader = -72;
+    field_on();
+    assert(looks == 1 && checks == 0 && playing == -720);
+    // One look isn't stored. The second one agrees, and the card stops measuring.
+    lf_emu_trim_on_field_lost();
+    assert(learned(&ppm) && ppm == 36);
+    field(-72, 20000);
+    assert(looks == 2 && playing == -720 && learned(&ppm) && ppm == -72);
+    // Flash is written at the save only, and once
+    assert(writes == 0);
+    lf_emu_options_save();
+    lf_emu_options_save();
+    assert(writes == 1);
+    for (int i = 0; i < 50; i++) {
+        field(-72 + i % 3, 400);
+    }
+    lf_emu_options_save();
+    assert(writes == 1 && learned(&ppm) && ppm == -72);
+    // A new load starts from the stored value
+    load(0, &PSK);
+    assert(trimmed && playing == -720);
+
+    // Within one field, the second look is at the first burst's end
+    reset(LF_EMU_MODE_TRIM, false, 0, &PSK);
+    field(-72, 499);
+    assert(looks == 1 && !learned(&ppm));
+    reset(LF_EMU_MODE_TRIM, false, 0, &PSK);
+    field(-72, 500);
+    assert(looks == 2 && learned(&ppm) && ppm == -72);
+
+    // A refused look, or no SAADC: the stored value, or no trim
+    for (int refusal = 0; refusal < 5; refusal++) {
+        for (int have = 0; have < 2; have++) {
+            reset(LF_EMU_MODE_TRIM, have, have ? 36 : 0, &PSK);
+            status = refusal;
+            adc_free = refusal != LF_CARRIER_OK;
+            field(-72, 400);
+            assert(looks == 1 && playing == (have ? 360 : 0) && learned(&ppm) == have && ppm == (have ? 36 : 0));
+        }
+    }
+    // It tries again after each of the first 8 bursts, then after every tenth, and takes the first good answer
+    reset(LF_EMU_MODE_TRIM, false, 0, &PSK);
+    status = LF_CARRIER_NO_LINE;
+    field(-72, 4000);
+    assert(looks == 9);
+    field(-72, 20000);
+    assert(looks == 9 + 9 + 4);
+    lf_emu_trim_status(&s);
+    assert(s.fields == 2 && s.looks == 22 && s.refused == 22);
+    field_on();
+    status = LF_CARRIER_OK;
+    burst_end();
+    assert(playing == -720);
+
+    // Two readers 2000 ppm apart in turn: every field plays its own reader, for every modulation
+    const lf_modulation_t *const kinds[] = {&PSK, &FSK, &ASK};
+    for (size_t k = 0; k < 3; k++) {
+        reset(LF_EMU_MODE_TRIM, true, 36, kinds[k]);
+        for (int i = 0; i < 40; i++) {
+            field(i % 2 ? 2036 : 36, 100);
+            assert(playing == (i % 2 ? 20360 : 360));
+        }
+    }
+
+    // ASK and FSK play a learned reader after the short check, and only measure another one
+    reset(LF_EMU_MODE_TRIM, true, 36, &FSK);
+    for (int i = 0; i < 20; i++) {
+        field(36, 50 + 5 * i);  // pulses
+    }
+    assert(looks == 0 && checks == 20 && playing == 360);
+    field(10400, 87);
+    assert(looks == 1 && checks == 21 && playing == 104000);
+    field(10400, 87);
+    lf_emu_trim_status(&s);
+    assert(looks == 1 && s.differed == 1 && playing == 104000);
+    field(10400, 500);
+    assert(looks == 2 && learned(&ppm) && ppm == 10400);
+    // The check can't run: the learned reader
+    adc_free = false;
+    field(36, 87);
+    assert(looks == 2 && playing == 104000);
+
+    // A PSK card in pulses learns from field to field
+    for (int ms = 50; ms <= 160; ms += 10) {
+        reset(LF_EMU_MODE_TRIM, false, 0, &PSK);
+        field(-72, ms);
+        field(-72, ms);
+        assert(looks == 2 && playing == -720 && learned(&ppm) && ppm == -72);
+    }
+
+    // A weak look plays in its field and is never stored, however many there are
+    reset(LF_EMU_MODE_TRIM, false, 0, &PSK);
+    ripple = 399;
+    for (int i = 0; i < 30; i++) {
+        field(-300, 5000);
+        assert(playing == -3000 && !learned(&ppm));
+    }
+    reset(LF_EMU_MODE_TRIM, true, 36, &PSK);
+    ripple = 100;
+    field(-300, 5000);
+    assert(playing == -3000 && learned(&ppm) && ppm == 36);
+    // If it agrees with the learned reader, the learned value counts for more
+    field(66, 400);
+    assert(playing > 360 && playing < 370);
+    // A ripple of 400 is stored, but takes seven looks to be good enough
+    reset(LF_EMU_MODE_TRIM, false, 0, &PSK);
+    ripple = 400;
+    field(-300, 5 * 500);
+    assert(looks == 6 && !learned(&ppm));
+    field(-300, 400);
+    assert(looks == 7 && learned(&ppm) && ppm == -300);
+
+    // A wrong first look: the next one replaces it, and the wrong one is never stored
+    reset(LF_EMU_MODE_TRIM, true, -19, &PSK);
+    reader = 30;
+    field_on();
+    assert(playing == 300);
+    reader = -19;
+    burst_end();
+    assert(playing == -190);
+    lf_emu_trim_on_field_lost();
+    assert(learned(&ppm) && ppm == -19);
+
+    // The limits of the range fit the record
+    reset(LF_EMU_MODE_TRIM, false, 0, &PSK);
+    field(-32000, 500);
+    assert(playing == -320000 && learned(&ppm) && ppm == -32000);
+    return 0;
+}
+"""
+
+NOISY = r"""
+static const double reader = -108.6;
+static uint16_t ripple;
+
+static double gauss(void) {
+    const double u = (rand() + 1.0) / (RAND_MAX + 2.0), v = rand() / (double)RAND_MAX;
+    return sqrt(-2 * log(u)) * cos(2 * M_PI * v);
+}
+// The estimator's error in test_lf_carrier.py, with a unit's noise: 1.0 ppm rms at a ripple of 1700, 4.3 at 400, 17.6
+// at 100
+bool lf_carrier_look(lf_carrier_result_t *r) {
+    looks++;
+    const double error = 1750.0 / ripple;
+    *r = (lf_carrier_result_t) {
+        .ppm10 = (int32_t)lround((reader + gauss() * error) * 10), .ripple = ripple, .status = LF_CARRIER_OK,
+    };
+    return true;
+}
+bool lf_carrier_check(int32_t learned_ppm10, bool *differs) {
+    (void)learned_ppm10;
+    (void)differs;
+    abort();
+}
+
+int main(void) {
+    enum { UNITS = 2000 };
+    static const uint16_t ripples[] = {1700, 800, 400, 200, 100};
+    lf_emu_options_load();
+    srand(1);
+    printf("ripple  first  after 0.5 s  1 s  4 s  10 s  looks in 10 s | known reader, first  4 s | worst stored\n");
+    for (size_t k = 0; k < sizeof(ripples) / sizeof(ripples[0]); k++) {
+        ripple = ripples[k];
+        double sum[21] = {0}, known[9] = {0}, stored = 0;
+        looks = 0;
+        for (int unit = 0; unit < UNITS; unit++) {
+            options(LF_EMU_MODE_TRIM, false, 0);
+            load(0, &PSK);
+            field_on();
+            for (int b = 0; b <= 20; b++) {
+                sum[b] += pow(playing / 10.0 - reader, 2);
+                burst_end();
+            }
+            lf_emu_trim_on_field_lost();
+            int16_t ppm;
+            if (learned(&ppm)) {
+                assert(ripple >= 400);
+                stored = fmax(stored, fabs(ppm - reader));
+            }
+        }
+        const double per_unit = (double)looks / UNITS;
+        for (int unit = 0; unit < UNITS; unit++) {
+            options(LF_EMU_MODE_TRIM, true, -109);
+            load(0, &PSK);
+            field_on();
+            for (int b = 0; b <= 8; b++) {
+                known[b] += pow(playing / 10.0 - reader, 2);
+                burst_end();
+            }
+        }
+#define RMS(sum) sqrt((sum) / UNITS)
+        printf("%6u  %5.1f  %11.1f  %3.1f  %3.1f  %4.1f  %13.1f | %19.1f  %3.1f | %12.1f\n", ripple, RMS(sum[0]),
+               RMS(sum[1]), RMS(sum[2]), RMS(sum[8]), RMS(sum[20]), per_unit, RMS(known[0]), RMS(known[8]), stored);
+        // The plan's goal is 5 ppm. A strong reader gets there at once, and a known one at every ripple.
+        assert(ripple < 400 || RMS(sum[8]) < 2.5);
+        assert(ripple < 800 || RMS(sum[0]) < 3);
+        assert(RMS(known[0]) < 5 && RMS(known[8]) < 5);
+        assert(RMS(sum[8]) < RMS(sum[0]) && stored < 10);
+    }
+    return 0;
+}
+"""
+
+
+class TestLfEmuTrim(unittest.TestCase):
+    def run_program(self, program):
+        return compile_and_run(
+            PRELUDE + program,
+            sources=("lf_emu_trim.c", "lf_emu_options.c"),
+            cflags=("-fsanitize=address,undefined", "-fno-sanitize-recover=all"),
+            headers=HEADERS,
+        )
+
+    def test_policy(self):
+        self.run_program(SCRIPTED)
+
+    def test_error_of_the_trim(self):
+        table = self.run_program(NOISY)
+        if __name__ == "__main__":
+            print(table)
+
+
+if __name__ == "__main__":
+    unittest.main()

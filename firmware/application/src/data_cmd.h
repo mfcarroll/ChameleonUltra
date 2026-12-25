@@ -240,10 +240,11 @@
 // Provisional IDs, for every type in lf_protocol_list.h. The request starts with the tag type, as for 3060.
 #define DATA_CMD_LF_PROTOCOL_SET_EMU_DATA       (5060)
 #define DATA_CMD_LF_PROTOCOL_GET_EMU_DATA       (5061)
-// Provisional ID. Slot, then to set them: mode, flags, learned ppm (2 bytes). Answers with the slot's options.
+// Provisional ID. Slot, then to set them: mode, flags, learned ppm (2 bytes). Answers with the slot's options, or with
+// STATUS_NOT_IMPLEMENTED for a mode that this firmware can't play.
 #define DATA_CMD_LF_EMU_OPTIONS                 (5062)
 // Provisional ID, for bench work and testers' reports. An optional byte of 1 measures the reader's carrier first.
-// Answers with the last measurements.
+// Answers with how the loaded card plays, and the last measurements.
 #define DATA_CMD_LF_EMU_STATUS                  (5063)
 
 #define DATA_CMD_EM4X05_SCAN                    (3030)

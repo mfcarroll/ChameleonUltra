@@ -5,8 +5,9 @@
 #include "nrf_pwm.h"
 
 // The one waveform buffer for LF types. It holds the waveform of the loaded LF slot and nothing else.
-// The PWM reads the buffer while it plays, so only lf_tag_data_loadcb() may write it, and it stops the PWM first. Any
-// caller of lf_protocol_render() must stop the PWM too.
+// The PWM reads the buffer while it plays, so write it only while the PWM is stopped. Two places do. lf_tag_data_loadcb()
+// stops the PWM and masks the handlers that start it. render_trim() in lf_tag_em.c runs inside those handlers, before a
+// burst starts.
 // The waveform must survive a switch to reader mode and back, because emulation starts again without a new load.
 // Reader code must not borrow the buffer.
 // The size fits 224 bits of FSK2 or FSK2a (fc/8 and fc/10) at RF/50, which need up to 1401 entries

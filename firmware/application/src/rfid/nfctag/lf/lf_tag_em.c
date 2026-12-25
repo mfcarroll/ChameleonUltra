@@ -5,6 +5,7 @@
 
 #include "bsp_delay.h"
 #include "fds_util.h"
+#include "lf_emu_trim.h"
 #include "nrf_clock.h"
 #include "nrf_gpio.h"
 #include "nrf_sdh.h"
@@ -56,6 +57,8 @@ static nrf_pwm_clk_t m_pwm_clk = NRF_PWM_CLK_125kHz;
 #define LF_TAG_BURST_MAX_FRAMES 255
 static uint16_t m_frames_per_burst = LF_TAG_BURST_MIN_FRAMES;
 
+static void render_trim(const lf_emu_plan_t *plan);
+
 // Plays m_frames_per_burst frames and stops
 static void play_burst(void) {
     if (m_pwm_seq->repeats == 0) {
@@ -68,6 +71,7 @@ static void play_burst(void) {
 }
 
 static void lf_field_lost(void) {
+    lf_emu_trim_on_field_lost();
     // Open the incident interruption, so that the next event can be in and out normally
     g_is_tag_emulating = false;  // Reset the flag in the emulation
     m_is_lf_emulating = false;
@@ -94,6 +98,7 @@ bool is_lf_field_exists(void) {
  *
  * This function is called from interrupt context so it is very important
  * to return quickly. Don't put busy loops or any other CPU intensive actions here.
+ * The one exception is a slot that plays trimmed: lf_emu_trim_on_field() takes about 9 ms.
  * It is also not allowed to call soft device functions from it (if LPCOMP IRQ
  * priority is set to APP_IRQ_PRIORITY_HIGH).
  */
@@ -127,6 +132,10 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
     // PWM has fully released LF_MOD, so ANT_NO_MOD() and the settle delay are
     // effective. NRFX_PWM_FLAG_LOOP kept the pin owned by the peripheral,
     // making the field check always read "present" due to self-drive on LF_RSSI.
+    lf_emu_plan_t plan;
+    if (lf_emu_trim_on_field(&plan)) {
+        render_trim(&plan);
+    }
     play_burst();
 
     NRF_LOG_INFO("LF FIELD DETECTED");
@@ -153,6 +162,10 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
     bsp_delay_ms(2);  // let peak detector drain: ~2 ms time constant on LF_RSSI
     if (is_lf_field_exists()) {
         // Field still present — play another finite burst then check again.
+        lf_emu_plan_t plan;
+        if (lf_emu_trim_on_burst_end(&plan)) {
+            render_trim(&plan);
+        }
         play_burst();
     } else {
         // Field gone — clean up.
@@ -327,12 +340,12 @@ bool lf_tag_carrier_look(lf_carrier_result_t *r) {
 void lf_tag_data_clear(void) {
     // The save callbacks only save the loaded type. The buffer may now hold another type's data, which must not be saved.
     m_tag_type = TAG_TYPE_UNDEFINED;
-    if (m_lf_sense_state == LF_SENSE_STATE_ENABLE) {
-        const bool was_emulating = lf_emulation_stop();
-        m_pwm_seq = NULL;
+    const bool sensing = m_lf_sense_state == LF_SENSE_STATE_ENABLE;
+    const bool was_emulating = sensing && lf_emulation_stop();
+    m_pwm_seq = NULL;
+    lf_emu_trim_on_load(tag_emulation_get_slot(), 0, NULL, NULL);
+    if (sensing) {
         lf_emulation_resume(was_emulating);
-    } else {
-        m_pwm_seq = NULL;
     }
 }
 
@@ -494,15 +507,35 @@ int lf_tag_data_loadcb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
     const bool was_emulating = sensing && lf_emulation_stop();
     const int ret = lf_tag_data_load(type, buffer);
     if (ret > 0) {
-        if (lf_protocol_find(type) == NULL) {
+        const protocol *thin = lf_protocol_find(type);
+        if (thin == NULL) {
             m_pwm_clk = pwm_clk_for_type(type);
         }
         update_frames_per_burst();
+        lf_emu_plan_t plan;
+        if (lf_emu_trim_on_load(tag_emulation_get_slot(), thin != NULL ? thin->emu_flags : 0,
+                                thin != NULL ? lf_protocol_loaded() : NULL, &plan)) {
+            render_trim(&plan);
+        }
     }
     if (sensing) {
         lf_emulation_resume(was_emulating);
     }
     return ret;
+}
+
+/** @brief Writes the loaded card's waveform again, in time with the reader's carrier. The PWM must be stopped. The first
+ * render after a load can change the base clock, so pwm_init() has to run after it. Later ones keep the clock.
+ */
+static void render_trim(const lf_emu_plan_t *plan) {
+    uint8_t ticks_per_cycle;
+    const nrf_pwm_sequence_t *seq = lf_protocol_render(plan->trim_ppm10, &ticks_per_cycle);
+    if (seq == NULL) {
+        return;
+    }
+    m_pwm_seq = seq;
+    m_pwm_clk = pwm_clk_for_ticks(ticks_per_cycle);
+    update_frames_per_burst();
 }
 
 /** @brief Id card deposit card number before callback
