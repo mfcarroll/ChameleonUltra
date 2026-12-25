@@ -361,8 +361,8 @@ class TagSpecificType(enum.IntEnum):
     HIDProx = 200
     ioProx = 201
     Pyramid = 202
-    # AWID
     Paradox = 203
+    AWID = 205
 
     # PSK Tag-Talk-First      300
     Indala = 300
@@ -454,6 +454,8 @@ class TagSpecificType(enum.IntEnum):
             return "InstaFob"
         elif self == TagSpecificType.Paradox:
             return "Paradox"
+        elif self == TagSpecificType.AWID:
+            return "AWID"
         elif self == TagSpecificType.Pyramid:
             return "Farpointe/Pyramid"
         elif self == TagSpecificType.Gallagher:

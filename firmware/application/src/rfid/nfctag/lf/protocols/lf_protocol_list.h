@@ -32,7 +32,7 @@ LF_PROTOCOL(noralsy)
 // 191, the general raw type
 LF_PROTOCOL(lf_raw)
 // 205, AWID
-// LF_PROTOCOL(awid)
+LF_PROTOCOL(awid)
 // 207, WatchNET
 // LF_PROTOCOL(watchnet)
 // 208, ICT
