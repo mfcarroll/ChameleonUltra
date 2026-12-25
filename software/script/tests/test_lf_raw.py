@@ -51,6 +51,7 @@ int main(void) {
         }
         lf_modulation_t mod;
         assert(lf_raw.describe(data, &mod));
+        assert((ticks == LF_TICKS_PER_CYCLE_134) == (bool)(data[9] & LF_MODF_CARRIER_134));
         const lf_wave_t w = {
             .v = seq->values.p_wave_form, .n = seq->length / 4, .repeats = seq->repeats, .ticks_per_cycle = ticks,
         };
@@ -142,8 +143,7 @@ class TestLfRaw(unittest.TestCase):
             (10, 225),  # frame_bits
             (11, 0xFF),
             (5, 1),  # a coding for FSK
-            (9, 0x08),  # flags with no meaning
-            (9, 0x40),
+            (9, 0x40),  # flags with no meaning
             (9, 0x80),
         ):
             record = bytearray(good)
@@ -167,6 +167,23 @@ class TestLfRaw(unittest.TestCase):
         bad.append(lf_raw.record_from_t55xx([0x001C70E0, *ICT_BLOCKS[1:]]))
         self.assertEqual(["invalid"] * len(bad), run_records(bad))
         self.assertNotEqual(["invalid"], run_records([good]))
+
+    def test_carrier_134(self):
+        for blocks, name in (
+            ([0x00148040, 1, 2], "ASK Manchester at 134.2 kHz, RF/64, 64 bits"),
+            ([0x00081040, 1, 2], "PSK1 fc/2 at 134.2 kHz, RF/32, 64 bits"),
+            (
+                ICT_BLOCKS,
+                "FSK fc/8 for a 0, fc/10 for a 1 at 134.2 kHz, RF/50, 224 bits",
+            ),
+        ):
+            record = bytearray(lf_raw.record_from_t55xx(blocks))
+            record[9] |= lf_raw.CARRIER_134
+            fields = dict(lf_raw.PROTOCOL.describe_card(bytes(record)))
+            self.assertEqual(name, fields["Format"])
+            # A T5577 divides the reader's own carrier, so block 0 doesn't change
+            (line,) = run_records([record])
+            self.assertEqual(" ".join(f"{b:08X}" for b in blocks), line.strip())
 
     def test_client_refuses(self):
         for blocks in (

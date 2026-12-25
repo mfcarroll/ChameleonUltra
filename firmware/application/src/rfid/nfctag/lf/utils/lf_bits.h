@@ -19,17 +19,7 @@ static inline void lf_bit_set(uint8_t *buf, uint16_t pos, bool bit) {
 }
 
 // count: up to 32. The field's first bit becomes the most significant bit of the result.
-static inline uint32_t lf_bits_get(const uint8_t *buf, uint16_t pos, uint8_t count) {
-    uint32_t value = 0;
-    for (uint8_t i = 0; i < count; i++) {
-        value = (value << 1) | lf_bit_get(buf, (uint16_t)(pos + i));
-    }
-    return value;
-}
+uint32_t lf_bits_get(const uint8_t *buf, uint16_t pos, uint8_t count);
 
 // count: up to 32. The most significant of the count bits goes first.
-static inline void lf_bits_set(uint8_t *buf, uint16_t pos, uint8_t count, uint32_t value) {
-    for (uint8_t i = 0; i < count; i++) {
-        lf_bit_set(buf, (uint16_t)(pos + i), (value >> (count - 1 - i)) & 1u);
-    }
-}
+void lf_bits_set(uint8_t *buf, uint16_t pos, uint8_t count, uint32_t value);

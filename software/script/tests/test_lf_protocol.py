@@ -138,6 +138,17 @@ int main(void) {
             assert(start == 0 || !lf_protocol_search(&acme, window, start + 63, data));
         }
     }
+    // Biphase bits have one polarity
+    protocol biphase = acme;
+    biphase.mod.coding = LF_ASK_BIPHASE;
+    uint8_t inverted[8];
+    for (uint8_t i = 0; i < sizeof(inverted); i++) {
+        inverted[i] = (uint8_t)~card_frame[i];
+    }
+    assert(lf_protocol_search(&biphase, card_frame, 64, data));
+    assert(lf_protocol_search(&acme, inverted, 64, data));
+    assert(!lf_protocol_search(&biphase, inverted, 64, data));
+
     const uint8_t noise[16] = {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0, 0x12, 0x34};
     assert(!lf_protocol_search(&acme, noise, 128, data));
     protocol no_decode = acme;

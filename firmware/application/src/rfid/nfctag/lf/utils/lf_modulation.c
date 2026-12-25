@@ -9,6 +9,9 @@
 // The smallest counter_top the PWM accepts
 #define COUNTER_TOP_MIN (3)
 
+// The longest entry holds one level for a whole bit, and its compare value is one more than the bit's ticks
+_Static_assert(UINT8_MAX * LF_TICKS_PER_CYCLE_134 + 1 < POLARITY, "a bit doesn't fit counter_top");
+
 // Only plain Manchester can have the terminator
 static bool terminator_ok(const lf_modulation_t *m) {
     return !(m->flags & LF_MODF_TERMINATOR) ||
@@ -179,5 +182,8 @@ bool lf_wave_render(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w
 }
 
 uint8_t lf_wave_ticks_per_cycle(const lf_modulation_t *m) {
+    if (m->flags & LF_MODF_CARRIER_134) {
+        return LF_TICKS_PER_CYCLE_134;
+    }
     return m->modulation == LF_MODULATION_PSK ? 8 : 1;
 }
