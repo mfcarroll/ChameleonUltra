@@ -158,6 +158,7 @@ class TestGallagher(unittest.TestCase):
 
     def test_commands_refuse(self):
         self.assertEqual(gallagher.PROTOCOL.tag_type, 120)
+        self.assertEqual(gallagher.PROTOCOL.name, "gallagher")
         self.assertIsNone(parse_card())
         for argv in (
             "--rc 0 --fc 1 --cn 1",
