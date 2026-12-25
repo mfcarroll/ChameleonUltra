@@ -173,19 +173,19 @@ def t55xx_frame(blocks: list[int]) -> tuple[Union[Modulation, None], bytes]:
     """The air format and the frame that a T55x7 with these page 0 blocks sends over and over"""
     block0 = blocks[0]
     data_blocks = blocks[1 : 1 + ((block0 >> 5) & 0x07)] or [block0]
-    marker = "10", "01"
-    # Extended mode's inverse data inverts the bits before the modulator
-    if is_extended(block0) and block0 & X_INVERSE_DATA:
-        if block0 & 0x1F000 in (0x0, 0x8000, 0x2000, 0x3000):
-            data_blocks = [block ^ 0xFFFFFFFF for block in data_blocks]
-            block0 &= ~X_INVERSE_DATA
-        else:
-            # modulation_from_t55xx() returns a format that inverts the whole frame, but the marker isn't inverted
-            marker = "01", "10"
+    # Extended mode's inverse data inverts the bits before the modulator. modulation_from_t55xx() covers it for the other
+    # modes.
+    if (
+        is_extended(block0)
+        and block0 & X_INVERSE_DATA
+        and block0 & 0x1F000 in (0x0, 0x8000, 0x2000, 0x3000)
+    ):
+        data_blocks = [block ^ 0xFFFFFFFF for block in data_blocks]
+        block0 &= ~X_INVERSE_DATA
     mod = modulation_from_t55xx(block0)
     bits = "".join(f"{block:032b}" for block in data_blocks)
     if is_extended(block0) and block0 & SEQUENCE_TERMINATOR:
-        bits = marker[0] + bits + marker[1] + bits
+        bits = "10" + bits + "01" + bits
     bits = bits.ljust((len(bits) + 7) // 8 * 8, "0")
     return mod, int(bits, 2).to_bytes(len(bits) // 8, "big")
 

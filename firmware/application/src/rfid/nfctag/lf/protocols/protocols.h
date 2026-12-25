@@ -86,6 +86,13 @@ uint32_t lf_modulation_to_t55xx(const lf_modulation_t *m);
 // the PSK subcarrier, a rate too fast for the PWM, or FSK that is too long for the buffer.
 bool lf_modulation_from_t55xx(uint32_t block0, lf_modulation_t *m);
 
+// The thin codec at this position in lf_protocol_list.h, or NULL past the end
+const protocol *lf_protocol_at(uint8_t index);
+
+// Whether a frame that plays in a loop with this air format is a card of type p. `data` then gets the card, and playing
+// it as type p sends the same bits. A sequence terminator may differ. `frame` has mod->frame_bits bits.
+bool lf_protocol_identify(const protocol *p, const lf_modulation_t *mod, const uint8_t *frame, uint8_t *data);
+
 // Looks for one frame in a window of nbits demodulated bits, at every start position and in both polarities. The bits
 // are packed like a frame. A window of twice the frame's length always holds a whole frame.
 bool lf_protocol_search(const protocol *p, const uint8_t *bits, uint16_t nbits, uint8_t *data);

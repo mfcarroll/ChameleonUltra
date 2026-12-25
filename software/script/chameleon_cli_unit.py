@@ -12733,7 +12733,75 @@ def add_lf_protocol_commands(protocol: LFProtocol):
                 print(f" - Emulated {protocol.title} card:")
             print_card(card_data)
 
+    return group
+
 
 LF_PROTOCOLS = load_protocols()
-for lf_protocol in LF_PROTOCOLS.values():
-    add_lf_protocol_commands(lf_protocol)
+LF_GROUPS = {
+    tag_type: add_lf_protocol_commands(lf_protocol)
+    for tag_type, lf_protocol in LF_PROTOCOLS.items()
+}
+
+
+@LF_GROUPS[TagSpecificType.LF_RAW].command("identify")
+class LFRawIdentify(SlotIndexArgsAndGoUnit):
+    def args_parser(self) -> ArgumentParserNoExit:
+        parser = ArgumentParserNoExit()
+        parser.description = (
+            "Show which card type a raw LF slot, or a T55x7's blocks, is a card of. It doesn't know HID Prox, ioProx, "
+            "Paradox, PAC, Viking, Jablotron, Pyramid, Indala 64-bit or IDTECK cards."
+        )
+        self.add_slot_args(parser)
+        LF_PROTOCOLS[TagSpecificType.LF_RAW].add_card_args(parser)
+        parser.add_argument(
+            "--convert",
+            action="store_true",
+            help="Change the raw slot to the card type that was found",
+        )
+        return parser
+
+    def on_exec(self, args: argparse.Namespace):
+        raw = TagSpecificType.LF_RAW
+        record = LF_PROTOCOLS[raw].card_from_args(args)
+        if record is not None and args.convert:
+            raise ArgsParserError(
+                "--convert works on a raw slot. Load the blocks with `lf raw econfig` first."
+            )
+        if record is None:
+            try:
+                record = self.cmd.lf_protocol_get_emu_data(raw)
+            except UnexpectedResponseError as error:
+                raise UnexpectedResponseError(
+                    f"{error}. Slot {self.slot_num} isn't a raw LF slot. Use --blocks or --dump, or another slot."
+                ) from error
+        found = self.cmd.lf_raw_identify(record)
+        if not found:
+            print(" - No card type matches")
+        for tag_type, other_terminator, card_data in found:
+            print(f" - Card type {color_string((CG, tag_type))}:")
+            if tag_type in LF_PROTOCOLS:
+                fields = LF_PROTOCOLS[tag_type].card_fields(card_data)
+            else:
+                fields = [("ID", card_data.hex().upper())]
+            for label, value in fields:
+                print(f"   {label + ':':16}{color_string((CG, value))}")
+            if other_terminator:
+                print(
+                    "   Only one of the raw card and this type has a sequence terminator, so they play differently."
+                )
+        if not args.convert:
+            return
+        if len(found) != 1:
+            raise ArgsParserError(
+                f"--convert needs exactly one matching type, and {len(found)} match. The slot keeps its raw card."
+            )
+        tag_type, _, card_data = found[0]
+        try:
+            self.cmd.set_slot_tag_type(self.slot_num, tag_type)
+            self.cmd.lf_protocol_set_emu_data(tag_type, card_data)
+        except Exception:
+            print(f" - Failed. Restoring the raw card in slot {self.slot_num}")
+            self.cmd.set_slot_tag_type(self.slot_num, raw)
+            self.cmd.lf_protocol_set_emu_data(raw, record)
+            raise
+        print(f" - Slot {self.slot_num} is now a {tag_type} slot with this card")

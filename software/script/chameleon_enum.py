@@ -202,6 +202,7 @@ class Command(enum.IntEnum):
     LF_PROTOCOL_SET_EMU_DATA = 5060  # provisional ID
     LF_PROTOCOL_GET_EMU_DATA = 5061  # provisional ID
     LF_EMU_OPTIONS = 5062  # provisional ID
+    LF_RAW_IDENTIFY = 5063  # provisional ID
     INDALA_SCAN = 3026
     INDALA_WRITE_TO_T55XX = 3027
     EM4X05_SCAN = 3030

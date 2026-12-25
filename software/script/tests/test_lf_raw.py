@@ -248,12 +248,10 @@ class TestLfRaw(unittest.TestCase):
                 lf_raw.record_from_t55xx([block0, a, b]),
                 f"{block0:08X}",
             )
-        # The start marker's two bits alternate, and inverse data leaves them alone. The loop can start at either.
+        # The start marker's two bits alternate
         for block0, frame in (
             (0x607E8028, f"10{a:032b}01{a:032b}"),
             (0x607E802A, f"10{inverted[0]:032b}01{inverted[0]:032b}"),
-            # Diphase with the frame's bits is biphase with inverted bits
-            (0x607F002A, f"01{a:032b}10{a:032b}"),
         ):
             record = lf_raw.record_from_t55xx([block0, a])
             bits = "".join(f"{byte:08b}" for byte in record[12:])

@@ -329,6 +329,16 @@ static bool em410x_electra_encode(const uint8_t *data, uint8_t *frame) {
     return true;
 }
 
+static bool em410x_electra_decode(const uint8_t *frame, uint8_t *data) {
+    const uint8_t *epilogue = frame + EM_RAW_SIZE / 8;
+    // If the second half repeats the first, the card is a plain EM410x
+    if (memcmp(frame, epilogue, EM_ELECTRA_EPILOGUE_SIZE) == 0 || !em410x_decode(frame, data)) {
+        return false;
+    }
+    memcpy(data + EM_DATA_SIZE_BASE, epilogue, EM_ELECTRA_EPILOGUE_SIZE);
+    return true;
+}
+
 // EM410x uses the first EM_DATA_SIZE_BASE bytes
 static const uint8_t em410x_factory_data[EM_DATA_SIZE_MAX] = {0xDE, 0xAD, 0xBE, 0xEF, 0x88};
 
@@ -347,6 +357,7 @@ const protocol em410x = {
     .data_size = EM_DATA_SIZE_BASE,
     .mod = EM410X_MOD(64, EM_RAW_SIZE),
     .encode = em410x_encode,
+    .decode = em410x_decode,
     .factory_data = em410x_factory_data,
 };
 
@@ -359,6 +370,7 @@ const protocol em410x_electra = {
     .get_data = (codec_get_data)em410x_get_data,
     .mod = EM410X_MOD(64, EM_RAW_SIZE * 2),
     .encode = em410x_electra_encode,
+    .decode = em410x_electra_decode,
     .factory_data = em410x_factory_data,
     .decoder =
     {

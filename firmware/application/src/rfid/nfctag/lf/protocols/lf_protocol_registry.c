@@ -11,6 +11,10 @@ static const protocol *const lf_protocols[] = {
     NULL,
 };
 
+const protocol *lf_protocol_at(uint8_t index) {
+    return index < sizeof(lf_protocols) / sizeof(lf_protocols[0]) ? lf_protocols[index] : NULL;
+}
+
 const protocol *lf_protocol_find(tag_specific_type_t type) {
     for (const protocol *const *p = lf_protocols; *p != NULL; p++) {
         if ((*p)->tag_type == type) {
