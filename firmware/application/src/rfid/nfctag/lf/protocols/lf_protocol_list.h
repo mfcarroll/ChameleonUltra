@@ -37,6 +37,8 @@ LF_PROTOCOL(jablotron)
 // LF_PROTOCOL(nedap)
 // 191, the general raw type
 LF_PROTOCOL(lf_raw)
+// 202, Farpointe / Pyramid
+LF_PROTOCOL(pyramid)
 // 205, AWID
 LF_PROTOCOL(awid)
 // 207, WatchNET
