@@ -21,6 +21,8 @@
 #define STRONG_RIPPLE (400u)
 // The stored value changes if the reader is further from it than this
 #define STORE_PPM (5.0f)
+// A smaller change of the trim isn't worth a render, which takes about 3 ms and would delay the field's first frame
+#define RENDER_PPM (1.0f)
 // The bursts of about 0.5 s that a look follows, until the estimate is good: each of the first 8, then every tenth
 #define LOOK_EVERY_BURST (8u)
 #define LOOK_LATER_BURSTS (10u)
@@ -68,7 +70,10 @@ static estimate_t stored_estimate(void) {
 }
 
 static void set_trim(const estimate_t *e) {
-    m_trim.status.trim_ppm10 = e->weight > 0.0f ? (int32_t)lroundf(e->ppm * 10.0f) : 0;
+    const float ppm = e->weight > 0.0f ? e->ppm : 0.0f;
+    if (fabsf(ppm - (float)m_trim.status.trim_ppm10 / 10.0f) >= RENDER_PPM) {
+        m_trim.status.trim_ppm10 = (int32_t)lroundf(ppm * 10.0f);
+    }
 }
 
 // Takes a long look. A refused one leaves the trim as it is.

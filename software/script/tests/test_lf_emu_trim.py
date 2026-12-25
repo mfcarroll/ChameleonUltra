@@ -259,9 +259,10 @@ int main(void) {
     ripple = 100;
     field(-300, 5000);
     assert(playing == -3000 && learned(&ppm) && ppm == 36);
-    // If it agrees with the learned reader, the learned value counts for more
+    // If it agrees with the learned reader, the learned value counts for more. The trim then stays the same, since a
+    // change of less than 1 ppm isn't worth a render.
     field(66, 400);
-    assert(playing > 360 && playing < 370);
+    assert(playing == 360);
     // Weak looks close to the learned reader don't end the measuring, since it could be another reader
     reset(LF_EMU_MODE_TRIM, true, 36, &PSK);
     ripple = 100;
