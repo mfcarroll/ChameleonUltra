@@ -11,7 +11,6 @@
 #include "nrf_soc.h"
 #include "nrfx_lpcomp.h"
 #include "nrfx_pwm.h"
-#include "protocols/em410x.h"
 #include "protocols/hidprox.h"
 #include "protocols/idteck.h"
 #include "protocols/indala.h"
@@ -160,7 +159,7 @@ static void pwm_init(void) {
     }
     cfg.irq_priority = APP_IRQ_PRIORITY_LOW;
     // Base clock depends on the currently-loaded tag type. Legacy ASK/FSK
-    // protocols (EM410x, HID, ioProx, Viking, PAC) use 125kHz base so that
+    // protocols (HID, ioProx, Viking, PAC) use 125kHz base so that
     // their hardcoded counter_top values (8-64 range) produce the correct
     // absolute timing. Paradox uses the same FSK2a timing as HID Prox.
     // PSK1 protocols need finer resolution for the 16us
@@ -296,10 +295,6 @@ void lf_tag_data_clear(void) {
     }
 }
 
-static uint16_t lf_em410x_id_size(tag_specific_type_t type) {
-    return type == TAG_TYPE_EM410X_ELECTRA ? LF_EM410X_ELECTRA_TAG_ID_SIZE : LF_EM410X_TAG_ID_SIZE;
-}
-
 /**
  * @brief switchLfFieldInductionToEnableTheState
  */
@@ -336,16 +331,6 @@ static int lf_tag_data_load(tag_specific_type_t type, tag_data_buffer_t *buffer)
         m_pwm_seq = seq;
         m_pwm_clk = ticks_per_cycle == 8 ? NRF_PWM_CLK_1MHz : NRF_PWM_CLK_125kHz;
         return thin->data_size;
-    }
-
-    if ((type == TAG_TYPE_EM410X || type == TAG_TYPE_EM410X_ELECTRA) && buffer->length >= lf_em410x_id_size(type)) {
-        const protocol *p = type == TAG_TYPE_EM410X_ELECTRA ? &em410x_electra : &em410x_64;
-        m_tag_type = type;
-        void *codec = p->alloc();
-        m_pwm_seq = p->modulator(codec, buffer->buffer);
-        p->free(codec);
-        NRF_LOG_INFO("load lf em410x%s data finish.", type == TAG_TYPE_EM410X_ELECTRA ? " electra" : "");
-        return lf_em410x_id_size(type);
     }
 
     if (type == TAG_TYPE_HID_PROX && buffer->length >= LF_HIDPROX_TAG_ID_SIZE) {
@@ -484,23 +469,6 @@ int lf_tag_data_loadcb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
  * @param buffer    Data buffer
  * @return The length of the data that needs to be saved is that it does not save when 0
  */
-int lf_tag_em410x_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
-    // Make sure to load this tag before allowing saving
-    // Just save the original card package directly
-    if (m_tag_type == TAG_TYPE_EM410X) {
-        return LF_EM410X_TAG_ID_SIZE;
-    }
-    if (m_tag_type == TAG_TYPE_EM410X_ELECTRA) {
-        return LF_EM410X_ELECTRA_TAG_ID_SIZE;
-    }
-    return 0;
-}
-
-/** @brief Id card deposit card number before callback
- * @param type      Refined tag type
- * @param buffer    Data buffer
- * @return The length of the data that needs to be saved is that it does not save when 0
- */
 int lf_tag_hidprox_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
     // Make sure to load this tag before allowing saving
     // Just save the original card package directly
@@ -565,27 +533,6 @@ bool lf_tag_protocol_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
     }
     memcpy(tag_id, p->factory_data, p->data_size);
     return lf_tag_data_factory(slot, tag_type, tag_id, p->data_size);
-}
-
-/** @brief Id card deposit card number before callback
- * @param slot      Card slot number
- * @param tag_type  Refined tag type
- * @return Whether the format is successful, if the formatting is successful, it will return to True, otherwise False will be returned
- */
-bool lf_tag_em410x_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
-    static const uint8_t tag_id_base[LF_EM410X_TAG_ID_SIZE] = {0xDE, 0xAD, 0xBE, 0xEF, 0x88};
-    static const uint8_t tag_id_electra[LF_EM410X_ELECTRA_TAG_ID_SIZE] = {0xDE, 0xAD, 0xBE, 0xEF, 0x88,
-                                                                          0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-                                                                         };
-
-    switch (tag_type) {
-        case TAG_TYPE_EM410X_ELECTRA:
-            return lf_tag_data_factory(slot, tag_type, (uint8_t *)tag_id_electra, sizeof(tag_id_electra));
-        case TAG_TYPE_EM410X:
-            return lf_tag_data_factory(slot, tag_type, (uint8_t *)tag_id_base, sizeof(tag_id_base));
-        default:
-            return false;
-    }
 }
 
 /** @brief Id card deposit card number before callback

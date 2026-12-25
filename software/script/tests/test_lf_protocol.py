@@ -3,7 +3,7 @@
 
 import unittest
 
-from lf_host import compile_and_run
+from lf_host import LF, compile_and_run
 
 SOURCES = ("protocols/lf_protocol.c", "utils/lf_modulation.c", "utils/lf_wave.c")
 
@@ -215,10 +215,58 @@ int main(void) {
 """
 )
 
+# Checks every type that lf_protocol_list.h turns on
+REGISTRY = r"""
+#include <assert.h>
+#include <stdio.h>
+
+#include "protocols/protocols.h"
+
+#define LF_PROTOCOL(name) extern const protocol name;
+#include "protocols/lf_protocol_list.h"
+#undef LF_PROTOCOL
+
+static void check(const char *name, const protocol *p) {
+    printf("%s\n", name);
+    fflush(stdout);
+    // Another type with the same number would come first
+    assert(lf_protocol_find(p->tag_type) == p);
+    assert(p->encode != NULL && p->factory_data != NULL);
+    assert(p->data_size > 0 && p->data_size <= LF_PROTOCOL_DATA_MAX);
+    assert(lf_protocol_valid(p, p->factory_data));
+}
+
+int main(void) {
+#define LF_PROTOCOL(name) check(#name, &name);
+#include "protocols/lf_protocol_list.h"
+#undef LF_PROTOCOL
+    assert(lf_protocol_find(TAG_TYPE_UNDEFINED) == NULL);
+    assert(lf_protocol_find(TAG_TYPE_HID_PROX) == NULL);
+    return 0;
+}
+"""
+
 
 class TestLfProtocol(unittest.TestCase):
     def test_load(self):
         compile_and_run(LOAD, sources=SOURCES)
+
+    def test_registry(self):
+        thin = [f"protocols/thin/{p.name}" for p in LF.glob("protocols/thin/*.c")]
+        names = compile_and_run(
+            REGISTRY,
+            sources=(
+                *SOURCES,
+                "protocols/lf_protocol_registry.c",
+                "protocols/em410x.c",
+                "utils/manchester.c",
+                "../../hex_utils.c",
+                "../../parity.c",
+                *thin,
+            ),
+            cflags=("-Wno-unused-parameter",),
+        ).split()
+        self.assertIn("em410x", names)
 
     def test_search(self):
         compile_and_run(SEARCH, sources=SOURCES)

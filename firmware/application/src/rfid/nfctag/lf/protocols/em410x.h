@@ -2,6 +2,7 @@
 
 #include "protocols.h"
 
+extern const protocol em410x;
 extern const protocol em410x_64;
 extern const protocol em410x_32;
 extern const protocol em410x_16;

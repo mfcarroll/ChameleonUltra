@@ -18,7 +18,7 @@ GOLDEN = Path(__file__).resolve().parent / "golden"
 INPUT_COUNT = 64
 HIDPROX_FORMATS = 42
 
-# name of the `protocol`, slot type, bytes of slot data
+# name, slot type, bytes of slot data
 TYPES = (
     ("em410x_64", "TAG_TYPE_EM410X", 5),
     ("em410x_electra", "TAG_TYPE_EM410X_ELECTRA", 13),
@@ -33,6 +33,9 @@ TYPES = (
     ("idteck", "TAG_TYPE_IDTECK", 8),
 )
 
+# The `protocol` that a slot emulates, where its name differs
+PROTOCOL_NAMES = {"em410x_64": "em410x"}
+
 SOURCES = (
     "protocols/em410x.c",
     "protocols/hidprox.c",
@@ -40,6 +43,7 @@ SOURCES = (
     "protocols/indala.c",
     "protocols/ioprox.c",
     "protocols/jablotron.c",
+    "protocols/lf_protocol.c",
     "protocols/pac.c",
     "protocols/paradox.c",
     "protocols/pyramid.c",
@@ -50,6 +54,7 @@ SOURCES = (
     "utils/circular_buffer.c",
     "utils/diphase.c",
     "utils/fskdemod.c",
+    "utils/lf_modulation.c",
     "utils/lf_wave.c",
     "utils/manchester.c",
     "utils/psk1.c",
@@ -98,16 +103,27 @@ int main(void) {
             t++;
         }
         const protocol *p = types[t].p;
-        void *codec = p->alloc();
-        const nrf_pwm_sequence_t *seq = p->modulator(codec, data);
-        const int khz = IS_PSK1_TYPE(types[t].slot_type) ? 1000 : 125;
+        const nrf_pwm_sequence_t *seq;
+        int khz;
+        if (p->encode != NULL) {
+            uint8_t ticks_per_cycle;
+            seq = lf_protocol_load(p, data, &ticks_per_cycle);
+            khz = 125 * ticks_per_cycle;
+            if (p->tag_type != types[t].slot_type) {
+                return 1;
+            }
+        } else {
+            void *codec = p->alloc();
+            seq = p->modulator(codec, data);
+            p->free(codec);
+            khz = IS_PSK1_TYPE(types[t].slot_type) ? 1000 : 125;
+        }
         printf("%u %u %d ", seq->length / 4u, (unsigned)seq->repeats, khz);
         for (size_t i = 0; i < seq->length / 4u; i++) {
             const nrf_pwm_values_wave_form_t *v = &seq->values.p_wave_form[i];
             printf("%04x%04x%04x%04x", v->channel_0, v->channel_1, v->channel_2, v->counter_top);
         }
         printf("\n");
-        p->free(codec);
     }
     return 0;
 }
@@ -131,7 +147,10 @@ def make_inputs(name, size):
 
 def render_all():
     """Return {type name: [waveform summary for each input]}."""
-    table = "\n".join(f'    {{"{n}", &{n}, {tag}}},' for n, tag, _ in TYPES)
+    table = "\n".join(
+        f'    {{"{name}", &{PROTOCOL_NAMES.get(name, name)}, {tag}}},'
+        for name, tag, _ in TYPES
+    )
     lines = []
     for name, _, size in TYPES:
         lines += [f"{name} {data.hex()}" for data in make_inputs(name, size)]

@@ -311,7 +311,7 @@ class TestModulators(unittest.TestCase):
             lines += [f"{name} {data.hex()}" for data in make_inputs(name, size)]
         output = compile_and_run(
             EXISTING_TYPES.replace("@TYPES@", table),
-            sources=(*SOURCES, *MODULATORS),
+            sources=SOURCES,
             cflags=PROTOCOL_CFLAGS,
             stdin="\n".join(lines) + "\n",
         ).splitlines()

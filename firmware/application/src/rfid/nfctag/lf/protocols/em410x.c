@@ -4,8 +4,8 @@
 #include <string.h>
 
 #include "em410x.h"
+#include "hex_utils.h"
 #include "nordic_common.h"
-#include "nrf_pwm.h"
 #include "parity.h"
 #include "protocols.h"
 #include "t55xx.h"
@@ -39,23 +39,6 @@
 #include "nrf_log_default_backends.h"
 NRF_LOG_MODULE_REGISTER();
 
-static nrf_pwm_values_wave_form_t m_em410x_pwm_seq_vals_base[EM_RAW_SIZE] = {};
-static nrf_pwm_values_wave_form_t m_em410x_pwm_seq_vals_electra[EM_RAW_SIZE * 2] = {};
-
-nrf_pwm_sequence_t const m_em410x_pwm_seq_base = {
-    .values.p_wave_form = m_em410x_pwm_seq_vals_base,
-    .length = NRF_PWM_VALUES_LENGTH(m_em410x_pwm_seq_vals_base),
-    .repeats = 0,
-    .end_delay = 0,
-};
-
-nrf_pwm_sequence_t const m_em410x_pwm_seq_electra = {
-    .values.p_wave_form = m_em410x_pwm_seq_vals_electra,
-    .length = NRF_PWM_VALUES_LENGTH(m_em410x_pwm_seq_vals_electra),
-    .repeats = 0,
-    .end_delay = 0,
-};
-
 const protocol *em410x_protocols[] = {
     &em410x_electra,
     &em410x_64,
@@ -74,7 +57,7 @@ typedef struct {
     manchester *modem;
 } em410x_codec;
 
-uint64_t em410x_raw_data(uint8_t *uid) {
+uint64_t em410x_raw_data(const uint8_t *uid) {
     uint64_t raw = EM_HEADER;
     uint8_t pc = 0x00;  // column parity
     // 10 rows, each row is 4 bits data + 1 bit parity
@@ -317,36 +300,36 @@ bool em410x_electra_decoder_feed(em410x_codec *d, uint16_t interval) {
     return false;
 };
 
-const nrf_pwm_sequence_t *em410x_modulator(em410x_codec *d, uint8_t *buf) {
-    uint64_t lo = em410x_raw_data(buf);
-    for (int i = 0; i < EM_RAW_SIZE; i++) {
-        uint16_t msb = 0x00;
-        if (IS_SET(lo, EM_RAW_SIZE - i - 1)) {
-            msb = (1 << 15);
-        }
-        m_em410x_pwm_seq_vals_base[i].channel_0 = msb | 32;
-        m_em410x_pwm_seq_vals_base[i].counter_top = 64;
-    }
-    return &m_em410x_pwm_seq_base;
-};
+static bool em410x_encode(const uint8_t *data, uint8_t *frame) {
+    num_to_bytes(em410x_raw_data(data), EM_RAW_SIZE / 8, frame);
+    return true;
+}
 
-const nrf_pwm_sequence_t *em410x_electra_modulator(em410x_codec *d, uint8_t *buf) {
-    uint64_t data[] = {em410x_raw_data(buf), em410x_raw_epilogue(buf)};
-    uint16_t output_index = 0;
+// The EM410x frame, then 8 bytes as they are
+static bool em410x_electra_encode(const uint8_t *data, uint8_t *frame) {
+    em410x_encode(data, frame);
+    memcpy(frame + EM_RAW_SIZE / 8, data + EM_DATA_SIZE_BASE, EM_ELECTRA_EPILOGUE_SIZE);
+    return true;
+}
 
-    for (int frame = 0; frame < 2; frame++) {
-        for (int i = 0; i < EM_RAW_SIZE; i++) {
-            uint16_t msb = 0x00;
-            if (IS_SET(data[frame], EM_RAW_SIZE - i - 1)) {
-                msb = (1 << 15);
-            }
-            m_em410x_pwm_seq_vals_electra[output_index].channel_0 = msb | 32;
-            m_em410x_pwm_seq_vals_electra[output_index].counter_top = 64;
-            output_index++;
-        }
+// EM410x uses the first EM_DATA_SIZE_BASE bytes
+static const uint8_t em410x_factory_data[EM_DATA_SIZE_MAX] = {0xDE, 0xAD, 0xBE, 0xEF, 0x88};
+
+#define EM410X_MOD(cycles, bits)          \
+    {                                     \
+        .modulation = LF_MODULATION_ASK,  \
+        .coding = LF_ASK_MANCHESTER,      \
+        .bit_cycles = (cycles),           \
+        .frame_bits = (bits),             \
     }
 
-    return &m_em410x_pwm_seq_electra;
+// What a slot emulates: EM410x at RF/64. The reader reports the rate it found, so it uses the entries below.
+const protocol em410x = {
+    .tag_type = TAG_TYPE_EM410X,
+    .data_size = EM_DATA_SIZE_BASE,
+    .mod = EM410X_MOD(64, EM_RAW_SIZE),
+    .encode = em410x_encode,
+    .factory_data = em410x_factory_data,
 };
 
 // EM-Micro, EM410x/64 (std)
@@ -356,7 +339,9 @@ const protocol em410x_electra = {
     .alloc = (codec_alloc)em410x_64_alloc,
     .free = (codec_free)em410x_free,
     .get_data = (codec_get_data)em410x_get_data,
-    .modulator = (modulator)em410x_electra_modulator,
+    .mod = EM410X_MOD(64, EM_RAW_SIZE * 2),
+    .encode = em410x_electra_encode,
+    .factory_data = em410x_factory_data,
     .decoder =
     {
         .start = (decoder_start)em410x_electra_decoder_start,
@@ -371,7 +356,6 @@ const protocol em410x_64 = {
     .alloc = (codec_alloc)em410x_64_alloc,
     .free = (codec_free)em410x_free,
     .get_data = (codec_get_data)em410x_get_data,
-    .modulator = (modulator)em410x_modulator,
     .decoder =
     {
         .start = (decoder_start)em410x_decoder_start,
@@ -386,7 +370,6 @@ const protocol em410x_32 = {
     .alloc = (codec_alloc)em410x_32_alloc,
     .free = (codec_free)em410x_free,
     .get_data = (codec_get_data)em410x_get_data,
-    .modulator = (modulator)em410x_modulator,
     .decoder =
     {
         .start = (decoder_start)em410x_decoder_start,
@@ -401,7 +384,6 @@ const protocol em410x_16 = {
     .alloc = (codec_alloc)em410x_16_alloc,
     .free = (codec_free)em410x_free,
     .get_data = (codec_get_data)em410x_get_data,
-    .modulator = (modulator)em410x_modulator,
     .decoder =
     {
         .start = (decoder_start)em410x_decoder_start,

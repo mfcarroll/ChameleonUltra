@@ -8,6 +8,9 @@
 #include "tag_base_type.h"
 #include "utils/lf_modulation.h"
 
+// The largest slot data of any LF type, in whole words. The LF slot buffer has this size.
+#define LF_PROTOCOL_DATA_MAX (20)
+
 typedef void *(*codec_alloc)(void);
 typedef void (*codec_free)(void* codec);
 typedef uint8_t *(*codec_get_data)(void* codec);

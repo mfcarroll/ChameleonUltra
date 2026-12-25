@@ -3,10 +3,14 @@
 // include guard. To add a type, uncomment its line here and its number in tag_base_type.h. Keep the comment line
 // between two types: it lets branches that each enable one type merge without a conflict.
 
+// 100, EM410x at RF/64
+LF_PROTOCOL(em410x)
 // 101, EM410x at RF/16
 // LF_PROTOCOL(em410x_16)
 // 102, EM410x at RF/32
 // LF_PROTOCOL(em410x_32)
+// 104, EM410x Electra
+LF_PROTOCOL(em410x_electra)
 // 105, FDX-B
 // LF_PROTOCOL(fdxb)
 // 110, Securakey
