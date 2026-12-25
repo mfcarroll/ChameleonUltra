@@ -276,7 +276,21 @@ static bool same_air(const lf_modulation_t *a, const lf_modulation_t *b, bool *i
     return a->sub_div_0 == b->sub_div_1 && a->sub_div_1 == b->sub_div_0;
 }
 
-bool lf_protocol_identify(const protocol *p, const lf_modulation_t *mod, const uint8_t *frame, uint8_t *data) {
+// How playing a card as type p differs from the raw record that it was found in. `inverted` says whether the card's bits
+// are the record's bits inverted.
+static uint8_t signal_differences(const protocol *p, const lf_modulation_t *mod, bool inverted) {
+    const uint8_t ignored = LF_MODF_INVERT | LF_MODF_TWICE | LF_MODF_FSK_EDGE_SET(0x03);
+    uint8_t differences = (p->mod.flags ^ mod->flags) & ~ignored;
+    // Inverted bits can make up for LF_MODF_INVERT, so comparing that flag isn't enough
+    bool same_if_inverted;
+    if (same_air(&p->mod, mod, &same_if_inverted) && same_if_inverted != inverted) {
+        differences |= LF_MODF_INVERT;
+    }
+    return differences;
+}
+
+bool lf_protocol_identify(const protocol *p, const lf_modulation_t *mod, const uint8_t *frame, uint8_t *data,
+                          uint8_t *differences) {
     const uint16_t loop_bits = mod->frame_bits;
     const uint16_t type_bits = p->mod.frame_bits;
     lf_modulation_t clone;
@@ -323,6 +337,7 @@ bool lf_protocol_identify(const protocol *p, const lf_modulation_t *mod, const u
             }
             if (i == loop_bits + card_mod.frame_bits) {
                 memcpy(data, card, p->data_size);
+                *differences = signal_differences(p, mod, inverted);
                 return true;
             }
         }

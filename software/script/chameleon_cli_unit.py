@@ -55,7 +55,7 @@ from chameleon_enum import (
 )
 from chameleon_enum import HIDFormat
 from crypto1 import Crypto1
-from lf_protocols import LFProtocol, load_protocols
+from lf_protocols import LFProtocol, lf_raw, load_protocols
 
 # NXP IDs based on https://www.nxp.com/docs/en/application-note/AN10833.pdf
 type_id_SAK_dict = {
@@ -12796,7 +12796,7 @@ class LFRawIdentify(SlotIndexArgsAndGoUnit):
         found = self.cmd.lf_raw_identify(record)
         if not found:
             print(" - No card type matches")
-        for tag_type, other_terminator, card_data in found:
+        for tag_type, differences, card_data in found:
             print(f" - Card type {color_string((CG, tag_type))}:")
             if tag_type in LF_PROTOCOLS:
                 fields = LF_PROTOCOLS[tag_type].card_fields(card_data)
@@ -12804,10 +12804,8 @@ class LFRawIdentify(SlotIndexArgsAndGoUnit):
                 fields = [("ID", card_data.hex().upper())]
             for label, value in fields:
                 print(f"   {label + ':':16}{color_string((CG, value))}")
-            if other_terminator:
-                print(
-                    "   Only one of the raw card and this type has a sequence terminator, so they play differently."
-                )
+            for difference in lf_raw.describe_differences(differences):
+                print(f"   {color_string((CY, 'Not the same signal:'))} {difference}")
         if not args.convert:
             return
         if len(found) != 1:

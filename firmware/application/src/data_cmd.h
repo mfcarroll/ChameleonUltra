@@ -243,8 +243,8 @@
 // Provisional ID. Slot, then to set them: mode, flags, learned ppm (2 bytes). Answers with the slot's options.
 #define DATA_CMD_LF_EMU_OPTIONS                 (5062)
 // Provisional ID. A raw record (lf_raw.c). Answers with every type in lf_protocol_list.h that it's a card of: tag type
-// (2 bytes, most significant first), 1 if only one of the two has a sequence terminator (1 byte), the size of the card
-// data (1 byte), the card data.
+// (2 bytes, most significant first), how that type's signal differs from the record's (1 byte, LF_MODF_* as in
+// lf_protocol_identify()), the size of the card data (1 byte), the card data.
 #define DATA_CMD_LF_RAW_IDENTIFY                (5063)
 
 #define DATA_CMD_EM4X05_SCAN                    (3030)

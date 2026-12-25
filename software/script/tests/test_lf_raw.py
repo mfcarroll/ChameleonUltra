@@ -22,7 +22,8 @@ SOURCES = (
     "utils/lf_wave.c",
 )
 
-# Reads records as hex. Prints "invalid", or the T5577 blocks, after it checks the waveform against the frame.
+# Reads records as hex. Prints "invalid", or the T5577 blocks, after it checks the waveform against the frame. Any
+# argument skips that check.
 RECORDS = r"""
 #include <assert.h>
 #include <stdio.h>
@@ -33,7 +34,8 @@ RECORDS = r"""
 
 extern const protocol lf_raw;
 
-int main(void) {
+int main(int argc, char **argv) {
+    (void)argv;
     char hex[128];
     while (scanf("%127s", hex) == 1) {
         uint8_t data[LF_PROTOCOL_DATA_MAX] = {0};
@@ -57,7 +59,7 @@ int main(void) {
             .v = seq->values.p_wave_form, .n = seq->length / 4, .repeats = seq->repeats, .ticks_per_cycle = ticks,
         };
         // Below two periods per bit, the check can't tell which period is in the middle
-        if (mod.modulation != LF_MODULATION_FSK || mod.bit_cycles >= 32) {
+        if (argc == 1 && (mod.modulation != LF_MODULATION_FSK || mod.bit_cycles >= 32)) {
             assert(lf_host_wave_matches(&mod, &w, data + 12));
         }
         uint32_t blks[8];
@@ -92,9 +94,14 @@ int main(void) {
 ICT_BLOCKS = [0x001070E0, *(0x01234567 * i & 0xFFFFFFFF for i in range(1, 8))]
 
 
-def run_records(records):
+def run_records(records, check_wave=True):
     stdin = "\n".join(record.hex() for record in records) + "\n"
-    return compile_and_run(RECORDS, sources=SOURCES, stdin=stdin).splitlines()
+    return compile_and_run(
+        RECORDS,
+        sources=SOURCES,
+        args=() if check_wave else ("valid",),
+        stdin=stdin,
+    ).splitlines()
 
 
 class TestLfRaw(unittest.TestCase):
@@ -331,6 +338,48 @@ class TestLfRaw(unittest.TestCase):
             "FSK fc/8 for a 0, fc/10 for a 1, RF/50, 224 bits", fields["Format"]
         )
         self.assertEqual("".join(f"{b:08X}" for b in ICT_BLOCKS[1:]), fields["Frame"])
+
+    def test_client_shows_only_records_that_the_firmware_plays(self):
+        rng = random.Random(1)
+        good = [
+            lf_raw.record_from_t55xx([block0, *ICT_BLOCKS[1:]])
+            for block0 in (0x001070E0, 0x00148040, 0x00080068, 0x00090060, 0x00081040)
+        ]
+        records = [bytes(40), b"\xff" * 40, *good]
+        records += [rng.randbytes(40) for _ in range(200)]
+        for record in good:
+            for bit in range(320):
+                damaged = bytearray(record)
+                damaged[bit // 8] ^= 0x80 >> bit % 8
+                records.append(bytes(damaged))
+        # Formats near the limits
+        for _ in range(6000):
+            modulation = rng.choice((lf_raw.ASK, lf_raw.FSK, lf_raw.PSK))
+            fsk = modulation == lf_raw.FSK
+            mod = lf_raw.Modulation(
+                modulation,
+                0 if fsk else rng.randrange(4),
+                rng.choice((rng.randrange(256), rng.randrange(12), 8, 32, 50, 64)),
+                0 if modulation == lf_raw.ASK else rng.choice((0, 2, 4, 5, 8, 10)),
+                rng.choice((0, 1, 2, 3, 5, 8, 10, 255)) if fsk else 0,
+                rng.choice((0, 0, rng.randrange(8), rng.randrange(64) if fsk else 1)),
+                rng.choice((0, 1, 32, 64, 96, 224, 225, rng.randrange(1, 225))),
+            )
+            bits = min(mod.frame_bits, 224)
+            frame = rng.getrandbits(224) >> (224 - bits) << (224 - bits)
+            records.append(
+                lf_raw.RECORD_HEADER + mod.pack() + frame.to_bytes(28, "big")
+            )
+        shown = [
+            lf_raw.PROTOCOL.card_fields(record)[0][0] == "Format" for record in records
+        ]
+        plays = [line != "invalid" for line in run_records(records, check_wave=False)]
+        for record, client, firmware in zip(records, shown, plays):
+            self.assertEqual(firmware, client, record.hex())
+        self.assertGreater(plays.count(True), 1000)
+        self.assertGreater(plays.count(False), 1000)
+        label, data = lf_raw.PROTOCOL.card_fields(bytes(40))[0]
+        self.assertEqual(("Not a valid Raw LF card", "00" * 40), (label, data))
 
 
 if __name__ == "__main__":

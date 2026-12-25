@@ -64,12 +64,16 @@ const protocol *lf_protocol_find(tag_specific_type_t type) {
 }
 // More types than the answer has room for. Each one is a card of any 32 bits.
 static uint8_t type_count;
+static uint8_t any_coding = LF_ASK_MANCHESTER;
+static uint8_t any_flags;
 static bool any_decode(const uint8_t *in, uint8_t *data) {
     memcpy(data, in, 4);
     return true;
 }
 const protocol *lf_protocol_at(uint8_t index) {
-    static const protocol any = {.tag_type = 0x1234, .data_size = 4, .mod = MOD, .encode = acme_encode, .decode = any_decode};
+    static protocol any = {.tag_type = 0x1234, .data_size = 4, .mod = MOD, .encode = acme_encode, .decode = any_decode};
+    any.mod.coding = any_coding;
+    any.mod.flags = any_flags;
     return index == 0 ? &lf_raw : index < type_count ? &any : NULL;
 }
 
@@ -105,6 +109,8 @@ bool lf_emu_options_set(uint8_t slot, lf_emu_slot_options_t value) {
 """
 
 TEST = r"""
+// The handler under test's answer about the only matching type: how its signal differs from the record's
+#define DIFFERENCES(record) (assert(run(IDENTIFY, record, 40) == STATUS_SUCCESS && frame.length == 8), frame.data[2])
 // Runs a handler with the request in a heap block of its exact size, so that the sanitizer sees a read past it
 typedef data_frame_tx_t *(*handler_t)(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data);
 static uint16_t run(handler_t handler, const uint8_t *request, uint16_t length) {
@@ -171,8 +177,29 @@ int main(void) {
     assert(run(IDENTIFY, record, 40) == STATUS_SUCCESS && frame.length == 128);
     type_count = 2;
     record[9] = LF_MODF_TERMINATOR;
-    assert(run(IDENTIFY, record, 40) == STATUS_SUCCESS && frame.length == 8 && frame.data[2] == 1);
+    assert(DIFFERENCES(record) == LF_MODF_TERMINATOR);
+    // The answer's card has the record's bits inverted, which makes up for the flag
+    record[9] = LF_MODF_INVERT;
+    assert(DIFFERENCES(record) == 0 && frame.data[4] == 0x35);
+    // Direct modulation. A T5577 damps the antenna for a 1, and this type does the opposite, as PAC does
+    record[5] = any_coding = LF_ASK_NRZ;
+    assert(DIFFERENCES(record) == LF_MODF_INVERT && frame.data[4] == 0xCA);
+    record[9] = LF_MODF_INVERT | LF_MODF_TERMINATOR;
+    assert(DIFFERENCES(record) == (LF_MODF_INVERT | LF_MODF_TERMINATOR));
     record[9] = 0;
+    assert(DIFFERENCES(record) == LF_MODF_INVERT && frame.data[4] == 0x35);
+    // A type that does as the T5577 does
+    any_flags = LF_MODF_INVERT;
+    assert(DIFFERENCES(record) == 0 && frame.data[4] == 0x35);
+    record[9] = LF_MODF_INVERT;
+    assert(DIFFERENCES(record) == 0 && frame.data[4] == 0xCA);
+    record[5] = any_coding = LF_ASK_MANCHESTER;
+    record[9] = 0;
+    // A flag that only the type has
+    any_flags = 0x08;
+    assert(DIFFERENCES(record) == 0x08);
+    any_flags = 0;
+    assert(DIFFERENCES(record) == 0);
     assert(run(IDENTIFY, record, 39) == STATUS_PAR_ERR && run(IDENTIFY, record, 41) == STATUS_PAR_ERR);
     assert(run(IDENTIFY, NULL, 0) == STATUS_PAR_ERR);
     record[10] = 0;  // bits past the frame's end

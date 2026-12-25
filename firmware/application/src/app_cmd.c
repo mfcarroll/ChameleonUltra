@@ -1779,10 +1779,10 @@ static data_frame_tx_t *cmd_processor_lf_raw_identify(uint16_t cmd, uint16_t sta
     const protocol *p;
     for (uint8_t i = 0; (p = lf_protocol_at(i)) != NULL; i++) {
         const uint8_t header = LF_PROTOCOL_TYPE_SIZE + 2;
-        if (n + header + p->data_size <= sizeof(found) && lf_protocol_identify(p, &mod, frame, found + n + header)) {
+        if (n + header + p->data_size <= sizeof(found) &&
+                lf_protocol_identify(p, &mod, frame, found + n + header, &found[n + 2])) {
             found[n] = p->tag_type >> 8;
             found[n + 1] = p->tag_type & 0xFF;
-            found[n + 2] = ((p->mod.flags ^ mod.flags) & LF_MODF_TERMINATOR) != 0;
             found[n + 3] = p->data_size;
             n += header + p->data_size;
         }

@@ -1082,19 +1082,19 @@ class ChameleonCMD:
         Find the card types that a raw LF record is a card of. The slots keep their data.
 
         :param record: the slot data of the raw LF type
-        :return: a list of (tag type, other_terminator, card data). other_terminator is True if that type plays the frame
-            with a sequence terminator and the record without one, or the reverse. The tag type is a plain number if
-            TagSpecificType doesn't have it.
+        :return: a list of (tag type, differences, card data). differences is 0 if that type sends the same signal as the
+            record. Otherwise it holds flags from lf_raw: INVERT if the two levels are swapped, and TERMINATOR if only one
+            of the two has a sequence terminator. The tag type is a plain number if TagSpecificType doesn't have it.
         """
         resp = self.device.send_cmd_sync(Command.LF_RAW_IDENTIFY, record)
         if resp.status == Status.SUCCESS:
             resp.parsed = []
             data = resp.data
             while data:
-                tag_type, other_terminator, size = struct.unpack("!H?B", data[:4])
+                tag_type, differences, size = struct.unpack("!HBB", data[:4])
                 if tag_type in TagSpecificType.list(exclude_meta=False):
                     tag_type = TagSpecificType(tag_type)
-                resp.parsed.append((tag_type, other_terminator, data[4 : 4 + size]))
+                resp.parsed.append((tag_type, differences, data[4 : 4 + size]))
                 data = data[4 + size :]
         return resp
 
