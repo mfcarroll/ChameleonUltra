@@ -65,6 +65,20 @@ static uint64_t viking_raw_data(uint8_t *uid) {
     return raw;
 }
 
+// The same checks as viking_decode_feed(), on a whole frame
+static bool viking_decode(const uint8_t *frame, uint8_t *data) {
+    const uint8_t *card = frame + 3;
+    uint8_t crc = 0x5A;
+    for (uint8_t i = 0; i < VIKING_DATA_SIZE; i++) {
+        crc ^= card[i];
+    }
+    if (((uint32_t)frame[0] << 16 | frame[1] << 8 | frame[2]) != VIKING_HEADER || crc != frame[7]) {
+        return false;
+    }
+    memcpy(data, card, VIKING_DATA_SIZE);
+    return true;
+}
+
 static bool viking_get_time(uint8_t interval, uint8_t base) {
     return interval >= (base - VIKING_READ_JITTER_TIME_BASE) &&
            interval <= (base + VIKING_READ_JITTER_TIME_BASE);
@@ -234,6 +248,7 @@ const protocol viking = {
         .start = (decoder_start)viking_decoder_start,
         .feed = (decoder_feed)viking_decoder_feed,
     },
+    .decode = viking_decode,
 };
 
 // Encode viking card number to T55xx blocks.

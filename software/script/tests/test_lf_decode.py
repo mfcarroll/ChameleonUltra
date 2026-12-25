@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""
+Host tests for the decode functions of card types that also have a reader of their own.
+
+Each test plays frames to the type's reader and gives the same bits to lf_protocol_search(). Both must find the same
+card, or none.
+"""
+
+import unittest
+
+from lf_host import compile_and_run
+
+COMMON = r"""
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "lf_host_wave.h"
+#include "protocols/protocols.h"
+
+static uint32_t seed = 1;
+static uint8_t random_byte(void) {
+    seed = seed * 1103515245u + 12345u;
+    return (uint8_t)(seed >> 16);
+}
+
+// What the type's own reader reports for a card that repeats this frame
+static bool read_card(const protocol *p, const lf_modulation_t *mod, const uint8_t *frame, uint8_t *data) {
+    static nrf_pwm_values_wave_form_t v[256];
+    lf_wave_t w = {.v = v, .cap = 256, .ticks_per_cycle = 1};
+    assert(lf_wave_render(mod, frame, &w));
+    uint8_t *levels = lf_host_wave_levels(&w);
+    void *codec = p->alloc();
+    p->decoder.start(codec, 0);
+    const bool found = play(p, codec, levels, lf_host_wave_ticks(&w));
+    if (found) {
+        memcpy(data, p->get_data(codec), p->data_size);
+    }
+    p->free(codec);
+    free(levels);
+    return found;
+}
+
+// What decode() finds in two frame lengths of the repeating card, from a random bit on. `inverted` swaps the levels.
+static bool search_card(const protocol *p, const lf_modulation_t *mod, const uint8_t *frame, bool inverted, uint8_t *data) {
+    const protocol thin = {.data_size = p->data_size, .mod = *mod, .decode = p->decode};
+    uint8_t window[2 * LF_FRAME_MAX_BYTES] = {0};
+    const uint8_t start = random_byte();
+    for (uint16_t i = 0; i < 2 * mod->frame_bits; i++) {
+        lf_bit_set(window, i, lf_bit_get(frame, (start + i) % mod->frame_bits) != inverted);
+    }
+    return lf_protocol_search(&thin, window, 2 * mod->frame_bits, data);
+}
+
+static void check(const protocol *p, const lf_modulation_t *mod, const uint8_t *card, const uint32_t *blocks) {
+    uint8_t frame[LF_FRAME_MAX_BYTES] = {0};
+    uint8_t data[LF_PROTOCOL_DATA_MAX];
+    for (uint8_t i = 0; i < mod->frame_bits / 32; i++) {
+        lf_bits_set(frame, i * 32, 32, blocks[1 + i]);
+    }
+    assert(p->decode(frame, data) && memcmp(data, card, p->data_size) == 0);
+    for (uint8_t inverted = 0; inverted < 2; inverted++) {
+        memset(data, 0xA5, sizeof(data));
+        assert(search_card(p, mod, frame, inverted, data) && memcmp(data, card, p->data_size) == 0);
+        assert(data[p->data_size] == 0xA5);
+    }
+    memset(data, 0xA5, sizeof(data));
+    assert(read_card(p, mod, frame, data) && memcmp(data, card, p->data_size) == 0);
+    // Neither accepts a card with one wrong bit
+    for (uint16_t bit = 0; bit < mod->frame_bits; bit++) {
+        lf_bit_set(frame, bit, !lf_bit_get(frame, bit));
+        memset(data, 0xA5, sizeof(data));
+        assert(!p->decode(frame, data) && data[0] == 0xA5);
+        assert(!search_card(p, mod, frame, false, data) && !read_card(p, mod, frame, data));
+        lf_bit_set(frame, bit, !lf_bit_get(frame, bit));
+    }
+}
+"""
+
+VIKING = (
+    r"""
+#include <stdbool.h>
+#include "protocols/viking.h"
+
+// The reader gets the time between falling edges
+static bool play(const protocol *p, void *codec, const uint8_t *levels, uint32_t cycles) {
+    uint32_t last = 0;
+    for (uint32_t t = 1; t < 5 * cycles; t++) {
+        if (!levels[t % cycles] && levels[(t - 1) % cycles]) {
+            if (p->decoder.feed(codec, (uint16_t)(t - last))) {
+                return true;
+            }
+            last = t;
+        }
+    }
+    return false;
+}
+"""
+    + COMMON
+    + r"""
+int main(void) {
+    const lf_modulation_t mod = {
+        .modulation = LF_MODULATION_ASK, .coding = LF_ASK_MANCHESTER, .bit_cycles = 32, .frame_bits = 64,
+    };
+    for (uint16_t round = 0; round < 500; round++) {
+        uint8_t card[4];
+        uint32_t blocks[8];
+        for (uint8_t i = 0; i < sizeof(card); i++) {
+            card[i] = random_byte();
+        }
+        assert(viking_t55xx_writer(card, blocks) == 3);
+        check(&viking, &mod, card, blocks);
+    }
+    return 0;
+}
+"""
+)
+
+SOURCES = (
+    "protocols/lf_protocol.c",
+    "utils/lf_modulation.c",
+    "utils/lf_wave.c",
+    "utils/manchester.c",
+    "../../hex_utils.c",
+)
+CFLAGS = ("-O2", "-Wno-unused-parameter", "-Wno-sign-compare")
+
+
+class TestDecode(unittest.TestCase):
+    def test_viking(self):
+        compile_and_run(VIKING, sources=("protocols/viking.c", *SOURCES), cflags=CFLAGS)
+
+
+if __name__ == "__main__":
+    unittest.main()
