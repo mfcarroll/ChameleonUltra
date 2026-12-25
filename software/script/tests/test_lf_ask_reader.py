@@ -398,6 +398,20 @@ int main(void) {
         assert(!feed_frame(&c, good, data));
     }
     assert(feed_frame(&c, good, data) == 64 && memcmp(data, good, 8) == 0);
+    // Both streams decode every frame but the first, which only stream 1 has. Its copy comes half a bit after stream 0's.
+    lf_frame_check_start(&c, &weak);
+    uint8_t repeats = 0;
+    for (bool found = false; !found; repeats++) {
+        assert(repeats < 3);
+        for (uint16_t i = 0; i < 64 && !found; i++) {
+            const bool bit = lf_bit_get((const uint8_t *)good, i);
+            c.cycles += 16;
+            found = repeats > 0 && lf_frame_check_bit(&c, 0, bit, data);
+            c.cycles += 16;
+            found = found || lf_frame_check_bit(&c, 1, bit, data);
+        }
+    }
+    assert(repeats == 3);
     // After a wrong one, it takes one more, right behind it or an odd number of repeats later
     lf_frame_check_start(&c, &p);
     assert(!feed_frame(&c, good, data) && !feed_frame(&c, bad, data));

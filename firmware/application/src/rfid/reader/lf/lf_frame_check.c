@@ -131,6 +131,12 @@ bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *
             return false;
         }
     }
+    // Both streams can decode the same frame, half a bit apart. If the other stream has just used this frame to confirm this
+    // stream's candidate, keep the candidate. Starting it over here would repeat with every frame.
+    if (s->confirmed && memcmp(s->candidate, card, c->p->data_size) == 0 &&
+            c->cycles - s->candidate_cycles <= (uint32_t)FRAME_SLACK_BITS * c->p->mod.bit_cycles) {
+        return false;
+    }
     // Keep an older candidate that is another card for a while. Bits that decode to a second card in every frame would
     // otherwise replace the first one each time, and neither would be confirmed. The same card at a distance that
     // isn't a whole number of repeats starts over. If it didn't, several repeats of a longer card could add up to a
