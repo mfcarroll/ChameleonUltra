@@ -244,7 +244,7 @@ class TestIdentify(unittest.TestCase):
             Command.LF_PROTOCOL_GET_EMU_DATA: (Status.SUCCESS, record),
             Command.LF_RAW_IDENTIFY: (Status.SUCCESS, answer),
         }
-        get = (Command.LF_PROTOCOL_GET_EMU_DATA, b"\x00\xbf")
+        get = (Command.LF_PROTOCOL_GET_EMU_DATA, b"\x00\xbe")
         ask = (Command.LF_RAW_IDENTIFY, record)
         requests, output = self.run_cli([], slot)
         self.assertEqual([get, ask], requests)
@@ -316,11 +316,11 @@ class TestIdentify(unittest.TestCase):
                 },
             )
         self.assertEqual(
-            (Command.LF_PROTOCOL_SET_EMU_DATA, b"\x00\xbf" + record),
+            (Command.LF_PROTOCOL_SET_EMU_DATA, b"\x00\xbe" + record),
             self.device.requests[-1],
         )
         self.assertEqual(
-            (Command.SET_SLOT_TAG_TYPE, b"\x07\x00\xbf"), self.device.requests[-2]
+            (Command.SET_SLOT_TAG_TYPE, b"\x07\x00\xbe"), self.device.requests[-2]
         )
 
 
