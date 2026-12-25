@@ -188,6 +188,8 @@ class TestKeriNxt(unittest.TestCase):
         ):
             with self.subTest(argv=argv), self.assertRaises(ArgsParserError):
                 self.card_from(*argv)
+        with self.assertRaisesRegex(ArgsParserError, "--raw must be exactly 32 hex"):
+            self.card_from("--raw", VECTORS[0] + "0")
 
     def test_cli_shows_card(self):
         card = bytes.fromhex(VECTORS[0])[4:]

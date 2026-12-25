@@ -2,7 +2,7 @@
 
 from chameleon_enum import TagSpecificType
 from chameleon_utils import ArgsParserError
-from lf_protocols import LFProtocol
+from lf_protocols import LFProtocol, parse_hex
 
 PREAMBLE = bytes((0x00, 0x01, 0x01, 0x01))
 DATA_BYTES = 12
@@ -54,7 +54,7 @@ class KeriNxt(LFProtocol):
         if args.raw is None:
             return None
         try:
-            return from_frame(bytes.fromhex(args.raw))
+            return from_frame(parse_hex(args.raw, "--raw", FRAME_BYTES))
         except ValueError as error:
             raise ArgsParserError(str(error)) from None
 
