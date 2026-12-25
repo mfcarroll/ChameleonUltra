@@ -96,6 +96,21 @@ class TestLfProtocolCli(unittest.TestCase):
             ["read", "write", "econfig"], [child.name for child in group.children]
         )
 
+    def test_existing_group_keeps_its_commands(self):
+        root = chameleon_cli_unit.CLITree(root=True)
+        group = root.subgroup("acme", "Another ACME group")
+        own = [
+            group.command(name)(chameleon_cli_unit.HWSlotList)
+            for name in ("read", "write")
+        ]
+        with mock.patch.object(chameleon_cli_unit, "lf", root):
+            chameleon_cli_unit.add_lf_protocol_commands(
+                self.protocols[TagSpecificType.EM410X_16]
+            )
+        self.assertEqual([group], root.children)
+        self.assertEqual(["read", "write", "econfig"], [c.name for c in group.children])
+        self.assertEqual(own, [c.cls for c in group.children[:2]])
+
     def test_read(self):
         card = bytes([0, 0, 0x05, 0x39])
         requests, output = self.run_command(
