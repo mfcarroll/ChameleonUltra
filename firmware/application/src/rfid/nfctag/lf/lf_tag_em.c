@@ -24,6 +24,7 @@
 #include "tag_emulation.h"
 #include "tag_persistence.h"
 #include "utils.h"
+#include "utils/lf_wave.h"
 
 #define NRF_LOG_MODULE_NAME tag_em410x
 #include "nrf_log.h"
@@ -54,6 +55,17 @@ static nrf_pwm_clk_t m_pwm_clk = NRF_PWM_CLK_125kHz;
 #define LF_TAG_BURST_MIN_FRAMES 2
 #define LF_TAG_BURST_MAX_FRAMES 255
 static uint16_t m_frames_per_burst = LF_TAG_BURST_MIN_FRAMES;
+
+// Plays m_frames_per_burst frames and stops
+static void play_burst(void) {
+    if (m_pwm_seq->repeats == 0) {
+        nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, m_frames_per_burst, NRFX_PWM_FLAG_STOP);
+    } else {
+        // Only the shared buffer's waveforms have repeats. lf_wave.h says why they play in two parts.
+        nrfx_pwm_complex_playback(&m_broadcast, lf_wave_body(), lf_wave_last_entry(), m_frames_per_burst,
+                                  NRFX_PWM_FLAG_STOP);
+    }
+}
 
 static void lf_field_lost(void) {
     // Open the incident interruption, so that the next event can be in and out normally
@@ -115,7 +127,7 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
     // PWM has fully released LF_MOD, so ANT_NO_MOD() and the settle delay are
     // effective. NRFX_PWM_FLAG_LOOP kept the pin owned by the peripheral,
     // making the field check always read "present" due to self-drive on LF_RSSI.
-    nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, m_frames_per_burst, NRFX_PWM_FLAG_STOP);
+    play_burst();
 
     NRF_LOG_INFO("LF FIELD DETECTED");
 }
@@ -141,7 +153,7 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
     bsp_delay_ms(2);  // let peak detector drain: ~2 ms time constant on LF_RSSI
     if (is_lf_field_exists()) {
         // Field still present — play another finite burst then check again.
-        nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, m_frames_per_burst, NRFX_PWM_FLAG_STOP);
+        play_burst();
     } else {
         // Field gone — clean up.
         lf_field_lost();

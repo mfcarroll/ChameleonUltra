@@ -16,3 +16,10 @@ nrf_pwm_values_wave_form_t *lf_wave_buffer(void);
 // The sequence that plays the first `entries` entries of the buffer, each one repeats + 1 times. A later call changes
 // the sequence it returned before.
 const nrf_pwm_sequence_t *lf_wave_sequence(uint16_t entries, uint16_t repeats);
+
+// The PWM ignores a sequence's repeats for the last entry before LOOPSDONE. A burst of lf_wave_sequence() would then cut
+// its last bit short. If that sequence has repeats, play these two in turn instead: every entry but the last, and the
+// last one written out without repeats. Only valid after an lf_wave_sequence() call that returned a sequence with
+// repeats.
+const nrf_pwm_sequence_t *lf_wave_body(void);
+const nrf_pwm_sequence_t *lf_wave_last_entry(void);
