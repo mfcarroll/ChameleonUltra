@@ -34,7 +34,7 @@ LF_PROTOCOL(lf_raw)
 // 205, AWID
 LF_PROTOCOL(awid)
 // 207, WatchNET
-// LF_PROTOCOL(watchnet)
+LF_PROTOCOL(watchnet)
 // 208, ICT
 // LF_PROTOCOL(ict)
 // 209, Keri NXT

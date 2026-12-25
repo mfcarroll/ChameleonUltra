@@ -363,6 +363,7 @@ class TagSpecificType(enum.IntEnum):
     Pyramid = 202
     Paradox = 203
     AWID = 205
+    WatchNET = 207
 
     # PSK Tag-Talk-First      300
     Indala = 300
@@ -456,6 +457,8 @@ class TagSpecificType(enum.IntEnum):
             return "Paradox"
         elif self == TagSpecificType.AWID:
             return "AWID"
+        elif self == TagSpecificType.WatchNET:
+            return "WatchNET"
         elif self == TagSpecificType.Pyramid:
             return "Farpointe/Pyramid"
         elif self == TagSpecificType.Gallagher:
