@@ -26,7 +26,10 @@ PRELUDE = r"""
 
 // What the EM410x reader finds. 0: no card
 static uint16_t card_type;
+static bool adv_paused;
+static bool scanned_while_paused;
 static uint8_t scan_em410x(uint8_t *uid) {
+    scanned_while_paused = adv_paused;
     if (card_type == 0) {
         return STATUS_LF_TAG_NO_FOUND;
     }
@@ -145,6 +148,19 @@ static bool fds_write_sync(uint16_t id, uint16_t key, uint16_t length, void *dat
     (void)data;
     return true;
 }
+static uint8_t pauses;
+static uint8_t resumes;
+static bool can_pause = true;
+static bool advertising_pause(void) {
+    pauses++;
+    adv_paused = can_pause;
+    return can_pause;
+}
+static void advertising_resume(void) {
+    assert(adv_paused);
+    resumes++;
+    adv_paused = false;
+}
 static void offline_status_ok(void) {}
 static void offline_status_error(void) {}
 
@@ -167,8 +183,11 @@ static uint16_t copy(uint16_t card, uint16_t slot) {
     card_type = card;
     slot_type = slot;
     loaded = 0;
+    pauses = resumes = 0;
     memset(slot_data, 0, sizeof(slot_data));
     btn_fn_copy_lf(3, slot);
+    // BLE advertising is paused for the read and comes back, whether or not a card was found
+    assert(pauses == 1 && resumes == can_pause && scanned_while_paused == can_pause);
     assert(card == 0 ? loaded == 0 && slot_data[0] == 0 : loaded == slot_type && slot_data[4] == 0x11);
     return slot_type;
 }
@@ -183,6 +202,14 @@ int main(void) {
         // No card: the slot keeps its type and its data
         assert(copy(0, slots[i]) == slots[i]);
     }
+    // Advertising that doesn't run, so there is nothing to resume
+    can_pause = false;
+    assert(copy(0, TAG_TYPE_EM410X) == TAG_TYPE_EM410X);
+    can_pause = true;
+    // A type that the button can't read
+    pauses = resumes = 0;
+    btn_fn_copy_lf(3, TAG_TYPE_PAC);
+    assert(pauses == resumes);
     // A build whose slots can't emulate these rates
     rates_listed = false;
     assert(copy(TAG_TYPE_EM410X_32, TAG_TYPE_EM410X) == TAG_TYPE_EM410X);
