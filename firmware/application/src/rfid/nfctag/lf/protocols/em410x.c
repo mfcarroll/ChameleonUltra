@@ -318,7 +318,7 @@ static bool em410x_decode(const uint8_t *frame, uint8_t *data) {
     if (memcmp(frame, expected, sizeof(expected)) != 0) {
         return false;
     }
-    // The ID 0 is refused. Its frame is 9 ones and 55 zeros, and a weak InstaFob signal can look like that at RF/32.
+    // Refuse the ID 0. Its frame is 9 ones and 55 zeros, and a weak InstaFob signal can look like that at RF/32.
     static const uint8_t no_uid[EM_DATA_SIZE_BASE] = {0};
     if (memcmp(uid, no_uid, sizeof(uid)) == 0) {
         return false;
