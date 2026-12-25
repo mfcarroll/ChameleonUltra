@@ -45,12 +45,16 @@ typedef enum {
 // Only ASK Manchester without the two flags above can have it. lf_wave_render() refuses it for the rest.
 #define LF_MODF_TERMINATOR (0x04)
 #define LF_TERMINATOR_BITS (4)
+// The card's readers use a field of 134.2 kHz, not 125 kHz. bit_cycles stays the card's own rate, such as 32 for FDX-B.
+// Each carrier cycle then plays as LF_TICKS_PER_CYCLE_134 ticks of 16 MHz. That is 134.45 kHz, 0.19 % fast.
+#define LF_MODF_CARRIER_134 (0x08)
+#define LF_TICKS_PER_CYCLE_134 (119)
 // The FSK edge rule, in bits 4 and 5
 #define LF_MODF_FSK_EDGE_SHIFT (4)
 #define LF_MODF_FSK_EDGE(flags) ((lf_fsk_edge_t)(((flags) >> LF_MODF_FSK_EDGE_SHIFT) & 0x03))
 #define LF_MODF_FSK_EDGE_SET(edge) ((edge) << LF_MODF_FSK_EDGE_SHIFT)
 
-// How a frame goes on the air. One carrier cycle is 8 us at 125 kHz.
+// How a frame goes on the air. One carrier cycle is 8 us at 125 kHz, or 7.44 us with LF_MODF_CARRIER_134.
 typedef struct {
     uint8_t modulation;   // lf_modulation_kind_t
     uint8_t coding;       // lf_ask_coding_t or lf_psk_coding_t. 0 for FSK
@@ -66,7 +70,7 @@ _Static_assert(sizeof(lf_modulation_t) == 8, "lf_modulation_t has padding");
 typedef struct {
     nrf_pwm_values_wave_form_t *v;  // in: where the entries go. NULL to only count them
     uint16_t cap;                   // in: entries that fit in v
-    uint8_t ticks_per_cycle;        // in: PWM ticks per carrier cycle. 1 at a 125 kHz base clock, 8 at 1 MHz
+    uint8_t ticks_per_cycle;        // in: PWM ticks per carrier cycle, from lf_wave_ticks_per_cycle()
     bool allow_repeats;             // in: a PSK bit may be one entry that the PWM repeats
     uint16_t n;                     // out: entries written
     uint16_t repeats;               // out: extra plays of each entry
@@ -81,5 +85,6 @@ bool lf_mod_psk(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w);
 // Calls the function above that matches m->modulation
 bool lf_wave_render(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w);
 
-// The ticks_per_cycle for this description: 8 for PSK, 1 for ASK and FSK
+// The ticks_per_cycle for this description, which also decides the PWM's base clock: LF_TICKS_PER_CYCLE_134 at 16 MHz with
+// LF_MODF_CARRIER_134, else 8 at 1 MHz for PSK and 1 at 125 kHz for ASK and FSK
 uint8_t lf_wave_ticks_per_cycle(const lf_modulation_t *m);

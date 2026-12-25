@@ -164,6 +164,18 @@ static nrf_pwm_clk_t pwm_clk_for_type(tag_specific_type_t type) {
     return IS_PSK1_TYPE(type) ? NRF_PWM_CLK_1MHz : NRF_PWM_CLK_125kHz;
 }
 
+// The base clock that lf_wave_ticks_per_cycle() counted on
+static nrf_pwm_clk_t pwm_clk_for_ticks(uint8_t ticks_per_cycle) {
+    switch (ticks_per_cycle) {
+        case LF_TICKS_PER_CYCLE_134:
+            return NRF_PWM_CLK_16MHz;
+        case 8:
+            return NRF_PWM_CLK_1MHz;
+        default:
+            return NRF_PWM_CLK_125kHz;
+    }
+}
+
 static void pwm_init(void) {
     nrfx_pwm_config_t cfg = NRFX_PWM_DEFAULT_CONFIG;
     cfg.output_pins[0] = LF_MOD;
@@ -344,7 +356,7 @@ static int lf_tag_data_load(tag_specific_type_t type, tag_data_buffer_t *buffer)
         }
         m_tag_type = type;
         m_pwm_seq = seq;
-        m_pwm_clk = ticks_per_cycle == 8 ? NRF_PWM_CLK_1MHz : NRF_PWM_CLK_125kHz;
+        m_pwm_clk = pwm_clk_for_ticks(ticks_per_cycle);
         return thin->data_size;
     }
 
@@ -441,7 +453,7 @@ static void update_frames_per_burst(void) {
         ticks += m_pwm_seq->values.p_wave_form[i].counter_top;
     }
     ticks *= (uint64_t)m_pwm_seq->repeats + 1u;
-    const uint32_t hz = (m_pwm_clk == NRF_PWM_CLK_1MHz) ? 1000000u : 125000u;
+    const uint32_t hz = m_pwm_clk == NRF_PWM_CLK_16MHz ? 16000000u : m_pwm_clk == NRF_PWM_CLK_1MHz ? 1000000u : 125000u;
     const uint64_t frame_us = ticks * 1000000u / hz;
     // pwm_handler() reads the count between bursts, so write it once
     uint64_t n = LF_TAG_BURST_MIN_FRAMES;

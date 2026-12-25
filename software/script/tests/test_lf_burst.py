@@ -143,6 +143,51 @@ int main(void) {
 """
 
 
+CLOCK_PRELUDE = r"""
+#include <assert.h>
+#include <stddef.h>
+
+#include "nrf_pwm.h"
+#include "utils/lf_modulation.h"
+
+typedef enum { NRF_PWM_CLK_16MHz, NRF_PWM_CLK_1MHz, NRF_PWM_CLK_125kHz } nrf_pwm_clk_t;
+#define LF_TAG_BURST_TARGET_MS 500
+#define LF_TAG_BURST_MIN_FRAMES 2
+#define LF_TAG_BURST_MAX_FRAMES 255
+static const nrf_pwm_sequence_t *m_pwm_seq;
+static nrf_pwm_clk_t m_pwm_clk;
+static uint16_t m_frames_per_burst;
+"""
+
+CLOCK_TEST = r"""
+int main(void) {
+    // One frame of 128 bits at RF/32, as entries of one bit
+    static nrf_pwm_values_wave_form_t v[128];
+    const nrf_pwm_sequence_t seq = {.values.p_wave_form = v, .length = 4 * 128};
+    static const struct {
+        uint8_t ticks_per_cycle;
+        nrf_pwm_clk_t clock;
+        uint16_t frames;
+    } cases[] = {
+        {1, NRF_PWM_CLK_125kHz, 16},  // 32.8 ms
+        {8, NRF_PWM_CLK_1MHz, 16},    // 32.8 ms
+        {LF_TICKS_PER_CYCLE_134, NRF_PWM_CLK_16MHz, 17},  // 30.5 ms
+    };
+    m_pwm_seq = &seq;
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        for (size_t i = 0; i < 128; i++) {
+            v[i].counter_top = 32 * cases[c].ticks_per_cycle;
+        }
+        m_pwm_clk = pwm_clk_for_ticks(cases[c].ticks_per_cycle);
+        assert(m_pwm_clk == cases[c].clock);
+        update_frames_per_burst();
+        assert(m_frames_per_burst == cases[c].frames);
+    }
+    return 0;
+}
+"""
+
+
 class TestBurst(unittest.TestCase):
     def test_every_frame_of_a_burst_is_whole(self):
         play_burst = source_text(
@@ -159,6 +204,18 @@ class TestBurst(unittest.TestCase):
             ),
             cflags=("-fsanitize=address,undefined", "-fno-sanitize-recover=all"),
         )
+
+    def test_clock_and_burst_length(self):
+        path = "rfid/nfctag/lf/lf_tag_em.c"
+        clock = source_text(
+            path, "static nrf_pwm_clk_t pwm_clk_for_ticks(", "static void pwm_init("
+        )
+        frames = source_text(
+            path,
+            "static void update_frames_per_burst(",
+            "/** @brief lf card data loader",
+        )
+        compile_and_run(CLOCK_PRELUDE + clock + frames + CLOCK_TEST)
 
 
 if __name__ == "__main__":

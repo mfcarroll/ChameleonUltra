@@ -142,7 +142,7 @@ class TestLfRaw(unittest.TestCase):
             (10, 225),  # frame_bits
             (11, 0xFF),
             (5, 1),  # a coding for FSK
-            (9, 0x08),  # flags with no meaning
+            (9, 0x40),  # flags with no meaning
             (9, 0x40),
             (9, 0x80),
         ):
