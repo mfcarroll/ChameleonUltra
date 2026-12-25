@@ -471,6 +471,8 @@ int main(void) {
     p.mod.bit_cycles = 128;
     p.mod.frame_bits = 224;
     assert(lf_frame_timeout_ms(&p, 500) == 8 * 224 * 128 / 125);
+    p.timeout_frames = 30;
+    assert(lf_frame_timeout_ms(&p, 500) == 30 * 224 * 128 / 125);
     p.mod.bit_cycles = 32;
     p.mod.frame_bits = 64;
 

@@ -153,6 +153,7 @@ bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *
 }
 
 uint32_t lf_frame_timeout_ms(const protocol *p, uint32_t min_ms) {
-    const uint32_t ms = TIMEOUT_FRAMES * frame_cycles(&p->mod) / CARRIER_CYCLES_PER_MS;
+    const uint32_t frames = p->timeout_frames > 0 ? p->timeout_frames : TIMEOUT_FRAMES;
+    const uint32_t ms = frames * frame_cycles(&p->mod) / CARRIER_CYCLES_PER_MS;
     return ms > min_ms ? ms : min_ms;
 }

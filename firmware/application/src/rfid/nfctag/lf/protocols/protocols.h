@@ -61,6 +61,7 @@ typedef struct {
     // The shared readers report a card after three equal frames instead of two. Set it if one wrong bit can turn a frame
     // into another valid card. Noise can cause the same error in two frames.
     bool three_frames;
+    uint8_t timeout_frames;  // how many frames a read may last. 0: the shared readers' default
 } protocol;
 
 // The thin codec in lf_protocol_list.h with this type, or NULL

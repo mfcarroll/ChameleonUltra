@@ -5,4 +5,4 @@ Each `.c` file here is one LF card type: `encode`, `decode`, and a `protocol` en
 a name that no other firmware source file has. `../lf_protocol_list.h` turns the type on.
 
 If one wrong bit can turn a frame into another valid card, set `three_frames`. The shared readers then wait for a third
-equal frame.
+equal frame. If a real card still needs more time than the readers allow, set `timeout_frames`.
