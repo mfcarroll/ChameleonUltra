@@ -54,7 +54,7 @@ static bool acme_encode(const uint8_t *data, uint8_t *out) {
 }
 #define SLOT_SIZE 20
 #define MOD {.modulation = LF_MODULATION_ASK, .coding = LF_ASK_MANCHESTER, .bit_cycles = 32, .frame_bits = 32}
-static const protocol small = {.tag_type = TAG_TYPE_EM410X_16, .data_size = 4, .mod = MOD, .encode = acme_encode};
+static protocol small = {.tag_type = TAG_TYPE_EM410X_16, .data_size = 4, .mod = MOD, .encode = acme_encode};
 static const protocol large = {
     .tag_type = TAG_TYPE_EM410X_32, .data_size = SLOT_SIZE + 8, .mod = MOD, .encode = acme_encode,
 };
@@ -146,6 +146,64 @@ int main(void) {
     assert((RUN(OPTIONS, 7, 9, 0, 0, 0) == STATUS_PAR_ERR));
     assert((RUN(OPTIONS, 7, 1, 0, 0) == STATUS_PAR_ERR && run(OPTIONS, NULL, 0) == STATUS_PAR_ERR));
     free(slot_data);
+    return 0;
+}
+"""
+
+SCAN_PRELUDE = r"""
+#define STATUS_LF_TAG_OK 0x40
+#define STATUS_LF_TAG_NO_FOUND 0x41
+#define STATUS_NOT_IMPLEMENTED 0x69
+
+static uint32_t g_timeout_readem_ms = 500;
+uint32_t lf_frame_timeout_ms(const protocol *p, uint32_t min_ms) {
+    (void)p;
+    return min_ms + 100;
+}
+static bool card_present;
+static const lf_modulation_t *read_mod;
+static bool lf_ask_read(const protocol *p, uint8_t *data, uint32_t timeout_ms) {
+    assert(timeout_ms == 600);
+    read_mod = &p->mod;
+    if (card_present) {
+        memset(data, 0x5A, p->data_size);
+    }
+    return card_present;
+}
+"""
+
+SCAN_TEST = r"""
+static bool any_decode(const uint8_t *card_frame, uint8_t *data) {
+    (void)card_frame;
+    (void)data;
+    return true;
+}
+
+static uint16_t scan(const uint8_t *request, uint16_t length) {
+    return cmd_processor_lf_protocol_scan(0, 0, length, (uint8_t *)request)->status;
+}
+
+int main(void) {
+    static const uint8_t request[] = {0, 101, 0};
+    static const uint8_t unknown[] = {0, 99};
+    assert(scan(request, 1) == STATUS_PAR_ERR && scan(request, 3) == STATUS_PAR_ERR);
+    assert(scan(unknown, 2) == STATUS_PAR_ERR);
+
+    // A type without decode()
+    assert(scan(request, 2) == STATUS_NOT_IMPLEMENTED && read_mod == NULL);
+
+    small.decode = any_decode;
+    assert(scan(request, 2) == STATUS_LF_TAG_NO_FOUND && frame.length == 0 && read_mod == &small.mod);
+    card_present = true;
+    assert(scan(request, 2) == STATUS_LF_TAG_OK && frame.length == 4 && frame.data[3] == 0x5A);
+    small.mod.coding = LF_ASK_BIPHASE;
+    assert(scan(request, 2) == STATUS_LF_TAG_OK);
+
+    // Modulations without a reader
+    small.mod.coding = LF_ASK_NRZ;
+    assert(scan(request, 2) == STATUS_NOT_IMPLEMENTED && frame.length == 0);
+    small.mod.modulation = LF_MODULATION_PSK;
+    assert(scan(request, 2) == STATUS_NOT_IMPLEMENTED);
     return 0;
 }
 """
@@ -248,6 +306,40 @@ class TestLfCommands(unittest.TestCase):
             ),
             cflags=(
                 "-Wno-unused-parameter",
+                "-fsanitize=address,undefined",
+                "-fno-sanitize-recover=all",
+            ),
+        )
+
+    def test_scan_command(self):
+        code = (
+            source_text(
+                "app_cmd.c",
+                "#define LF_PROTOCOL_TYPE_SIZE",
+                "static void change_slot_auto(",
+            )
+            + source_text(
+                "rfid/reader/lf/lf_reader_main.c",
+                "uint8_t scan_lf_protocol(",
+                "/**\n * Write any thin codec's card data",
+            )
+            + source_text(
+                "app_cmd.c",
+                "static data_frame_tx_t *cmd_processor_lf_protocol_scan(",
+                "static data_frame_tx_t *cmd_processor_lf_protocol_write_to_t55xx(",
+            )
+        )
+        compile_and_run(
+            PRELUDE + SCAN_PRELUDE + code + SCAN_TEST,
+            sources=(
+                "protocols/lf_protocol.c",
+                "utils/lf_modulation.c",
+                "utils/lf_wave.c",
+            ),
+            cflags=(
+                "-Wno-unused-parameter",
+                "-Wno-unused-function",
+                "-Wno-unused-variable",
                 "-fsanitize=address,undefined",
                 "-fno-sanitize-recover=all",
             ),
