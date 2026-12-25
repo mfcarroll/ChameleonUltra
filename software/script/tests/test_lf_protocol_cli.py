@@ -40,6 +40,8 @@ class Acme(LFProtocol):
         return args.cn.to_bytes(4, "big")
 
     def describe_card(self, card_data):
+        if card_data[0] == 0xEE:
+            raise ValueError("not an ACME card")
         return [("Card", str(int.from_bytes(card_data, "big")))]
 
 
@@ -148,6 +150,58 @@ class TestLfProtocolCli(unittest.TestCase):
         )
         self.assertEqual([(Command.LF_PROTOCOL_GET_EMU_DATA, b"\x00\x65")], requests)
         self.assertIn("7", output)
+
+    def test_econfig_shows_data_that_is_not_a_card(self):
+        _, output = self.run_command(
+            "econfig",
+            [],
+            {
+                Command.LF_PROTOCOL_GET_EMU_DATA: (
+                    Status.SUCCESS,
+                    bytes.fromhex("EE010203"),
+                )
+            },
+        )
+        self.assertIn("Not a valid ACME card", output)
+        self.assertIn("EE010203", output)
+
+    def test_refused_card_says_why(self):
+        for name, command, reason in (
+            ("econfig", Command.LF_PROTOCOL_SET_EMU_DATA, "slot's type"),
+            ("write", Command.LF_PROTOCOL_WRITE_TO_T55XX, "block 7"),
+        ):
+            answers = {
+                Command.LF_T55XX_WRITE_FEATURES: (Status.SUCCESS, b"\x01"),
+                command: (Status.PAR_ERR, b""),
+            }
+            with self.assertRaisesRegex(UnexpectedResponseError, reason):
+                self.run_command(name, ["--cn", "1337"], answers)
+
+    def test_slot_list_shows_data_that_is_not_a_card(self):
+        slot_info = [{"hf": 0, "lf": 0} for _ in range(8)]
+        slot_info[2]["lf"] = TagSpecificType.EM410X_16
+        cmd = mock.Mock()
+        cmd.get_slot_info.return_value = slot_info
+        cmd.get_active_slot.return_value = 0
+        cmd.get_enabled_slots.return_value = [{"hf": False, "lf": True}] * 8
+        cmd.get_all_slot_nicks.return_value = [{"hf": "", "lf": ""}] * 8
+        cmd.lf_protocol_get_emu_data.return_value = bytes.fromhex("EE010203")
+        unit = chameleon_cli_unit.HWSlotList()
+        unit._device_cmd = cmd
+        output = io.StringIO()
+        args = unit.args_parser().parse_args([])
+        with mock.patch.object(chameleon_cli_unit, "LF_PROTOCOLS", self.protocols):
+            with contextlib.redirect_stdout(output):
+                unit.on_exec(args)
+        self.assertIn("EE010203", output.getvalue())
+        # The slot that was active before is active again
+        self.assertEqual(1, cmd.set_active_slot.call_args_list[-1].args[0])
+
+    def test_parse_hex(self):
+        self.assertEqual(b"\x01\xab", lf_protocols.parse_hex("01aB", "--raw", 2))
+        for value in ("01a", "01abcd", "01 ab", "01ag", ""):
+            with self.assertRaisesRegex(ArgsParserError, "--raw must be exactly 4"):
+                lf_protocols.parse_hex(value, "--raw", 2)
 
 
 if __name__ == "__main__":
