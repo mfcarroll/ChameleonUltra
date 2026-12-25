@@ -136,6 +136,9 @@ bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *
         memcpy(s->candidate, card, c->p->data_size);
         s->candidate_cycles = c->cycles;
         s->has_candidate = true;
+    } else {
+        // The candidate now needs min_frames - 1 more frames without another card between them
+        s->candidate_frames = 1;
     }
     return false;
 }

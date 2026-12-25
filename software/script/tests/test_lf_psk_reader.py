@@ -312,6 +312,12 @@ int main(void) {
     assert(!feed_bits(&d.check, frame[0], 96, data) && !feed_bits(&d.check, frame[1], 96, data));
     assert(!feed_bits(&d.check, frame[0], 96, data) && !feed_bits(&d.check, frame[1], 96, data));
 
+    // Another card starts the count again
+    lf_psk_demod_break(&d);
+    assert(!feed_bits(&d.check, frame[0], 96, data) && !feed_bits(&d.check, frame[0], 96, data));
+    assert(!feed_bits(&d.check, frame[1], 96, data) && !feed_bits(&d.check, frame[0], 96, data));
+    assert(feed_bits(&d.check, frame[0], 96, data) == 96 && memcmp(data, card, p.data_size) == 0);
+
     // A frame longer than half the maximum needs three frames too
     const protocol longest = psk_type(LF_PSK_2, 32, 224);
     uint8_t long_card[CARD_DATA_MAX];
@@ -367,6 +373,13 @@ int main(void) {
             assert(scan_tag(&p, data) && memcmp(data, card, p.data_size) == 0);
         }
         late_batch = 0;
+        // One batch in ten is followed by a sample that the ADC misses. The phases after it are inverted. A frame that is
+        // many batches long rarely arrives whole, so this leaves those types out.
+        lost_sample = p.mod.frame_bits * p.mod.bit_cycles <= 2 * BATCH ? 10 : 0;
+        for (uint32_t i = 0; i < 8; i++) {
+            assert(scan_tag(&p, data) && memcmp(data, card, p.data_size) == 0);
+        }
+        lost_sample = 0;
         // A tag that comes after the points were measured
         for (tag_from = 1000; tag_from < 30000; tag_from += 3000) {
             assert(scan_tag(&p, data) && memcmp(data, card, p.data_size) == 0);
