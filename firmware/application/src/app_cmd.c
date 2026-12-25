@@ -1749,7 +1749,11 @@ static data_frame_tx_t *cmd_processor_lf_protocol_get_emu_data(uint16_t cmd, uin
     if (p == NULL || length != LF_PROTOCOL_TYPE_SIZE) {
         return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
     }
-    return data_frame_make(cmd, STATUS_SUCCESS, p->data_size, get_buffer_by_tag_type(p->tag_type)->buffer);
+    tag_data_buffer_t *buffer = get_buffer_by_tag_type(p->tag_type);
+    if (p->data_size > buffer->length) {
+        return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+    }
+    return data_frame_make(cmd, STATUS_SUCCESS, p->data_size, buffer->buffer);
 }
 
 static data_frame_tx_t *cmd_processor_lf_emu_options(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
