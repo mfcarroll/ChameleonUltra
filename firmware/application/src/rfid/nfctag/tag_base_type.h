@@ -91,7 +91,7 @@ typedef enum {
     //////// PSK Tag-Talk-First   300
     TAG_TYPE_INDALA = 300,
     // Indala 224-bit
-    // TAG_TYPE_INDALA_224 = 301,
+    TAG_TYPE_INDALA_224 = 301,
     // Keri
     // TAG_TYPE_KERI = 302,
     // NexWatch
