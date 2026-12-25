@@ -2,11 +2,21 @@
 
 from chameleon_enum import TagSpecificType
 from chameleon_utils import ArgsParserError
-from lf_protocols import LFProtocol
+from lf_protocols import LFProtocol, parse_hex
 
 PREAMBLE = bytes((0x00, 0x01, 0x01, 0x01))
 DATA_BYTES = 12
 FRAME_BYTES = len(PREAMBLE) + DATA_BYTES
+
+
+def is_pyramid(frame: bytes) -> bool:
+    """The twin of keri_nxt_is_pyramid() in the firmware"""
+    crc = 0
+    for byte in frame[2:15]:
+        crc ^= byte
+        for _ in range(8):
+            crc = crc >> 1 ^ (0x8C if crc & 1 else 0)
+    return crc == frame[15] and all(bin(byte).count("1") % 2 for byte in frame[1:15])
 
 
 def from_frame(frame: bytes) -> bytes:
@@ -17,6 +27,8 @@ def from_frame(frame: bytes) -> bytes:
         raise ValueError(f"A Keri NXT frame starts with {PREAMBLE.hex()}")
     if not any(frame[len(PREAMBLE) :]):
         raise ValueError("The Keri NXT frame holds no data")
+    if is_pyramid(frame):
+        raise ValueError("This is a Farpointe Pyramid frame, not a Keri NXT one")
     return frame[len(PREAMBLE) :]
 
 
@@ -42,12 +54,14 @@ class KeriNxt(LFProtocol):
         if args.raw is None:
             return None
         try:
-            return from_frame(bytes.fromhex(args.raw))
+            return from_frame(parse_hex(args.raw, "--raw", FRAME_BYTES))
         except ValueError as error:
             raise ArgsParserError(str(error)) from None
 
     def describe_card(self, card_data):
-        return [("Raw", to_frame(card_data).hex().upper())]
+        frame = to_frame(card_data)
+        from_frame(frame)
+        return [("Raw", frame.hex().upper())]
 
 
 PROTOCOL = KeriNxt()
