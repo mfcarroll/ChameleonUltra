@@ -233,6 +233,53 @@ int main(void) {
 """
 )
 
+THREE_FRAMES = (
+    WEAK[: WEAK.index("int main(void)")]
+    + r"""
+// A T5577's subcarrier runs on across the bit boundaries, so its phase in a bit differs from frame to frame. One of the
+// two streams often misses the first frame.
+static uint32_t read_t5577(const protocol *p, const uint8_t *frame, uint32_t start, double phase, uint8_t *data) {
+    lf_fsk_demod_t demod;
+    assert(lf_fsk_demod_start(&demod, p));
+    double antenna = 0;
+    uint32_t found = 0;
+    for (uint32_t t = 1; t < read_cycles(p) && !found; t++) {
+        double level = 1;
+        if (t >= start) {
+            const uint32_t bit = (t - start) / p->mod.bit_cycles % p->mod.frame_bits;
+            level = phase < 0.5 ? 1 : -1;
+            phase = fmod(phase + 1.0 / (lf_bit_get(frame, bit) ? p->mod.sub_div_1 : p->mod.sub_div_0), 1);
+        }
+        antenna += (level - antenna) * 0.4;
+        found = lf_fsk_demod_feed(&demod, (uint16_t)(8000 + 1000 * antenna + 100 * gauss()), data) ? t : 0;
+    }
+    lf_fsk_demod_stop(&demod);
+    return found;
+}
+
+int main(void) {
+    protocol p = fsk_type(0, 50, 96);
+    p.decode = weak_decode;
+    p.three_frames = true;
+    uint32_t missed = 0;
+    for (uint32_t start = 400; start < 450; start++) {
+        for (uint8_t i = 0; i < 20; i++) {
+            uint8_t card[CARD_DATA_MAX];
+            uint8_t frame[LF_FRAME_MAX_BYTES] = {0};
+            uint8_t data[LF_PROTOCOL_DATA_MAX];
+            random_card(card, p.data_size);
+            assert(p.encode(card, frame));
+            const uint32_t found = read_t5577(&p, frame, start, i / 20.0, data);
+            assert(!found || memcmp(data, card, p.data_size) == 0);
+            missed += found == 0;
+        }
+    }
+    fprintf(stderr, "three frames: %u of 1000 missed\n", missed);
+    return missed != 0;
+}
+"""
+)
+
 RULES = (
     FSK
     + r"""
@@ -360,6 +407,9 @@ class TestLfFskReader(unittest.TestCase):
 
     def test_misread_bits(self):
         run(WEAK)
+
+    def test_reads_three_frames_of_a_t5577(self):
+        run(THREE_FRAMES)
 
     def test_refuses_other_types(self):
         run(RULES)

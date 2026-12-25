@@ -383,6 +383,35 @@ int main(void) {
     // The second good frame is
     lf_frame_check_start(&c, &p);
     assert(!feed_frame(&c, good, data) && feed_frame(&c, good, data) == 64 && memcmp(data, good, 8) == 0);
+    // A type with three_frames needs a third
+    protocol weak = p;
+    weak.three_frames = true;
+    lf_frame_check_start(&c, &weak);
+    assert(!feed_frame(&c, good, data) && !feed_frame(&c, good, data) && feed_frame(&c, good, data) == 64);
+    lf_frame_check_start(&c, &weak);
+    assert(!feed_frame(&c, good, data) && !feed_frame(&c, good, data));
+    assert(!feed_frame(&c, bad, data) && !feed_frame(&c, empty, data) && feed_frame(&c, good, data) == 64);
+    // Two equal wrong frames only delay the right card
+    lf_frame_check_start(&c, &weak);
+    assert(!feed_frame(&c, bad, data) && !feed_frame(&c, bad, data));
+    for (uint8_t i = 0; i < 5; i++) {
+        assert(!feed_frame(&c, good, data));
+    }
+    assert(feed_frame(&c, good, data) == 64 && memcmp(data, good, 8) == 0);
+    // Both streams decode every frame but the first, which only stream 1 has. Its copy comes half a bit after stream 0's.
+    lf_frame_check_start(&c, &weak);
+    uint8_t repeats = 0;
+    for (bool found = false; !found; repeats++) {
+        assert(repeats < 3);
+        for (uint16_t i = 0; i < 64 && !found; i++) {
+            const bool bit = lf_bit_get((const uint8_t *)good, i);
+            c.cycles += 16;
+            found = repeats > 0 && lf_frame_check_bit(&c, 0, bit, data);
+            c.cycles += 16;
+            found = found || lf_frame_check_bit(&c, 1, bit, data);
+        }
+    }
+    assert(repeats == 3);
     // After a wrong one, it takes one more, right behind it or an odd number of repeats later
     lf_frame_check_start(&c, &p);
     assert(!feed_frame(&c, good, data) && !feed_frame(&c, bad, data));
@@ -442,6 +471,8 @@ int main(void) {
     p.mod.bit_cycles = 128;
     p.mod.frame_bits = 224;
     assert(lf_frame_timeout_ms(&p, 500) == 8 * 224 * 128 / 125);
+    p.timeout_frames = 30;
+    assert(lf_frame_timeout_ms(&p, 500) == 30 * 224 * 128 / 125);
     p.mod.bit_cycles = 32;
     p.mod.frame_bits = 64;
 

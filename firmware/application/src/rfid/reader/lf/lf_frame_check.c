@@ -12,7 +12,7 @@
 #define PM3_SILENCE_BITS (8)
 // A candidate that no other frame confirms gives way to a new one after this many frame lengths
 #define CANDIDATE_FRAMES (3)
-// Room for a wrong candidate to expire and for two good frames after it
+// Room for a wrong candidate to expire and for two good frames after it. A type with three_frames can need all of it.
 #define TIMEOUT_FRAMES (8)
 #define CARRIER_CYCLES_PER_MS (125)
 // 16 MHz ticks in one cycle of this reader's 125 kHz carrier. LF_TICKS_PER_CYCLE_134 is its counterpart at 134.2 kHz.
@@ -118,10 +118,24 @@ bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *
     // which comes again after two EM410x repeats, never after one. So accept two frames in a row, or more frames whose
     // distances have no common divisor.
     for (uint8_t i = 0; i < LF_FRAME_STREAMS; i++) {
-        if (repeats_between(c, &c->stream[i], card) == 1) {
-            memcpy(data, card, c->p->data_size);
-            return true;
+        lf_frame_stream_t *first = &c->stream[i];
+        if (repeats_between(c, first, card) == 1) {
+            if (!c->p->three_frames || first->confirmed) {
+                memcpy(data, card, c->p->data_size);
+                return true;
+            }
+            // A common divisor of 1 lets the third frame come any whole number of repeats later
+            first->confirmed = true;
+            first->candidate_repeats = 1;
+            first->candidate_cycles = c->cycles;
+            return false;
         }
+    }
+    // Both streams can decode the same frame, half a bit apart. If the other stream has just used this frame to confirm this
+    // stream's candidate, keep the candidate. Starting it over here would repeat with every frame.
+    if (s->confirmed && memcmp(s->candidate, card, c->p->data_size) == 0 &&
+            c->cycles - s->candidate_cycles <= (uint32_t)FRAME_SLACK_BITS * c->p->mod.bit_cycles) {
+        return false;
     }
     // Keep an older candidate that is another card for a while. Bits that decode to a second card in every frame would
     // otherwise replace the first one each time, and neither would be confirmed. The same card at a distance that
@@ -133,11 +147,13 @@ bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *
         memcpy(s->candidate, card, c->p->data_size);
         s->candidate_cycles = c->cycles;
         s->has_candidate = true;
+        s->confirmed = false;
     }
     return false;
 }
 
 uint32_t lf_frame_timeout_ms(const protocol *p, uint32_t min_ms) {
-    const uint32_t ms = TIMEOUT_FRAMES * frame_cycles(&p->mod) / CARRIER_CYCLES_PER_MS;
+    const uint32_t frames = p->timeout_frames > 0 ? p->timeout_frames : TIMEOUT_FRAMES;
+    const uint32_t ms = frames * frame_cycles(&p->mod) / CARRIER_CYCLES_PER_MS;
     return ms > min_ms ? ms : min_ms;
 }

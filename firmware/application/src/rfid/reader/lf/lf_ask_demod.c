@@ -146,6 +146,7 @@ static uint32_t interval_error(const lf_ask_demod_t *d, uint32_t interval) {
 // A noise spike on the comparator adds an edge, which splits an interval in two. This function joins the two again if one
 // is shorter than three quarters of a bit. The short one joins the next interval if that is short too. Otherwise it joins
 // the neighbour that leaves both intervals closer to 2, 3 or 4 half bits.
+// A split near the middle of a long interval leaves no short part. The reader then takes both parts as they are.
 bool lf_ask_demod_feed(lf_ask_demod_t *d, uint16_t interval, uint8_t *data) {
     uint32_t *held = d->held;
     if (!is_short(d, interval)) {
