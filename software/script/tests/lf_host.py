@@ -121,10 +121,20 @@ static inline bool lf_host_wave_matches(const lf_modulation_t *m, const lf_wave_
     }
     uint8_t *levels = lf_host_wave_levels(w);
     bool ok = true;
-    // The terminator, in half bits: 1 0 1 1 1 0 1 1, where 1 is damped, the level that starts a Manchester 1
-    static const uint8_t terminator[2 * LF_TERMINATOR_BITS] = {1, 0, 1, 1, 1, 0, 1, 1};
+    // The terminator in half bits, where 1 is damped, the level that starts a Manchester 1. FSK plays the tone of a 1 in
+    // the first and third bit.
+    static const uint8_t manchester[2 * LF_TERMINATOR_BITS] = {1, 0, 1, 1, 1, 0, 1, 1};
+    static const uint8_t nrz[2 * LF_TERMINATOR_BITS] = {1, 1, 0, 0, 1, 1, 0, 0};
+    const uint8_t *terminator = m->coding == LF_ASK_NRZ ? nrz : manchester;
+    const uint32_t tone = (uint32_t)(invert ? m->sub_div_0 : m->sub_div_1) * w->ticks_per_cycle;
     for (uint32_t t = 0; t < terminator_ticks; t++) {
-        ok = ok && levels[t] != terminator[t / (bit_ticks / 2)];
+        if (m->modulation != LF_MODULATION_FSK) {
+            ok = ok && levels[t] != terminator[2 * t / bit_ticks];
+        } else if (t % (2 * bit_ticks) < (bit_ticks + tone / 2) / tone * tone) {
+            ok = ok && levels[t] == (t % (2 * bit_ticks) % tone < tone / 2);
+        } else {
+            ok = ok && levels[t];
+        }
     }
     for (uint32_t i = 0; ok && i < bits; i++) {
         const bool bit = lf_bit_get(frame, (uint16_t)(i % m->frame_bits));

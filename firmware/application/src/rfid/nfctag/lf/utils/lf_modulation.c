@@ -9,11 +9,17 @@
 // The smallest counter_top the PWM accepts
 #define COUNTER_TOP_MIN (3)
 
-// Only plain Manchester can have the terminator
 static bool terminator_ok(const lf_modulation_t *m) {
-    return !(m->flags & LF_MODF_TERMINATOR) ||
-           (m->modulation == LF_MODULATION_ASK && m->coding == LF_ASK_MANCHESTER &&
-            !(m->flags & (LF_MODF_INVERT | LF_MODF_TWICE)));
+    if (!(m->flags & LF_MODF_TERMINATOR)) {
+        return true;
+    }
+    if (m->flags & LF_MODF_TWICE) {
+        return false;
+    }
+    const bool invert = m->flags & LF_MODF_INVERT;
+    return m->modulation == LF_MODULATION_FSK ||
+           (m->modulation == LF_MODULATION_ASK &&
+            ((m->coding == LF_ASK_MANCHESTER && !invert) || (m->coding == LF_ASK_NRZ && invert)));
 }
 
 static bool wave_start(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w) {
@@ -60,7 +66,14 @@ bool lf_mod_ask(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w) {
     const uint16_t half_ticks = bit_ticks / 2;
     bool level = false;
 
-    if (m->flags & LF_MODF_TERMINATOR) {
+    if ((m->flags & LF_MODF_TERMINATOR) && m->coding == LF_ASK_NRZ) {
+        // Damped, undamped, and both again. A reader can't tell this from the data bits 1010.
+        for (uint8_t i = 0; i < LF_TERMINATOR_BITS; i++) {
+            if (!put_level(w, i % 2, bit_ticks)) {
+                return false;
+            }
+        }
+    } else if (m->flags & LF_MODF_TERMINATOR) {
         // Four bit periods in front of the frame: a 1, a period held at the level that starts a 1, and both again.
         // With POLARITY set, a compare value above counter_top holds that level. put_level() would hold the other one.
         for (uint8_t i = 0; i < 2; i++) {
@@ -93,6 +106,28 @@ bool lf_mod_ask(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w) {
     return true;
 }
 
+// Four bit periods in front of an FSK frame: the tone of a 1, an undamped period, and both again
+static bool fsk_terminator(const lf_modulation_t *m, uint8_t div, lf_wave_t *w) {
+    const uint16_t top = div * w->ticks_per_cycle;
+    const uint8_t periods = (uint8_t)((m->bit_cycles + div / 2u) / div);
+    const uint16_t tone_cycles = periods * div;
+    if (periods == 0 || tone_cycles >= 2u * m->bit_cycles) {
+        return false;
+    }
+    for (uint8_t i = 0; i < LF_TERMINATOR_BITS / 2; i++) {
+        for (uint8_t period = 0; period < periods; period++) {
+            if (!put(w, top / 2, top)) {
+                return false;
+            }
+        }
+        // This also makes up for the tone's rounding, so the frame starts on a bit boundary
+        if (!put_level(w, true, (2u * m->bit_cycles - tone_cycles) * w->ticks_per_cycle)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool lf_mod_fsk(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w) {
     if (!wave_start(m, frame, w) || m->sub_div_0 == 0 || m->sub_div_1 == 0) {
         return false;
@@ -103,6 +138,9 @@ bool lf_mod_fsk(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w) {
     }
     const bool invert = m->flags & LF_MODF_INVERT;
     uint32_t cycles = 0;  // carrier cycles written since the frame started
+    if ((m->flags & LF_MODF_TERMINATOR) && !fsk_terminator(m, invert ? m->sub_div_0 : m->sub_div_1, w)) {
+        return false;
+    }
 
     for (uint16_t i = 0; i < total_bits(m); i++) {
         const bool bit = lf_bit_get(frame, i % m->frame_bits) != invert;

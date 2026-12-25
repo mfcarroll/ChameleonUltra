@@ -32,6 +32,9 @@ extern "C" {
 #define T5577_MODULATION_BIPHASE 0x00010000
 #define T5577_MODULATION_DIPHASE 0x00018000
 #define T5577_X_MODE 0x00020000
+// Extended mode needs T5577_X_MODE and a master key (bits 28 to 31) of 6 or 9. These bits then have another meaning.
+#define T5577_X_SEQUENCE_START_MARKER 0x00000008
+#define T5577_X_INVERSE_DATA 0x00000002
 #define T5577_BITRATE_RF_8 0
 #define T5577_BITRATE_RF_16 0x00040000
 #define T5577_BITRATE_RF_32 0x00080000

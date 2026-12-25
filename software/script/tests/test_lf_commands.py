@@ -32,7 +32,7 @@ typedef struct {
 typedef struct {
     uint16_t status;
     uint16_t length;
-    uint8_t data[64];
+    uint8_t data[128];
 } data_frame_tx_t;
 
 static data_frame_tx_t frame;
@@ -54,12 +54,23 @@ static bool acme_encode(const uint8_t *data, uint8_t *out) {
 }
 #define SLOT_SIZE 20
 #define MOD {.modulation = LF_MODULATION_ASK, .coding = LF_ASK_MANCHESTER, .bit_cycles = 32, .frame_bits = 32}
+extern const protocol lf_raw;
 static protocol small = {.tag_type = TAG_TYPE_EM410X_16, .data_size = 4, .mod = MOD, .encode = acme_encode};
 static const protocol large = {
     .tag_type = TAG_TYPE_EM410X_32, .data_size = SLOT_SIZE + 8, .mod = MOD, .encode = acme_encode,
 };
 const protocol *lf_protocol_find(tag_specific_type_t type) {
-    return type == small.tag_type ? &small : type == large.tag_type ? &large : NULL;
+    return type == small.tag_type ? &small : type == large.tag_type ? &large : type == TAG_TYPE_LF_RAW ? &lf_raw : NULL;
+}
+// More types than the answer has room for. Each one is a card of any 32 bits.
+static uint8_t type_count;
+static bool any_decode(const uint8_t *in, uint8_t *data) {
+    memcpy(data, in, 4);
+    return true;
+}
+const protocol *lf_protocol_at(uint8_t index) {
+    static const protocol any = {.tag_type = 0x1234, .data_size = 4, .mod = MOD, .encode = acme_encode, .decode = any_decode};
+    return index == 0 ? &lf_raw : index < type_count ? &any : NULL;
 }
 
 static uint8_t *slot_data;
@@ -109,6 +120,7 @@ static uint16_t run(handler_t handler, const uint8_t *request, uint16_t length) 
 #define SET cmd_processor_lf_protocol_set_emu_data
 #define GET cmd_processor_lf_protocol_get_emu_data
 #define OPTIONS cmd_processor_lf_emu_options
+#define IDENTIFY cmd_processor_lf_raw_identify
 
 int main(void) {
     slot_data = calloc(1, SLOT_SIZE);
@@ -145,6 +157,30 @@ int main(void) {
     assert((RUN(OPTIONS, 8) == STATUS_PAR_ERR));
     assert((RUN(OPTIONS, 7, 9, 0, 0, 0) == STATUS_PAR_ERR));
     assert((RUN(OPTIONS, 7, 1, 0, 0) == STATUS_PAR_ERR && run(OPTIONS, NULL, 0) == STATUS_PAR_ERR));
+
+    uint8_t record[41] = {1, 0, 0, 0, LF_MODULATION_ASK, LF_ASK_MANCHESTER, 32, 0, 0, 0, 32, 0, 0xCA, 0xFE, 0x12, 0x34};
+    type_count = 1;
+    assert(run(IDENTIFY, record, 40) == STATUS_SUCCESS && frame.length == 0);
+    type_count = 3;
+    static const uint8_t twice[] = {
+        0x12, 0x34, 0, 4, 0xCA, 0xFE, 0x12, 0x34, 0x12, 0x34, 0, 4, 0xCA, 0xFE, 0x12, 0x34,
+    };
+    assert(run(IDENTIFY, record, 40) == STATUS_SUCCESS);
+    assert(frame.length == sizeof(twice) && memcmp(frame.data, twice, sizeof(twice)) == 0);
+    type_count = 200;
+    assert(run(IDENTIFY, record, 40) == STATUS_SUCCESS && frame.length == 128);
+    type_count = 2;
+    record[9] = LF_MODF_TERMINATOR;
+    assert(run(IDENTIFY, record, 40) == STATUS_SUCCESS && frame.length == 8 && frame.data[2] == 1);
+    record[9] = 0;
+    assert(run(IDENTIFY, record, 39) == STATUS_PAR_ERR && run(IDENTIFY, record, 41) == STATUS_PAR_ERR);
+    assert(run(IDENTIFY, NULL, 0) == STATUS_PAR_ERR);
+    record[10] = 0;  // bits past the frame's end
+    assert(run(IDENTIFY, record, 40) == STATUS_PAR_ERR);
+    record[10] = 225;
+    assert(run(IDENTIFY, record, 40) == STATUS_SUCCESS && frame.length == 0);
+    record[0] = 2;
+    assert(run(IDENTIFY, record, 40) == STATUS_PAR_ERR);
     free(slot_data);
     return 0;
 }
@@ -309,6 +345,7 @@ class TestLfCommands(unittest.TestCase):
         compile_and_run(
             PRELUDE + handlers + TEST,
             sources=(
+                "protocols/thin/lf_raw.c",
                 "protocols/lf_protocol.c",
                 "utils/lf_modulation.c",
                 "utils/lf_wave.c",

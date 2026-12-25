@@ -12,6 +12,8 @@
 #define T5577_BITRATE_MASK (0x001C0000)
 #define T5577_BITRATE_SHIFT (18)
 #define T5577_PSKCF_MASK (0x00000C00)
+#define T5577_X_BITRATE_MASK (0x00FC0000)
+#define T5577_MASTER_KEY_SHIFT (28)
 
 // Carrier cycles per bit for each bit rate value in block 0
 static const uint8_t t5577_bit_cycles[] = {8, 16, 32, 40, 50, 64, 100, 128};
@@ -32,6 +34,9 @@ static const struct {
     uint8_t coding;
     uint8_t flags;
 } t5577_ask[] = {
+    // PAC's description has no LF_MODF_INVERT, although a T5577 damps the antenna for a 1. Only the first line is for
+    // reading block 0.
+    {T5577_MODULATION_DIRECT, LF_ASK_NRZ, LF_MODF_INVERT},
     {T5577_MODULATION_DIRECT, LF_ASK_NRZ, 0},
     {T5577_MODULATION_MANCHESTER, LF_ASK_MANCHESTER, 0},
     {T5577_MODULATION_BIPHASE, LF_ASK_BIPHASE, 0},
@@ -100,19 +105,26 @@ uint32_t lf_modulation_to_t55xx(const lf_modulation_t *m) {
 
 bool lf_modulation_from_t55xx(uint32_t block0, lf_modulation_t *m) {
     const uint32_t bits = block0 & T5577_MODULATION_MASK;
+    const uint8_t master_key = block0 >> T5577_MASTER_KEY_SHIFT;
+    const bool extended = (block0 & T5577_X_MODE) && (master_key == 6 || master_key == 9);
+    const uint8_t max_block = (block0 >> T5577_MAXBLOCK_SHIFT) & T5577_MAXBLOCK_MASK;
     lf_modulation_t mod = {
         .bit_cycles = t5577_bit_cycles[(block0 & T5577_BITRATE_MASK) >> T5577_BITRATE_SHIFT],
-        .frame_bits = ((block0 >> T5577_MAXBLOCK_SHIFT) & T5577_MAXBLOCK_MASK) * T5577_BLOCK_BITS,
+        .frame_bits = (max_block ? max_block : 1) * T5577_BLOCK_BITS,
     };
-    // Extended mode gives the bit rate another meaning
-    if (mod.frame_bits == 0 || (block0 & T5577_X_MODE)) {
-        return false;
-    }
-    if (block0 & T5577_ST_TERMINATOR) {
+    if (extended) {
+        mod.bit_cycles = 2 * ((block0 & T5577_X_BITRATE_MASK) >> T5577_BITRATE_SHIFT) + 2;
+        if (block0 & T5577_X_SEQUENCE_START_MARKER) {
+            mod.frame_bits = 2 * (mod.frame_bits + 2);
+            if (mod.frame_bits > LF_FRAME_MAX_BITS) {
+                return false;
+            }
+        }
+    } else if (block0 & T5577_ST_TERMINATOR) {
         mod.flags |= LF_MODF_TERMINATOR;
     }
 
-    for (size_t i = 0; i < COUNT(t5577_ask); i++) {
+    for (size_t i = 0; i < COUNT(t5577_ask) && mod.modulation == 0; i++) {
         if (bits == t5577_ask[i].bits) {
             mod.modulation = LF_MODULATION_ASK;
             mod.coding = t5577_ask[i].coding;
@@ -137,6 +149,17 @@ bool lf_modulation_from_t55xx(uint32_t block0, lf_modulation_t *m) {
     }
     if (mod.modulation == 0) {
         return false;
+    }
+    if (extended && (block0 & T5577_X_INVERSE_DATA)) {
+        if (mod.modulation == LF_MODULATION_ASK && mod.coding == LF_ASK_BIPHASE) {
+            mod.flags ^= LF_MODF_INVERT;
+        } else if (mod.modulation == LF_MODULATION_FSK) {
+            const uint8_t div = mod.sub_div_0;
+            mod.sub_div_0 = mod.sub_div_1;
+            mod.sub_div_1 = div;
+        } else if (mod.modulation != LF_MODULATION_PSK || mod.coding != LF_PSK_1) {
+            return false;
+        }
     }
     // The data can be anything, so the level or the phase can end a frame on the wrong side
     if ((mod.modulation == LF_MODULATION_ASK && mod.coding == LF_ASK_BIPHASE) ||
@@ -228,6 +251,73 @@ bool lf_protocol_search(const protocol *p, const uint8_t *bits, uint16_t nbits, 
         copy_frame(bits, start, frame_bits, frame);
         if (p->decode(frame[0], data) || p->decode(frame[1], data)) {
             return true;
+        }
+    }
+    return false;
+}
+
+// Whether two descriptions send a frame the same way, apart from its length and the terminator. If they do so only when
+// one of the two frames has its bits inverted, `inverted` is true.
+static bool same_air(const lf_modulation_t *a, const lf_modulation_t *b, bool *inverted) {
+    if (a->modulation != b->modulation || a->coding != b->coding || a->bit_cycles != b->bit_cycles) {
+        return false;
+    }
+    *inverted = (a->flags ^ b->flags) & LF_MODF_INVERT;
+    if (a->modulation == LF_MODULATION_PSK) {
+        *inverted = false;  // the flag only picks the phase that the frame starts with
+        return a->sub_div_0 == b->sub_div_0;
+    }
+    if (a->sub_div_0 == b->sub_div_0 && a->sub_div_1 == b->sub_div_1) {
+        return true;
+    }
+    *inverted = !*inverted;
+    return a->sub_div_0 == b->sub_div_1 && a->sub_div_1 == b->sub_div_0;
+}
+
+bool lf_protocol_identify(const protocol *p, const lf_modulation_t *mod, const uint8_t *frame, uint8_t *data) {
+    const uint16_t loop_bits = mod->frame_bits;
+    const uint16_t type_bits = p->mod.frame_bits;
+    lf_modulation_t clone;
+    bool inverted;
+    if (p->decode == NULL || loop_bits == 0 || loop_bits > LF_FRAME_MAX_BITS || type_bits > LF_FRAME_MAX_BITS) {
+        return false;
+    }
+    // Some types play at a slightly different rate or level than their T5577 clone, and a raw record usually comes from a
+    // T5577. So the clone's description goes first.
+    const uint32_t block0 = p->t55xx_block0 ? p->t55xx_block0 : lf_modulation_to_t55xx(&p->mod);
+    if (!(block0 != 0 && lf_modulation_from_t55xx(block0, &clone) && same_air(&clone, mod, &inverted)) &&
+            !same_air(&p->mod, mod, &inverted)) {
+        return false;
+    }
+    // Inverted bits send the same PSK1 signal
+    const uint8_t polarities = mod->modulation == LF_MODULATION_PSK && mod->coding == LF_PSK_1 ? 2 : 1;
+    // A terminator splits the loop, so a card can only start right after it
+    const uint16_t starts = (mod->flags & LF_MODF_TERMINATOR) ? 1 : loop_bits;
+
+    for (uint16_t start = 0; start < starts; start++) {
+        for (uint8_t polarity = 0; polarity < polarities; polarity++) {
+            const bool flip = inverted != (bool)polarity;
+            uint8_t window[LF_FRAME_MAX_BYTES] = {0};
+            for (uint16_t i = 0; i < type_bits; i++) {
+                lf_bit_set(window, i, lf_bit_get(frame, (start + i) % loop_bits) != flip);
+            }
+            uint8_t card[LF_PROTOCOL_DATA_MAX] = {0};
+            lf_modulation_t card_mod;
+            uint8_t card_frame[LF_FRAME_MAX_BYTES];
+            if (!p->decode(window, card) || !describe_and_encode(p, card, &card_mod, card_frame)) {
+                continue;
+            }
+            // Two loops that agree for the sum of their lengths are the same
+            uint16_t i = 0;
+            while (i < loop_bits + card_mod.frame_bits &&
+                    lf_bit_get(card_frame, i % card_mod.frame_bits) ==
+                    (lf_bit_get(frame, (start + i) % loop_bits) != flip)) {
+                i++;
+            }
+            if (i == loop_bits + card_mod.frame_bits) {
+                memcpy(data, card, p->data_size);
+                return true;
+            }
         }
     }
     return false;

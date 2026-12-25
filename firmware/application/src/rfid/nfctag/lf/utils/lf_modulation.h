@@ -16,7 +16,7 @@ typedef enum {
 } lf_modulation_kind_t;
 
 typedef enum {
-    LF_ASK_NRZ = 0,         // one level per bit, undamped for a 1. T5577 direct
+    LF_ASK_NRZ = 0,         // one level per bit, undamped for a 1. T5577 direct is damped for a 1, see LF_MODF_INVERT
     LF_ASK_MANCHESTER = 1,  // the level changes in the middle of every bit
     LF_ASK_BIPHASE = 2,     // the level changes at the start of every bit, and in the middle of a 1
 } lf_ask_coding_t;
@@ -42,7 +42,8 @@ typedef enum {
 // of ones that follow a 0. The bit before the frame's first one is its last.
 #define LF_MODF_TWICE (0x02)
 // Plays the T5577 sequence terminator in front of the frame. It adds LF_TERMINATOR_BITS bit periods to the waveform.
-// Only ASK Manchester without the two flags above can have it. lf_wave_render() refuses it for the rest.
+// Manchester without the two flags above can have it, and so can NRZ with LF_MODF_INVERT and FSK without LF_MODF_TWICE.
+// lf_wave_render() refuses it for the rest. The T5577 datasheet calls it unsuitable for biphase and PSK.
 #define LF_MODF_TERMINATOR (0x04)
 #define LF_TERMINATOR_BITS (4)
 // The FSK edge rule, in bits 4 and 5

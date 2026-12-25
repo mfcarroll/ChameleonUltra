@@ -1758,6 +1758,29 @@ static data_frame_tx_t *cmd_processor_lf_protocol_get_emu_data(uint16_t cmd, uin
     return data_frame_make(cmd, STATUS_SUCCESS, p->data_size, buffer->buffer);
 }
 
+static data_frame_tx_t *cmd_processor_lf_raw_identify(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    const protocol *raw = lf_protocol_find(TAG_TYPE_LF_RAW);
+    lf_modulation_t mod;
+    uint8_t frame[LF_FRAME_MAX_BYTES] = {0};
+    if (raw == NULL || length != raw->data_size || !raw->describe(data, &mod) || !raw->encode(data, frame)) {
+        return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+    }
+    uint8_t found[128];
+    uint16_t n = 0;
+    const protocol *p;
+    for (uint8_t i = 0; (p = lf_protocol_at(i)) != NULL; i++) {
+        const uint8_t header = LF_PROTOCOL_TYPE_SIZE + 2;
+        if (n + header + p->data_size <= sizeof(found) && lf_protocol_identify(p, &mod, frame, found + n + header)) {
+            found[n] = p->tag_type >> 8;
+            found[n + 1] = p->tag_type & 0xFF;
+            found[n + 2] = ((p->mod.flags ^ mod.flags) & LF_MODF_TERMINATOR) != 0;
+            found[n + 3] = p->data_size;
+            n += header + p->data_size;
+        }
+    }
+    return data_frame_make(cmd, STATUS_SUCCESS, n, found);
+}
+
 static data_frame_tx_t *cmd_processor_lf_emu_options(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
     typedef struct {
         uint8_t mode;
@@ -3703,6 +3726,7 @@ static cmd_data_map_t m_data_cmd_map[] = {
     {    DATA_CMD_LF_PROTOCOL_SET_EMU_DATA,       NULL,                      cmd_processor_lf_protocol_set_emu_data,      NULL                   },
     {    DATA_CMD_LF_PROTOCOL_GET_EMU_DATA,       NULL,                      cmd_processor_lf_protocol_get_emu_data,      NULL                   },
     {    DATA_CMD_LF_EMU_OPTIONS,                 NULL,                      cmd_processor_lf_emu_options,                NULL                   },
+    {    DATA_CMD_LF_RAW_IDENTIFY,                NULL,                      cmd_processor_lf_raw_identify,               NULL                   },
 
     /* ISO14443-4 T=CL emulation */
 #if defined(PROJECT_CHAMELEON_ULTRA)

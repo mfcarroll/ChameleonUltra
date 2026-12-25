@@ -187,7 +187,7 @@ int main(void) {
         {{LF_MODULATION_ASK, LF_ASK_MANCHESTER, 64, 0, 0, 0, 64}, T5577_EM410X_64_CONFIG},
         {{LF_MODULATION_ASK, LF_ASK_MANCHESTER, 64, 0, 0, 0, 128}, T5577_EM410X_ELECTRA_CONFIG},
         {{LF_MODULATION_ASK, LF_ASK_MANCHESTER, 32, 0, 0, 0, 64}, T5577_VIKING_CONFIG},
-        {{LF_MODULATION_ASK, LF_ASK_NRZ, 32, 0, 0, 0, 128}, T5577_PAC_CONFIG},
+        {{LF_MODULATION_ASK, LF_ASK_NRZ, 32, 0, 0, LF_MODF_INVERT, 128}, T5577_PAC_CONFIG},
         {{LF_MODULATION_ASK, LF_ASK_BIPHASE, 64, 0, 0, LF_MODF_INVERT | LF_MODF_TWICE, 64}, T5577_JABLOTRON_CONFIG},
         {{LF_MODULATION_FSK, 0, 50, 8, 10, 0, 96}, T5577_HIDPROX_CONFIG},
         {{LF_MODULATION_FSK, 0, 64, 8, 10, 0, 64}, T5577_IOPROX_CONFIG},
@@ -206,9 +206,10 @@ int main(void) {
     // Every block 0 that converts to a description converts back
     uint32_t converted = 0;
     for (uint32_t word = 0; word < (1u << 21); word += 8) {
-        const uint32_t block0 = word & ~(uint32_t)(T5577_PWD | T5577_AOR | 0x100u);
+        // Maxblock 0 and extended mode come below
+        const uint32_t block0 = word & ~(uint32_t)(T5577_PWD | T5577_AOR | 0x100u | T5577_X_MODE);
         lf_modulation_t m;
-        if (block0 != word || !lf_modulation_from_t55xx(block0, &m)) {
+        if (block0 != word || !(word & 0xE0u) || !lf_modulation_from_t55xx(block0, &m)) {
             continue;
         }
         const bool psk = m.modulation == LF_MODULATION_PSK;
@@ -219,10 +220,45 @@ int main(void) {
     printf("%u\n", converted);
 
     lf_modulation_t m = known[0].mod;
-    assert(!lf_modulation_from_t55xx(T5577_EM410X_64_CONFIG | T5577_X_MODE, &m));
-    assert(!lf_modulation_from_t55xx(T5577_BITRATE_RF_64 | T5577_MODULATION_MANCHESTER, &m));  // no data blocks
-    assert(!lf_modulation_from_t55xx(T5577_INDALA_64_CONFIG | 0xC00, &m));                    // reserved subcarrier
+    assert(!lf_modulation_from_t55xx(T5577_INDALA_64_CONFIG | 0xC00, &m));  // reserved subcarrier
     same(&m, &known[0].mod);
+    // The entry of PAC has no LF_MODF_INVERT
+    m = known[3].mod, m.flags = 0;
+    assert(lf_modulation_to_t55xx(&m) == T5577_PAC_CONFIG);
+
+    // Maxblock 0 sends block 0
+    assert(lf_modulation_from_t55xx(T5577_BITRATE_RF_64 | T5577_MODULATION_MANCHESTER, &m) && m.frame_bits == 32);
+
+    // Extended mode needs a master key of 6 or 9. With another key the chip stays in basic mode.
+    for (uint32_t key = 0; key < 16; key++) {
+        const uint32_t block0 = key << 28 | T5577_X_MODE | 24u << 18 | T5577_MODULATION_MANCHESTER | 2 << T5577_MAXBLOCK_SHIFT;
+        assert(lf_modulation_from_t55xx(block0, &m));
+        assert(m.bit_cycles == (key == 6 || key == 9 ? 50 : 8) && m.frame_bits == 64 && m.flags == 0);
+    }
+    const uint32_t extended = 0x60000000 | T5577_X_MODE;
+    for (uint32_t n = 0; n < 64; n++) {
+        assert(lf_modulation_from_t55xx(extended | n << 18 | T5577_MODULATION_PSK1 | 1 << T5577_MAXBLOCK_SHIFT, &m));
+        assert(m.bit_cycles == 2 * n + 2);
+    }
+    // FDX-B, as Proxmark writes it: RF/32, biphase with inverse data, which is diphase
+    assert(lf_modulation_from_t55xx(0x903F0082, &m));
+    same(&m, &(lf_modulation_t) {LF_MODULATION_ASK, LF_ASK_BIPHASE, 32, 0, 0, LF_MODF_INVERT | LF_MODF_TWICE, 128});
+    // Inverse data turns FSK2 into FSK2a and doesn't change PSK1. The description can't express it for the rest.
+    const uint32_t inverse = extended | T5577_X_INVERSE_DATA | 24u << 18 | 3 << T5577_MAXBLOCK_SHIFT;
+    assert(lf_modulation_from_t55xx(inverse | T5577_MODULATION_FSK2, &m));
+    same(&m, &(lf_modulation_t) {LF_MODULATION_FSK, 0, 50, 8, 10, 0, 96});
+    assert(lf_modulation_from_t55xx(inverse | T5577_MODULATION_PSK1, &m) && m.coding == LF_PSK_1);
+    assert(!lf_modulation_from_t55xx(inverse | T5577_MODULATION_DIRECT, &m));
+    assert(!lf_modulation_from_t55xx(inverse | T5577_MODULATION_MANCHESTER, &m));
+    assert(!lf_modulation_from_t55xx(inverse | T5577_MODULATION_PSK2, &m));
+    assert(!lf_modulation_from_t55xx(inverse | T5577_MODULATION_PSK3, &m));
+    // The sequence start marker: two loops of two more bits each, and no terminator
+    for (uint32_t blocks = 0; blocks < 8; blocks++) {
+        const uint32_t block0 = extended | T5577_X_SEQUENCE_START_MARKER | T5577_MODULATION_MANCHESTER | 15u << 18;
+        const bool ok = lf_modulation_from_t55xx(block0 | blocks << T5577_MAXBLOCK_SHIFT, &m);
+        assert(ok == (blocks <= 3));
+        assert(!ok || (m.frame_bits == 2 * ((blocks ? blocks : 1) * 32 + 2) && m.flags == 0));
+    }
 
     // What a T5577 can't send
     m = known[0].mod, m.bit_cycles = 62;
