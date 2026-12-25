@@ -51,6 +51,94 @@ typedef struct {
 """,
     "nrf_log_ctrl.h": "#pragma once\n",
     "nrf_log_default_backends.h": "#pragma once\n",
+    # Checks a rendered waveform without using the modulators' own code
+    "lf_host_wave.h": r"""
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include "utils/lf_bits.h"
+#include "utils/lf_modulation.h"
+
+// The waveform's length in PWM ticks
+static inline uint32_t lf_host_wave_ticks(const lf_wave_t *w) {
+    uint32_t ticks = 0;
+    for (uint16_t i = 0; i < w->n; i++) {
+        ticks += w->v[i].counter_top;
+    }
+    return ticks * (w->repeats + 1u);
+}
+
+// One byte per tick, 1 for high. The caller frees it.
+static inline uint8_t *lf_host_wave_levels(const lf_wave_t *w) {
+    uint8_t *levels = malloc(lf_host_wave_ticks(w));
+    uint32_t k = 0;
+    for (uint16_t i = 0; i < w->n; i++) {
+        const uint16_t compare = w->v[i].channel_0 & 0x7FFF;
+        const uint8_t inverted = w->v[i].channel_0 >> 15;
+        for (uint16_t repeat = 0; repeat <= w->repeats; repeat++) {
+            for (uint16_t t = 0; t < w->v[i].counter_top; t++) {
+                levels[k++] = (t < compare) ^ inverted;
+            }
+        }
+    }
+    return levels;
+}
+
+// Whether the waveform carries this frame, played in a loop as the firmware does. It also checks where the waveform
+// wraps, so it fails if a biphase or PSK2 frame needs LF_MODF_TWICE and doesn't have it. It can't check LF_FSK_FIXED,
+// because those bits drift away from the bit boundaries.
+static inline bool lf_host_wave_matches(const lf_modulation_t *m, const lf_wave_t *w, const uint8_t *frame) {
+    const uint32_t total = lf_host_wave_ticks(w);
+    const uint32_t bit_ticks = (uint32_t)m->bit_cycles * w->ticks_per_cycle;
+    const uint32_t bits = m->frame_bits * ((m->flags & LF_MODF_TWICE) ? 2u : 1u);
+    const bool invert = m->flags & LF_MODF_INVERT;
+    if (total == 0 || (m->modulation != LF_MODULATION_FSK && total != bits * bit_ticks)) {
+        return false;
+    }
+    uint8_t *levels = lf_host_wave_levels(w);
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < bits; i++) {
+        const bool bit = lf_bit_get(frame, (uint16_t)(i % m->frame_bits));
+        const bool last_bit = lf_bit_get(frame, (uint16_t)((i + m->frame_bits - 1) % m->frame_bits));
+        const uint32_t start = i * bit_ticks;
+        if (m->modulation == LF_MODULATION_FSK) {
+            // The length of the subcarrier period in the middle of the bit
+            uint32_t from = (start + bit_ticks / 2) % total;
+            while (!levels[from] || levels[(from + total - 1) % total]) {
+                from = (from + total - 1) % total;
+            }
+            uint32_t length = 1;
+            while (!levels[(from + length) % total] || levels[(from + length - 1) % total]) {
+                length++;
+            }
+            ok = length == (uint32_t)(bit != invert ? m->sub_div_1 : m->sub_div_0) * w->ticks_per_cycle;
+        } else if (m->modulation == LF_MODULATION_PSK) {
+            // Compare the bit with the one before, one bit time earlier
+            const uint32_t before = (start + total - bit_ticks) % total;
+            const bool flip = m->coding == LF_PSK_1 ? bit != last_bit : m->coding == LF_PSK_2 ? bit : bit && !last_bit;
+            for (uint32_t t = 0; t < bit_ticks; t++) {
+                ok = ok && (levels[start + t] != levels[before + t]) == flip;
+            }
+        } else {
+            const uint8_t first = levels[start];
+            const uint8_t second = levels[start + bit_ticks / 2];
+            for (uint32_t t = 0; t < bit_ticks / 2; t++) {
+                ok = ok && levels[start + t] == first && levels[start + bit_ticks / 2 + t] == second;
+            }
+            if (m->coding == LF_ASK_NRZ) {
+                ok = ok && first == second && first == (bit != invert);
+            } else if (m->coding == LF_ASK_MANCHESTER) {
+                ok = ok && first != second && second == (bit != invert);
+            } else {
+                ok = ok && (first != second) == (bit != invert) && first != levels[(start + total - 1) % total];
+            }
+        }
+    }
+    free(levels);
+    return ok;
+}
+""",
 }
 
 

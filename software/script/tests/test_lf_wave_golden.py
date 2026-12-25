@@ -54,6 +54,9 @@ SOURCES = (
     "utils/psk1.c",
 )
 
+# The firmware build doesn't turn these warnings on, and the protocol files raise them
+PROTOCOL_CFLAGS = ("-Wno-unused-parameter", "-Wno-sign-compare")
+
 # Reads "<type> <data as hex>" lines from stdin. Prints "<entries> <repeats> <clock in kHz> <entries as hex>" for each.
 HARNESS = r"""
 #include <stdio.h>
@@ -134,8 +137,7 @@ def render_all():
     output = compile_and_run(
         HARNESS.replace("@TYPES@", table),
         sources=SOURCES,
-        # The firmware build doesn't turn these warnings on, and the protocol files raise them
-        cflags=("-Wno-unused-parameter", "-Wno-sign-compare"),
+        cflags=PROTOCOL_CFLAGS,
         stdin="\n".join(lines) + "\n",
     ).splitlines()
     result = {name: [] for name, _, _ in TYPES}
