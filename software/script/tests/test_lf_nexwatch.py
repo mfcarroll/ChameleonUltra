@@ -246,6 +246,8 @@ class TestNexWatch(unittest.TestCase):
             ("--raw", frame[2:]),
             ("--raw", "zz" + frame[2:]),
             ("--raw", "57" + frame[2:]),
+            # One of the 32 zeros after the preamble is set
+            ("--raw", "5600000001" + frame[10:]),
             ("--raw", frame.replace("1E60", "1F60")),
         ):
             with self.assertRaises(ArgsParserError, msg=argv):
