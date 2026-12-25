@@ -2,7 +2,7 @@
 
 from chameleon_enum import TagSpecificType
 from chameleon_utils import ArgsParserError
-from lf_protocols import LFProtocol
+from lf_protocols import LFProtocol, parse_hex
 
 DATA_BYTES = 5
 
@@ -31,7 +31,7 @@ class Fdxa(LFProtocol):
         if args.id is None:
             return None
         try:
-            return check(bytes.fromhex(args.id))
+            return check(parse_hex(args.id, "--id", DATA_BYTES))
         except ValueError as error:
             raise ArgsParserError(str(error)) from None
 

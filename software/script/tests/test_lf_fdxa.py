@@ -187,6 +187,8 @@ class TestFdxa(unittest.TestCase):
         ):
             with self.subTest(argv=argv), self.assertRaises(ArgsParserError):
                 self.card_from(*argv)
+        with self.assertRaisesRegex(ArgsParserError, "--id must be exactly 10 hex"):
+            self.card_from("--id", VECTORS[0][0] + "0")
 
     def test_cli_shows_card(self):
         card = bytes.fromhex(VECTORS[0][0])
