@@ -16,7 +16,7 @@ typedef enum {
 } lf_modulation_kind_t;
 
 typedef enum {
-    LF_ASK_NRZ = 0,         // one level per bit. T5577 direct
+    LF_ASK_NRZ = 0,         // one level per bit, undamped for a 1. T5577 direct
     LF_ASK_MANCHESTER = 1,  // the level changes in the middle of every bit
     LF_ASK_BIPHASE = 2,     // the level changes at the start of every bit, and in the middle of a 1
 } lf_ask_coding_t;
@@ -37,8 +37,9 @@ typedef enum {
 // ASK NRZ and Manchester: swaps the two levels. ASK biphase: the level changes in the middle of a 0 instead of a 1,
 // which is T5577 diphase. FSK: swaps the two divisors. PSK: starts at the other phase.
 #define LF_MODF_INVERT (0x01)
-// Writes the frame twice and carries the level or the phase over. A biphase frame with an odd number of level changes
-// needs this, and so does a PSK2 frame with an odd number of ones. Otherwise the repeat starts at the wrong level.
+// Writes the frame twice and carries the level or the phase over. These frames need it, or the repeat starts at the
+// wrong level: biphase with an odd number of level changes, PSK2 with an odd number of ones, and PSK3 with an odd number
+// of ones that follow a 0. The bit before the frame's first one is its last.
 #define LF_MODF_TWICE (0x02)
 // The T5577 sequence terminator. Reserved: lf_wave_render() refuses it.
 #define LF_MODF_TERMINATOR (0x04)

@@ -69,7 +69,7 @@ static inline uint32_t lf_host_wave_ticks(const lf_wave_t *w) {
     return ticks * (w->repeats + 1u);
 }
 
-// One byte per tick, 1 for high. The caller frees it.
+// One byte per tick, 1 while LF_MOD is low (the antenna is undamped). The caller frees it.
 static inline uint8_t *lf_host_wave_levels(const lf_wave_t *w) {
     uint8_t *levels = malloc(lf_host_wave_ticks(w));
     uint32_t k = 0;

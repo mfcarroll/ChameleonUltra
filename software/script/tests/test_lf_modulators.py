@@ -194,10 +194,7 @@ int main(void) {
                             assert(render(&m, frame, &w, true));
                             assert(w.n == 2 * m.frame_bits && w.repeats == m.bit_cycles / m.sub_div_0 - 1);
                             assert(lf_host_wave_ticks(&w) == 16u * m.frame_bits * m.bit_cycles);
-                            // PSK3 can flip an odd number of times, and then even two frames don't wrap
-                            if (m.coding != LF_PSK_3) {
-                                assert(lf_host_wave_matches(&m, &w, frame));
-                            }
+                            assert(lf_host_wave_matches(&m, &w, frame));
                             checked++;
                             // One entry per period gives the same levels
                             lf_wave_t full = {.v = v2, .cap = CAP, .ticks_per_cycle = 8};
@@ -275,6 +272,11 @@ int main(void) {
     assert(!render(m, 64));
     m = fsk, m.flags = LF_MODF_FSK_EDGE_SET(3);
     assert(!render(m, 64));
+    // Bits shorter than half a subcarrier period
+    m = fsk, m.bit_cycles = 4, m.sub_div_0 = 10, m.flags = LF_MODF_FSK_EDGE_SET(LF_FSK_FIXED);
+    assert(!render(m, 64));
+    m.flags = 0;
+    assert(!render(m, 64));
     m = psk, m.coding = 0;
     assert(!render(m, 64));
     m = psk, m.coding = 4;
@@ -283,6 +285,12 @@ int main(void) {
     assert(!render(m, 64));
     m = psk, m.sub_div_0 = 5;
     assert(!render(m, 64));
+
+    // A bit boundary halfway between two period edges: the nearest rule takes the first
+    static const uint8_t zero[1] = {0};
+    const lf_modulation_t tie = {.modulation = LF_MODULATION_FSK, .bit_cycles = 100, .sub_div_0 = 8, .sub_div_1 = 10, .frame_bits = 1};
+    lf_wave_t tie_wave = {.v = v, .cap = 64, .ticks_per_cycle = 1};
+    assert(lf_wave_render(&tie, zero, &tie_wave) && tie_wave.n == 12);
 
     // The check that type tests use notices a frame whose repeat starts at the wrong level
     lf_modulation_t biphase = {.modulation = LF_MODULATION_ASK, .coding = LF_ASK_BIPHASE, .bit_cycles = 64, .frame_bits = 8};

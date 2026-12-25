@@ -286,6 +286,8 @@ static void lf_emulation_resume(bool was_emulating) {
 /**@brief Forget the waveform, for a slot with no LF data. Stops emulation if it's running.
  */
 void lf_tag_data_clear(void) {
+    // The save callbacks only save the loaded type. The buffer may now hold another type's data, which must not be saved.
+    m_tag_type = TAG_TYPE_UNDEFINED;
     if (m_lf_sense_state == LF_SENSE_STATE_ENABLE) {
         const bool was_emulating = lf_emulation_stop();
         m_pwm_seq = NULL;

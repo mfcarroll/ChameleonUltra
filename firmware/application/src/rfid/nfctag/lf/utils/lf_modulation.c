@@ -30,10 +30,11 @@ static bool put(lf_wave_t *w, uint16_t channel_0, uint16_t counter_top) {
     return true;
 }
 
-// Holds one level for a whole entry. The compare value must be above counter_top: if they are equal, the output can
-// glitch for one tick.
-static bool put_level(lf_wave_t *w, bool high, uint16_t counter_top) {
-    return put(w, high ? counter_top + 1 : 0, counter_top);
+// Holds one level for a whole entry. LF_MOD is low, which leaves the antenna undamped, until the counter reaches the
+// compare value. For an undamped entry that value is above counter_top. If they were equal, the output could glitch for
+// one tick.
+static bool put_level(lf_wave_t *w, bool undamped, uint16_t counter_top) {
+    return put(w, undamped ? counter_top + 1 : 0, counter_top);
 }
 
 static uint16_t total_bits(const lf_modulation_t *m) {
@@ -102,6 +103,10 @@ bool lf_mod_fsk(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w) {
                 more = 2 * cycles + div < 2 * boundary;
             }
             if (!more) {
+                // A bit with no period of its own can't be read
+                if (periods == 0) {
+                    return false;
+                }
                 break;
             }
             if (!put(w, top / 2, top)) {

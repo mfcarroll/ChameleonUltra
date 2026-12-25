@@ -154,6 +154,7 @@ int main(void) {
         {{LF_MODULATION_FSK, 0, 50, 8, 10, 0, 96}, T5577_HIDPROX_CONFIG},
         {{LF_MODULATION_FSK, 0, 64, 8, 10, 0, 64}, T5577_IOPROX_CONFIG},
         {{LF_MODULATION_PSK, LF_PSK_1, 32, 2, 0, 0, 64}, T5577_INDALA_64_CONFIG},
+        {{LF_MODULATION_FSK, 0, 50, 5, 8, 0, 96}, T5577_BITRATE_RF_50 | T5577_MODULATION_FSK1 | 3 << T5577_MAXBLOCK_SHIFT},
     };
     for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
         lf_modulation_t back;
