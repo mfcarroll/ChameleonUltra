@@ -343,10 +343,10 @@ class TagSpecificType(enum.IntEnum):
     Gallagher = 120
     # G-Prox II, also sold as Guardall
     GProxII = 130
-    # PAC/Stanley
-    PAC = 150
     # InstaFob
     InstaFob = 140
+    # PAC/Stanley
+    PAC = 150
     # Presco
     # Visa2000
     Visa2000 = 165
