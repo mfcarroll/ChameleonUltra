@@ -42,7 +42,7 @@ typedef enum {
     // A commented number is reserved: it stands for one type and one saved data layout. Uncomment it together with
     // the type's codec, and never give it to another type.
     // FDX-B
-    // TAG_TYPE_FDXB = 105,
+    TAG_TYPE_FDXB = 105,
     // Securakey
     // TAG_TYPE_SECURAKEY = 110,
     // Gallagher

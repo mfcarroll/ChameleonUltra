@@ -12,7 +12,7 @@ LF_PROTOCOL(em410x)
 // 104, EM410x Electra
 LF_PROTOCOL(em410x_electra)
 // 105, FDX-B
-// LF_PROTOCOL(fdxb)
+LF_PROTOCOL(fdxb)
 // 110, Securakey
 // LF_PROTOCOL(securakey)
 // 120, Gallagher
