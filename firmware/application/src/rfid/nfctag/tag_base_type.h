@@ -46,7 +46,7 @@ typedef enum {
     // Securakey
     // TAG_TYPE_SECURAKEY = 110,
     // Gallagher
-    // TAG_TYPE_GALLAGHER = 120,
+    TAG_TYPE_GALLAGHER = 120,
     // G-Prox II, also sold as Guardall
     // TAG_TYPE_GPROXII = 130,
     // InstaFob
