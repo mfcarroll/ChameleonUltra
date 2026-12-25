@@ -273,9 +273,12 @@ static void lf_sense_enable(void) {
 
     lpcomp_init();
     pwm_init();  // use precise hardware pwm to broadcast card id
+    // An LPCOMP interrupt during the call below would start emulation twice
+    NRFX_IRQ_DISABLE(LPCOMP_IRQn);
     if (is_lf_field_exists()) {
         lpcomp_event_handler(NRF_LPCOMP_EVENT_UP);
     }
+    NRFX_IRQ_ENABLE(LPCOMP_IRQn);
 }
 
 static void lf_sense_disable(void) {
