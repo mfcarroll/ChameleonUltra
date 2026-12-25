@@ -380,6 +380,13 @@ int main(void) {
             assert(scan_tag(&p, data) && memcmp(data, card, p.data_size) == 0);
         }
         lost_sample = 0;
+        // A card with its own clock, like another Chameleon. Its strongest point keeps moving. A longer frame doesn't fit
+        // between two of the times when the ADC can't see the card.
+        for (int ppm = -150; ppm <= 150 && p.mod.frame_bits * p.mod.bit_cycles <= BATCH; ppm += 20) {
+            capture = (capture_t) {random_below(cycles), 0, ppm, 500, 50, 0};
+            assert(scan_tag(&p, data) && memcmp(data, card, p.data_size) == 0);
+        }
+        capture.ppm = 0;
         // A tag that comes after the points were measured
         for (tag_from = 1000; tag_from < 30000; tag_from += 3000) {
             assert(scan_tag(&p, data) && memcmp(data, card, p.data_size) == 0);

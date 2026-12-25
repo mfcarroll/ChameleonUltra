@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include "bsp_delay.h"
 #include "bsp_time.h"
 #include "bsp_wdt.h"
@@ -66,21 +68,26 @@ bool lf_psk_read(const protocol *p, uint8_t *data, uint32_t timeout_ms) {
     bool have_card = false;
     bool found = false;
     uint8_t point = 0;
+    bool have_last = false;
+    uint8_t last[LF_PROTOCOL_DATA_MAX];
     uint32_t strength[POINT_COUNT];
     autotimer *timer = bsp_obtain_timer(0);
-    while (measure_points(&stream, p, timer, timeout_ms, strength)) {
+    // At a weak point, every frame can decode to the same wrong card, so equal frames prove nothing there. A point may be
+    // weak because the card came after it was chosen. So measure again with the card present, and accept the card only
+    // if one of these is true:
+    // - Its point is still about as strong as the best one.
+    // - The next choice of a point gives the same card. A card with its own clock needs this, because its strongest point
+    //   keeps moving.
+    while (!found && measure_points(&stream, p, timer, timeout_ms, strength)) {
         uint8_t best = 0;
         for (uint8_t i = 1; i < POINT_COUNT; i++) {
             best = strength[i] > strength[best] ? i : best;
         }
-        // At a weak point, every frame can decode to the same wrong card, so equal frames prove nothing there. The point
-        // may be weak because the card came after it was chosen. So measure again with the card present, and accept the
-        // card only from a point that is about as strong as the best one.
         if (have_card && strength[point] >= strength[best] / 4 * 3) {
             found = true;
             break;
         }
-        // Read at the best point. If no card comes in half the time, measure again, because the card may have moved.
+        // If no card comes in half the time, measure again, because the card may have moved
         have_card = false;
         point = best;
         start_at(&stream, p, point);
@@ -88,6 +95,11 @@ bool lf_psk_read(const protocol *p, uint8_t *data, uint32_t timeout_ms) {
         while (!have_card && NO_TIMEOUT_1MS(timer, read_end_ms) && NO_TIMEOUT_1MS(timer, timeout_ms)) {
             bsp_wdt_feed();
             have_card = lf_adc_stream_poll(&stream, data);
+        }
+        if (have_card) {
+            found = have_last && memcmp(data, last, p->data_size) == 0;
+            memcpy(last, data, p->data_size);
+            have_last = true;
         }
     }
 
