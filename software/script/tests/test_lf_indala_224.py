@@ -197,6 +197,8 @@ class TestIndala224(unittest.TestCase):
             "00" + DEFAULT_CARD[2:],
             "C0" + DEFAULT_CARD[2:],
             "80000004" + DEFAULT_CARD[8:],
+            # Not the start that Proxmark prints: bit 32 is 0
+            "A0000000" + "0" + DEFAULT_CARD[9:],
             frame(0b1111111),
         ):
             with self.assertRaises(ArgsParserError, msg=raw):
