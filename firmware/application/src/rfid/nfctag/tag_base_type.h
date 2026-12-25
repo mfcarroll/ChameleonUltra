@@ -44,7 +44,7 @@ typedef enum {
     // FDX-B
     // TAG_TYPE_FDXB = 105,
     // Securakey
-    // TAG_TYPE_SECURAKEY = 110,
+    TAG_TYPE_SECURAKEY = 110,
     // Gallagher
     // TAG_TYPE_GALLAGHER = 120,
     // G-Prox II, also sold as Guardall

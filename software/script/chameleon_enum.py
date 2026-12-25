@@ -338,6 +338,7 @@ class TagSpecificType(enum.IntEnum):
     EM410X_ELECTRA = 104
     # FDX-B
     # securakey
+    Securakey = 110
     # gallagher
     # PAC/Stanley
     PAC = 150
@@ -436,6 +437,8 @@ class TagSpecificType(enum.IntEnum):
             return "EM410X/64"
         elif self == TagSpecificType.EM410X_ELECTRA:
             return "EM410X Electra"
+        elif self == TagSpecificType.Securakey:
+            return "Securakey"
         elif self == TagSpecificType.HIDProx:
             return "HIDProx"
         elif self == TagSpecificType.ioProx:
