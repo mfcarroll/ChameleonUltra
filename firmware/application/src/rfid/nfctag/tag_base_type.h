@@ -77,7 +77,7 @@ typedef enum {
     TAG_TYPE_PARADOX = 203,
     // 204: retired, an older Paradox layout
     // AWID
-    // TAG_TYPE_AWID = 205,
+    TAG_TYPE_AWID = 205,
     // 206: HID Prox long frame
     // WatchNET
     // TAG_TYPE_WATCHNET = 207,
