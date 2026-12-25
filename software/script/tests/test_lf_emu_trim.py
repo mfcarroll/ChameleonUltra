@@ -262,6 +262,11 @@ int main(void) {
     // If it agrees with the learned reader, the learned value counts for more
     field(66, 400);
     assert(playing > 360 && playing < 370);
+    // Weak looks close to the learned reader don't end the measuring, since it could be another reader
+    reset(LF_EMU_MODE_TRIM, true, 36, &PSK);
+    ripple = 100;
+    field(66, 4000);
+    assert(looks == 9);
     // A ripple of 400 is stored, but takes seven looks to be good enough
     reset(LF_EMU_MODE_TRIM, false, 0, &PSK);
     ripple = 400;

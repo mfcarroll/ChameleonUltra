@@ -5,6 +5,7 @@
 #include "hw_connect.h"
 #include "nrf_gpio.h"
 #include "nrf_saadc.h"
+#include "nrfx_lpcomp.h"
 
 // LF_MOD's time to pull LF_RSSI down to a steady level
 #define SETTLE_US (300)
@@ -32,6 +33,7 @@ static bool wait_for(nrf_saadc_event_t event, uint32_t us) {
 // Takes n samples of LF_RSSI with LF_MOD on. It sets the SAADC's registers without the nrfx driver, whose battery
 // setup has to come back unchanged, and which may not have started yet.
 static bool capture(nrf_saadc_value_t *buf, uint16_t n) {
+    nrfx_lpcomp_disable();  // it shares the pin
     nrf_gpio_pin_set(LF_MOD);
     bsp_delay_us(SETTLE_US);
 

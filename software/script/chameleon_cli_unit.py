@@ -12683,8 +12683,8 @@ class LFEmuOptions(SlotIndexArgsUnit):
         parser = ArgumentParserNoExit()
         parser.description = (
             "Show or set how a slot plays its LF card. The trim matches the card to the frequency of the reader's field. "
-            "Try it if a reader reads a PSK card (Indala, IDTECK) only now and then. It has no effect on card types that "
-            "don't use the shared LF code, or on 134.2 kHz cards."
+            "Try it if a reader reads a PSK card only now and then. Not every card type can use it: `lf emu status` shows "
+            "how the active slot plays."
         )
         self.add_slot_args(parser)
         parser.add_argument(

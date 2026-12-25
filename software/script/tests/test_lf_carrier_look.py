@@ -29,6 +29,7 @@ void lf_adc_return(void);
 void nrf_gpio_pin_set(uint32_t pin);
 void nrf_gpio_pin_clear(uint32_t pin);
 """,
+    "nrfx_lpcomp.h": "#pragma once\nvoid nrfx_lpcomp_disable(void);\n",
     "nrf_saadc.h": r"""
 #pragma once
 #include <stdbool.h>
@@ -80,6 +81,7 @@ TEST = r"""
 #include "lf_carrier_look.h"
 #include "nrf_gpio.h"
 #include "nrf_saadc.h"
+#include "nrfx_lpcomp.h"
 
 NRF_SAADC_Type saadc;
 #define ADC_BUF_COUNT 2
@@ -90,7 +92,7 @@ static lf_adc_callback_t m_lf_adc_callback;
 static volatile bool m_lf_adc_lent;
 @BORROW@
 
-static bool mod, events[3], starts = true, ends = true;
+static bool lpcomp, mod, events[3], starts = true, ends = true;
 static uint32_t now_us, mod_since, end_at;
 static int16_t *dma;
 static uint32_t dma_n;
@@ -109,6 +111,7 @@ void bsp_delay_us(uint32_t us) {
         end_at = 0;
     }
 }
+void nrfx_lpcomp_disable(void) { lpcomp = false; }
 void nrf_gpio_pin_set(uint32_t pin) { assert(pin == LF_MOD); mod = true; mod_since = now_us; }
 void nrf_gpio_pin_clear(uint32_t pin) { assert(pin == LF_MOD); mod = false; }
 void nrf_saadc_buffer_init(int16_t *buf, uint32_t n) { dma = buf; dma_n = n; }
@@ -116,7 +119,7 @@ void nrf_saadc_event_clear(nrf_saadc_event_t event) { events[event] = false; }
 bool nrf_saadc_event_check(nrf_saadc_event_t event) { return events[event]; }
 void nrf_saadc_task_trigger(nrf_saadc_task_t task) {
     if (task == NRF_SAADC_TASK_START) {
-        assert(saadc.ENABLE == 1 && saadc.INTEN == 0 && saadc.CH[0].PSELP == NRF_SAADC_INPUT_AIN0 + LF_RSSI);
+        assert(!lpcomp && saadc.ENABLE == 1 && saadc.INTEN == 0 && saadc.CH[0].PSELP == NRF_SAADC_INPUT_AIN0 + LF_RSSI);
         assert(saadc.SAMPLERATE == (0x1000 | 158) && saadc.RESOLUTION == NRF_SAADC_RESOLUTION_14BIT);
         events[NRF_SAADC_EVENT_STARTED] = starts;
     } else if (task == NRF_SAADC_TASK_SAMPLE) {
@@ -132,7 +135,7 @@ static void reader_callback(nrf_saadc_value_t *v, size_t n) { (void)v; (void)n; 
 
 // The battery reading's registers come back, and nothing keeps the SAADC or LF_MOD
 static const NRF_SAADC_Type battery = {1, 2, 3, 4, 5, {{6, 7, 8}}, 0};
-static void before(void) { saadc = battery; }
+static void before(void) { saadc = battery; lpcomp = true; }
 static void after(void) {
     assert(saadc.INTENSET == battery.INTEN && saadc.INTEN == 0);
     saadc.INTENSET = 0;

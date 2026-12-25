@@ -1794,7 +1794,7 @@ static data_frame_tx_t *cmd_processor_lf_emu_options(uint16_t cmd, uint16_t stat
             // The mode takes effect when the card loads
             tag_slot_specific_type_t tag_types;
             tag_emulation_get_specific_types_by_slot(data[0], &tag_types);
-            tag_emulation_load_by_buffer(tag_types.tag_lf, false);
+            lf_tag_data_reload(tag_types.tag_lf);
         }
     }
     const lf_emu_slot_options_t options = lf_emu_options_get(data[0]);

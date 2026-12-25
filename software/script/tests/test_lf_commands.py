@@ -102,6 +102,7 @@ void lf_emu_trim_status(lf_emu_trim_status_t *s) {
         .mode = LF_EMU_MODE_TRIM, .trim_ppm10 = -1086, .fields = 0x102, .looks = 3, .refused = 4, .checks = 5, .differed = 6,
     };
 }
+static void lf_tag_data_reload(tag_specific_type_t type) { loads += type == slot_type; }
 static uint8_t log_count;
 static bool look_works;
 uint8_t lf_carrier_log(lf_carrier_result_t looks[LF_CARRIER_LOG_N]) {

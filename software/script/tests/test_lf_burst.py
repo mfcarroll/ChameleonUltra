@@ -223,6 +223,9 @@ static void render_trim(const lf_emu_plan_t *plan);
 // The policy, which trims by -108.6 ppm if the test says so
 static bool trim;
 static uint8_t tag_emulation_get_slot(void) { return 5; }
+static tag_data_buffer_t *get_buffer_by_tag_type(tag_specific_type_t type);
+void lf_tag_data_reload(tag_specific_type_t type);
+int lf_tag_data_loadcb(tag_specific_type_t type, tag_data_buffer_t *buffer);
 bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t *m, lf_emu_plan_t *plan) {
     assert(slot == 5 && (emu_flags == LF_EMU_TRIM) == (m != NULL));
     if (!trim || m == NULL) {
@@ -267,6 +270,13 @@ const protocol *lf_protocol_find(tag_specific_type_t type) {
 """
 
 LOAD_TEST = r"""
+static uint8_t slot_data[LF_PROTOCOL_DATA_MAX] = {1, 2, 3, 4, 5, 6, 7, 8};
+static tag_data_buffer_t slot_buffer = {sizeof(slot_data), slot_data};
+static tag_data_buffer_t *get_buffer_by_tag_type(tag_specific_type_t type) {
+    (void)type;
+    return &slot_buffer;
+}
+
 static void load(tag_specific_type_t type, nrf_pwm_clk_t clock, uint16_t frames) {
     uint8_t data[LF_PROTOCOL_DATA_MAX] = {1, 2, 3, 4, 5, 6, 7, 8};
     tag_data_buffer_t buffer = {sizeof(data), data};
@@ -306,6 +316,18 @@ int main(void) {
     load(TAG_TYPE_HID_PROX, NRF_PWM_CLK_125kHz, 4);
     trim = false;
     load(THIN_TYPE, NRF_PWM_CLK_1MHz, 31);
+
+    // A change of the slot's options loads the card again, but only the card that is loaded
+    trim = true;
+    lf_tag_data_reload(TAG_TYPE_HID_PROX);
+    assert(m_pwm_clk == NRF_PWM_CLK_1MHz);
+    lf_tag_data_reload(THIN_TYPE);
+    assert(m_pwm_clk == NRF_PWM_CLK_16MHz && started_clk == NRF_PWM_CLK_16MHz);
+    m_tag_type = TAG_TYPE_UNDEFINED;
+    started_clk = NRF_PWM_CLK_125kHz;
+    lf_tag_data_reload(TAG_TYPE_UNDEFINED);
+    lf_tag_data_reload(THIN_TYPE);
+    assert(started_clk == NRF_PWM_CLK_125kHz);
     return 0;
 }
 """

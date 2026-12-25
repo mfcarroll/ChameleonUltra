@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""
+Host test for the two interrupt handlers in lf_tag_em.c that play a card, with and without the trim.
+
+It runs the handlers' own code and writes down what they do in order.
+"""
+
+import unittest
+
+from lf_host import compile_and_run
+from test_lf_commands import source_text
+
+PRELUDE = r"""
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "lf_carrier_look.h"
+#include "lf_emu_trim.h"
+#include "nrf_log.h"
+#include "nrf_pwm.h"
+
+typedef enum { NRF_LPCOMP_EVENT_UP, NRF_LPCOMP_EVENT_DOWN } nrf_lpcomp_event_t;
+typedef enum { NRFX_PWM_EVT_STOPPED, NRFX_PWM_EVT_FINISHED } nrfx_pwm_evt_type_t;
+#define RGB_BLUE 0
+#define TAG_FIELD_LED_ON()
+#define ANT_NO_MOD() note("no_mod")
+
+static char done[400];
+static void note(const char *what) {
+    strcat(done, what);
+    strcat(done, " ");
+}
+static volatile bool m_is_lf_emulating, g_is_tag_emulating;
+static bool g_usb_led_marquee_enable, field, pwm_on, render_wanted;
+static const nrf_pwm_sequence_t sequence, *m_pwm_seq = &sequence;
+static enum { LF_SENSE_STATE_DISABLE, LF_SENSE_STATE_ENABLE } m_lf_sense_state = LF_SENSE_STATE_ENABLE;
+
+static void sleep_timer_stop(void) {}
+static void set_slot_light_color(int color) { (void)color; }
+static void nrfx_lpcomp_disable(void) { note("lpcomp_off"); }
+static void bsp_delay_ms(int ms) { assert(ms == 2); note("drain"); }
+static bool is_lf_field_exists(void) { note("check"); return field; }
+static void play_burst(void) { assert(!pwm_on); pwm_on = true; note("play"); }
+static void lf_field_lost(void) { m_is_lf_emulating = false; note("lost"); }
+
+// Neither the measurement nor the render may run while the PWM plays
+bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
+    assert(!pwm_on && m_is_lf_emulating);
+    note("on_field");
+    plan->trim_ppm10 = 1;
+    return render_wanted;
+}
+bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan) {
+    assert(!pwm_on && m_is_lf_emulating);
+    note("on_burst_end");
+    plan->trim_ppm10 = 2;
+    return render_wanted;
+}
+static void render_trim(const lf_emu_plan_t *plan) {
+    assert(!pwm_on);
+    note(plan->trim_ppm10 == 1 ? "render1" : "render2");
+}
+bool lf_carrier_look(lf_carrier_result_t *r) {
+    assert(!pwm_on);
+    r->ppm10 = 3;
+    note("look");
+    return true;
+}
+static bool lf_emulation_stop(void) {
+    const bool was = m_is_lf_emulating;
+    pwm_on = m_is_lf_emulating = false;
+    note("stop");
+    return was;
+}
+static void lf_emulation_resume(bool was) { note(was ? "resume_was" : "resume"); }
+"""
+
+TEST = r"""
+static void expect(const char *what) {
+    if (strcmp(done, what) != 0) {
+        printf("got      %s\nexpected %s\n", done, what);
+        fflush(stdout);
+        assert(false);
+    }
+    done[0] = 0;
+}
+static void burst_ends(void) {
+    pwm_on = false;
+    pwm_handler(NRFX_PWM_EVT_STOPPED);
+}
+
+int main(void) {
+    field = true;
+    for (int trimmed = 0; trimmed < 2; trimmed++) {
+        render_wanted = trimmed;
+        lpcomp_event_handler(NRF_LPCOMP_EVENT_UP);
+        expect(trimmed ? "lpcomp_off on_field render1 play " : "lpcomp_off on_field play ");
+        // A second event during the field has no effect
+        lpcomp_event_handler(NRF_LPCOMP_EVENT_UP);
+        expect("");
+        burst_ends();
+        expect(trimmed ? "no_mod drain check on_burst_end render2 play " : "no_mod drain check on_burst_end play ");
+        // No measurement without a field
+        field = false;
+        burst_ends();
+        expect("no_mod drain check lost ");
+        field = true;
+    }
+    // No card is loaded
+    m_pwm_seq = NULL;
+    lpcomp_event_handler(NRF_LPCOMP_EVENT_UP);
+    expect("");
+    m_pwm_seq = &sequence;
+
+    // A look on request stops the card, and only works in emulation mode
+    lf_carrier_result_t r;
+    lpcomp_event_handler(NRF_LPCOMP_EVENT_UP);
+    done[0] = 0;
+    assert(lf_tag_carrier_look(&r) && r.ppm10 == 3);
+    expect("stop look resume_was ");
+    m_lf_sense_state = LF_SENSE_STATE_DISABLE;
+    assert(!lf_tag_carrier_look(&r));
+    expect("");
+    return 0;
+}
+"""
+
+
+class TestLfTrimPlayer(unittest.TestCase):
+    def test_handlers(self):
+        path = "rfid/nfctag/lf/lf_tag_em.c"
+        handlers = (
+            source_text(
+                path, "static void lpcomp_event_handler(", "static void lpcomp_init("
+            )
+            + source_text(
+                path, "static void pwm_handler(", "static nrf_pwm_clk_t pwm_clk_for"
+            )
+            + source_text(path, "bool lf_tag_carrier_look(", "/**@brief Forget the")
+        )
+        compile_and_run(PRELUDE + handlers + TEST)
+
+
+if __name__ == "__main__":
+    unittest.main()

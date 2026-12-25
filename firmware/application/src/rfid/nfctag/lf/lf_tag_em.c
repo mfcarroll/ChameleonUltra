@@ -527,6 +527,15 @@ int lf_tag_data_loadcb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
     return ret;
 }
 
+/** @brief Loads the card again, for a change of the slot's options. Does nothing if this type isn't loaded, because the
+ * buffer then holds no card.
+ */
+void lf_tag_data_reload(tag_specific_type_t type) {
+    if (type != TAG_TYPE_UNDEFINED && type == m_tag_type) {
+        lf_tag_data_loadcb(type, get_buffer_by_tag_type(type));
+    }
+}
+
 /** @brief Writes the loaded card's waveform again, in time with the reader's carrier. The PWM must be stopped. The first
  * render after a load can change the base clock, so pwm_init() has to run after it. Later ones keep the clock.
  */

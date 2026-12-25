@@ -3,7 +3,8 @@
 // Measures the reader's carrier while this device emulates an LF card. It holds LF_MOD on and samples the ripple that the
 // carrier leaves on LF_RSSI.
 //
-// Stop the PWM first. The functions busy-wait and leave LF_MOD low. They run in the LPCOMP and PWM handlers, or in the
+// Stop the PWM first. The functions busy-wait, leave LF_MOD low and turn LPCOMP off. is_lf_field_exists() turns it on
+// again. They run in the LPCOMP and PWM handlers, or in the
 // main loop with both of those masked. They borrow the SAADC and its buffers for the time of the call (lf_adc_borrow()).
 
 #include <stdbool.h>

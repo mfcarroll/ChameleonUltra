@@ -104,7 +104,8 @@ static void look(void) {
             average_in(&best, &m_trim.known);
         }
         set_trim(&best);
-        m_trim.settled = m_trim.weak.n >= 2 && best.weight >= GOOD_WEIGHT;
+        // Without the known reader's weight: weak looks can't tell another reader close by from the known one
+        m_trim.settled = m_trim.weak.n >= 2 && m_trim.weak.weight >= GOOD_WEIGHT;
     }
 }
 
