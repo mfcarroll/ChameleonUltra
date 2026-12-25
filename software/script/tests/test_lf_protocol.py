@@ -107,6 +107,15 @@ int main(void) {
 SEARCH = (
     ACME
     + r"""
+static uint8_t record_frames[32][LF_FRAME_MAX_BYTES];
+static uint16_t recorded;
+static bool record(const uint8_t *frame, uint8_t *data) {
+    (void)data;
+    assert(recorded < 32);
+    memcpy(record_frames[recorded++], frame, LF_FRAME_MAX_BYTES);
+    return false;
+}
+
 int main(void) {
     uint8_t data[4];
     for (uint16_t shift = 0; shift < 64; shift++) {
@@ -134,6 +143,29 @@ int main(void) {
     protocol no_decode = acme;
     no_decode.decode = NULL;
     assert(!lf_protocol_search(&no_decode, noise, 128, data));
+
+    // Every frame length and start position: decode() gets the window's bits, then the same bits inverted, and zeros
+    // after the frame. The window is a heap block of its exact size, so the sanitizer sees a read past it.
+    protocol recorder = acme;
+    recorder.decode = record;
+    for (uint16_t frame_bits = 1; frame_bits <= LF_FRAME_MAX_BITS; frame_bits++) {
+        recorder.mod.frame_bits = frame_bits;
+        const uint16_t nbits = frame_bits + 9;
+        uint8_t *bits = malloc((nbits + 7) / 8);
+        for (uint16_t i = 0; i < (nbits + 7) / 8; i++) {
+            bits[i] = (uint8_t)(i * 151 + frame_bits * 29);
+        }
+        recorded = 0;
+        assert(!lf_protocol_search(&recorder, bits, nbits, data));
+        assert(recorded == 2 * (nbits - frame_bits + 1));
+        for (uint16_t call = 0; call < recorded; call++) {
+            for (uint16_t i = 0; i < LF_FRAME_MAX_BITS; i++) {
+                const bool expected = i < frame_bits && lf_bit_get(bits, call / 2 + i) != (call % 2);
+                assert(lf_bit_get(record_frames[call], i) == expected);
+            }
+        }
+        free(bits);
+    }
     return 0;
 }
 """
@@ -276,7 +308,11 @@ class TestLfProtocol(unittest.TestCase):
         self.assertIn("em410x", names)
 
     def test_search(self):
-        compile_and_run(SEARCH, sources=SOURCES)
+        compile_and_run(
+            SEARCH,
+            sources=SOURCES,
+            cflags=("-fsanitize=address,undefined", "-fno-sanitize-recover=all"),
+        )
 
     def test_t55xx(self):
         # 8 rates, 7 lengths, with and without the terminator. ASK and FSK ignore the 4 subcarrier values, and PSK

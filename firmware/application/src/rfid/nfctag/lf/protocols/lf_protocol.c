@@ -201,6 +201,23 @@ uint8_t lf_protocol_t55xx_blocks(const protocol *p, const uint8_t *data, uint32_
     return data_blocks + 1;
 }
 
+// Copies frame_bits bits from position start on. frame[1] gets them inverted. The rest of each last byte is 0.
+static void copy_frame(const uint8_t *bits, uint16_t start, uint16_t frame_bits, uint8_t frame[2][LF_FRAME_MAX_BYTES]) {
+    const uint8_t shift = start % 8;
+    const uint16_t last_in = (uint16_t)((start + frame_bits - 1) / 8);
+    const uint8_t last_out = (uint8_t)((frame_bits - 1) / 8);
+    for (uint8_t i = 0; i <= last_out; i++) {
+        const uint16_t in = start / 8 + i;
+        // The byte after the window's last bit isn't the caller's
+        const uint8_t next = in < last_in ? bits[in + 1] : 0;
+        frame[0][i] = (uint8_t)(bits[in] << shift | next >> (8 - shift));
+        frame[1][i] = (uint8_t)~frame[0][i];
+    }
+    const uint8_t mask = (uint8_t)(0xFF00u >> ((frame_bits - 1) % 8 + 1));
+    frame[0][last_out] &= mask;
+    frame[1][last_out] &= mask;
+}
+
 bool lf_protocol_search(const protocol *p, const uint8_t *bits, uint16_t nbits, uint8_t *data) {
     const uint16_t frame_bits = p->mod.frame_bits;
     if (p->decode == NULL || frame_bits == 0 || frame_bits > LF_FRAME_MAX_BITS) {
@@ -208,11 +225,7 @@ bool lf_protocol_search(const protocol *p, const uint8_t *bits, uint16_t nbits, 
     }
     for (uint16_t start = 0; start + frame_bits <= nbits; start++) {
         uint8_t frame[2][LF_FRAME_MAX_BYTES] = {0};
-        for (uint16_t i = 0; i < frame_bits; i++) {
-            const bool bit = lf_bit_get(bits, start + i);
-            lf_bit_set(frame[0], i, bit);
-            lf_bit_set(frame[1], i, !bit);
-        }
+        copy_frame(bits, start, frame_bits, frame);
         if (p->decode(frame[0], data) || p->decode(frame[1], data)) {
             return true;
         }
