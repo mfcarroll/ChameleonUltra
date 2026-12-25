@@ -293,6 +293,8 @@ class TestNedap(unittest.TestCase):
             ("--raw", "zz" + short[2:]),
             # A digit code that no digit has
             ("--raw", short[:7] + "7" + short[8:]),
+            # Two short frames that aren't the same
+            ("--raw", short + VECTORS[2][1]),
             *(("--raw", flip_bit(short, bit)) for bit in range(64)),
             *(("--raw", flip_bit(long, bit)) for bit in range(128)),
         ):
@@ -303,6 +305,7 @@ class TestNedap(unittest.TestCase):
         for data in (
             FACTORY[2:],
             FACTORY + "00",
+            OTHER_END.hex()[:-2],
             OTHER_END.hex() + "00",
             # A wrong digit in the second card number
             OTHER_END.hex().replace("371300", "3A1300"),
