@@ -273,6 +273,65 @@ int main(void) {
 """
 )
 
+CARRIER_134 = (
+    ASK
+    + r"""
+// What a 125 kHz reader sees of a card that a Chameleon plays with LF_MODF_CARRIER_134: a level for every cycle of the
+// reader's carrier, which lasts 128 ticks of 16 MHz
+static air_t air_from_134(const protocol *p, const uint8_t *card) {
+    static nrf_pwm_values_wave_form_t entries[1024];
+    uint8_t frame[LF_FRAME_MAX_BYTES] = {0};
+    lf_wave_t w = {.v = entries, .cap = 1024, .ticks_per_cycle = lf_wave_ticks_per_cycle(&p->mod)};
+    assert(p->encode(card, frame) && lf_wave_render(&p->mod, frame, &w));
+    const uint32_t ticks = lf_host_wave_ticks(&w);
+    assert(ticks % 128 == 0);
+    uint8_t *levels = lf_host_wave_levels(&w);
+    for (uint32_t t = 0; t < ticks / 128; t++) {
+        levels[t] = levels[t * 128];
+    }
+    return (air_t) {levels, ticks / 128};
+}
+
+int main(void) {
+    static const uint16_t lengths[] = {64, 96, 128};
+    for (size_t coding = 0; coding < COUNT(codings); coding++) {
+        for (uint32_t i = 0; i < 600; i++) {
+            protocol p = ask_type(coding, i & 1 ? 64 : 32, lengths[i % 3]);
+            p.mod.flags |= LF_MODF_CARRIER_134;
+            uint8_t card[CARD_DATA_MAX];
+            uint8_t data[LF_PROTOCOL_DATA_MAX];
+            random_card(card, p.data_size);
+            // Another Chameleon, and a card that takes its clock from the field
+            const air_t airs[] = {air_from_134(&p, card), air_from_card(&p, card)};
+            for (size_t a = 0; a < COUNT(airs); a++) {
+                const capture_t c = {i & 2, random_below(airs[a].cycles), 1, 0};
+                assert(read_air(&p, &airs[a], c, data) && memcmp(data, card, p.data_size) == 0);
+                free(airs[a].level);
+            }
+        }
+    }
+
+    // A card of twice the length that starts with a whole card
+    protocol reader = ask_type(0, 32, 64);
+    reader.mod.flags |= LF_MODF_CARRIER_134;
+    protocol longer = ask_type(0, 32, 128);
+    longer.mod.flags |= LF_MODF_CARRIER_134;
+    longer.encode = reader.encode;
+    for (uint32_t i = 0; i < 200; i++) {
+        uint8_t card[CARD_DATA_MAX];
+        uint8_t data[LF_PROTOCOL_DATA_MAX];
+        random_card(card, reader.data_size);
+        const air_t airs[] = {air_from_134(&longer, card), air_from_card(&longer, card)};
+        for (size_t a = 0; a < COUNT(airs); a++) {
+            assert(!read_air(&reader, &airs[a], (capture_t) {i & 1, random_below(airs[a].cycles), 1, 0}, data));
+            free(airs[a].level);
+        }
+    }
+    return 0;
+}
+"""
+)
+
 RULES = (
     ASK
     + r"""
@@ -548,6 +607,9 @@ class TestLfAskReader(unittest.TestCase):
 
     def test_refuses_a_longer_card(self):
         run(LONGER)
+
+    def test_reads_a_chameleon_at_134_khz(self):
+        run(CARRIER_134)
 
     def test_rules(self):
         run(RULES)

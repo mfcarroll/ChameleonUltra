@@ -15,6 +15,8 @@
 // Room for a wrong candidate to expire and for two good frames after it
 #define TIMEOUT_FRAMES (8)
 #define CARRIER_CYCLES_PER_MS (125)
+// 16 MHz ticks in one cycle of this reader's 125 kHz carrier. LF_TICKS_PER_CYCLE_134 is its counterpart at 134.2 kHz.
+#define TICKS_PER_CYCLE_125 (128)
 
 // The longest time from one frame to the next, in carrier cycles
 static uint32_t frame_cycles(const lf_modulation_t *m) {
@@ -69,12 +71,16 @@ static uint32_t repeats_in(const protocol *p, const uint8_t *card, uint32_t apar
     const uint32_t slack = (uint32_t)FRAME_SLACK_BITS * m->bit_cycles;
     const bool manchester = m->modulation == LF_MODULATION_ASK && m->coding == LF_ASK_MANCHESTER;
     const uint32_t silence = manchester ? PM3_SILENCE_BITS * m->bit_cycles : 0;
+    // A Chameleon plays LF_MODF_CARRIER_134 from its own clock, so its frames are shorter in this reader's cycles. A card
+    // that takes its clock from the field sends the full length.
+    const uint32_t ticks = m->flags & LF_MODF_CARRIER_134 ? LF_TICKS_PER_CYCLE_134 : TICKS_PER_CYCLE_125;
     // A type with the T5577 terminator can also be on a card that doesn't send it
     const uint32_t periods[] = {
         (uint32_t)m->frame_bits * m->bit_cycles,
         frame_cycles(m),
         (uint32_t)m->frame_bits * m->bit_cycles + silence,
         frame_cycles(m) + silence,
+        frame_cycles(m) * ticks / TICKS_PER_CYCLE_125,
     };
     for (uint8_t i = 0; i < sizeof(periods) / sizeof(periods[0]); i++) {
         const uint32_t repeats = multiple(apart, periods[i], slack);
