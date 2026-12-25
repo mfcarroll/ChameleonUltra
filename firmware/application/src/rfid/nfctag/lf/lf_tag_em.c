@@ -309,6 +309,19 @@ static void lf_emulation_resume(bool was_emulating) {
     NRFX_IRQ_ENABLE(LPCOMP_IRQn);
 }
 
+/**@brief Measures the reader's carrier now. The card stops for about 11 ms.
+ * @return false if LF emulation is off or the SAADC is in use
+ */
+bool lf_tag_carrier_look(lf_carrier_result_t *r) {
+    if (m_lf_sense_state != LF_SENSE_STATE_ENABLE) {
+        return false;
+    }
+    const bool was_emulating = lf_emulation_stop();
+    const bool ok = lf_carrier_look(r);
+    lf_emulation_resume(was_emulating);
+    return ok;
+}
+
 /**@brief Forget the waveform, for a slot with no LF data. Stops emulation if it's running.
  */
 void lf_tag_data_clear(void) {

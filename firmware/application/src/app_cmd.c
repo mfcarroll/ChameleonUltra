@@ -1796,6 +1796,34 @@ static data_frame_tx_t *cmd_processor_lf_emu_options(uint16_t cmd, uint16_t stat
     return data_frame_make(cmd, STATUS_SUCCESS, sizeof(response), (uint8_t *)&response);
 }
 
+static data_frame_tx_t *cmd_processor_lf_emu_status(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    typedef struct {
+        uint32_t ppm10;
+        uint16_t ripple;
+        uint8_t snr_db;
+        uint8_t status;
+    } PACKED look_t;
+
+    if (length > 1 || (length == 1 && data[0] > 1)) {
+        return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+    }
+    lf_carrier_result_t looks[LF_CARRIER_LOG_N];
+    if (length == 1 && data[0] == 1 && !lf_tag_carrier_look(&looks[0])) {
+        return data_frame_make(cmd, STATUS_DEVICE_MODE_ERROR, 0, NULL);
+    }
+    look_t response[LF_CARRIER_LOG_N];
+    const uint8_t count = lf_carrier_log(looks);
+    for (uint8_t i = 0; i < count; i++) {
+        response[i] = (look_t) {
+            .ppm10 = U32HTONL((uint32_t)looks[i].ppm10),
+            .ripple = U16HTONS(looks[i].ripple),
+            .snr_db = looks[i].snr_db,
+            .status = looks[i].status,
+        };
+    }
+    return data_frame_make(cmd, STATUS_SUCCESS, count * sizeof(look_t), (uint8_t *)response);
+}
+
 static nfc_tag_14a_coll_res_reference_t *get_coll_res_data(bool write) {
     nfc_tag_14a_coll_res_reference_t *info;
     tag_slot_specific_type_t tag_types;
@@ -3711,6 +3739,7 @@ static cmd_data_map_t m_data_cmd_map[] = {
     {    DATA_CMD_LF_PROTOCOL_SET_EMU_DATA,       NULL,                      cmd_processor_lf_protocol_set_emu_data,      NULL                   },
     {    DATA_CMD_LF_PROTOCOL_GET_EMU_DATA,       NULL,                      cmd_processor_lf_protocol_get_emu_data,      NULL                   },
     {    DATA_CMD_LF_EMU_OPTIONS,                 NULL,                      cmd_processor_lf_emu_options,                NULL                   },
+    {    DATA_CMD_LF_EMU_STATUS,                  NULL,                      cmd_processor_lf_emu_status,                 NULL                   },
 
     /* ISO14443-4 T=CL emulation */
 #if defined(PROJECT_CHAMELEON_ULTRA)

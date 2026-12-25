@@ -242,6 +242,9 @@
 #define DATA_CMD_LF_PROTOCOL_GET_EMU_DATA       (5061)
 // Provisional ID. Slot, then to set them: mode, flags, learned ppm (2 bytes). Answers with the slot's options.
 #define DATA_CMD_LF_EMU_OPTIONS                 (5062)
+// Provisional ID, for bench work and testers' reports. An optional byte of 1 measures the reader's carrier first.
+// Answers with the last measurements.
+#define DATA_CMD_LF_EMU_STATUS                  (5063)
 
 #define DATA_CMD_EM4X05_SCAN                    (3030)
 #define DATA_CMD_EM4X05_READSNIFF               (3032)

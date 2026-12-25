@@ -1100,6 +1100,22 @@ class ChameleonCMD:
             resp.parsed = struct.unpack("!BBh", resp.data)
         return resp
 
+    @expect_response(Status.SUCCESS)
+    def lf_emu_status(self, look: bool = False):
+        """
+        Get the last measurements of the reader's carrier.
+
+        :param look: measure the carrier first. The emulated card stops for about 11 ms.
+        :return: a list of (offset from 125 kHz in tenths of a ppm, ripple, SNR in dB, status), newest first. Status 0
+            is a good measurement.
+        """
+        resp = self.device.send_cmd_sync(
+            Command.LF_EMU_STATUS, struct.pack("!B", 1) if look else None
+        )
+        if resp.status == Status.SUCCESS:
+            resp.parsed = list(struct.iter_unpack("!iHBB", resp.data))
+        return resp
+
     def lf_sniff(self, timeout_ms: int = 2000):
         """
         Capture raw LF field ADC samples.
