@@ -20,13 +20,6 @@
 #define FDXB_HEADER (0x001)
 #define FDXB_GROUP_BITS (9)
 
-// An FDX-B reader's field is at 134.2 kHz, where a bit lasts 238.5 us. The PWM runs from the Chameleon's own clock, and
-// 30 cycles at 125 kHz are 240 us. A bit of 32 cycles would be 7 % too long. This is only the played length: a reader
-// has to count 32 cycles of its own carrier.
-#define FDXB_PLAYED_BIT_CYCLES (30)
-// A T5577 takes its clock from the field, so it gets the real 32 cycles: RF/32, diphase, four data blocks
-#define FDXB_T55XX_BLOCK0 (0x00098080)
-
 static bool fdxb_crc_ok(const uint8_t *data) {
     uint16_t crc = 0;
     for (uint8_t i = 0; i < FDXB_CODE_SIZE; i++) {
@@ -86,12 +79,11 @@ const protocol fdxb = {
     {
         .modulation = LF_MODULATION_ASK,
         .coding = LF_ASK_BIPHASE,
-        .bit_cycles = FDXB_PLAYED_BIT_CYCLES,
-        .flags = LF_MODF_INVERT | LF_MODF_TWICE,
+        .bit_cycles = 32,
+        .flags = LF_MODF_INVERT | LF_MODF_TWICE | LF_MODF_CARRIER_134,
         .frame_bits = 128,
     },
     .encode = fdxb_encode,
     .decode = fdxb_decode,
     .factory_data = fdxb_factory_data,
-    .t55xx_block0 = FDXB_T55XX_BLOCK0,
 };
