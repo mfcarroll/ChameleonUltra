@@ -4,7 +4,7 @@ from typing import NamedTuple
 
 from chameleon_enum import TagSpecificType
 from chameleon_utils import ArgsParserError
-from lf_protocols import LFProtocol
+from lf_protocols import LFProtocol, parse_hex
 
 DATA_BYTES = 28
 
@@ -58,7 +58,7 @@ class Ict(LFProtocol):
         if args.raw is None:
             return None
         try:
-            card_data = bytes.fromhex(args.raw)
+            card_data = parse_hex(args.raw, "--raw", DATA_BYTES)
             unpack(card_data)
         except ValueError as error:
             raise ArgsParserError(str(error)) from None
