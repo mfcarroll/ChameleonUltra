@@ -225,7 +225,7 @@ static void nrf_saadc_task_trigger(nrf_saadc_task_t t) {
 }
 
 // The app timer. A repeated timer keeps its rhythm, so late ticks come one after another.
-typedef struct { void (*handler)(void *); int64_t next, period; bool on; } app_timer_t;
+typedef struct { void (*handler)(void *); int64_t next, period; bool on, marked; } app_timer_t;
 #define APP_TIMER_DEF(name) static app_timer_t name##_data, *const name = &name##_data
 #define APP_TIMER_MODE_REPEATED 1
 #define APP_TIMER_TICKS(ms) ((ms) * 1000)
@@ -242,7 +242,11 @@ static int app_timer_create(app_timer_t *const *t, int mode, void (*handler)(voi
 static int app_timer_start(app_timer_t *t, uint32_t us, void *ctx) {
     (void)ctx;
     assert(t == timer);
-    if (timer_queue_full) return 4;
+    if (timer_queue_full) {
+        t->marked = true;  // app_timer2 marks the timer as running before it finds the queue full
+        return 4;
+    }
+    if (t->marked) return 0;
     if (!t->on) {
         t->on = true;
         t->period = us;
@@ -253,7 +257,7 @@ static int app_timer_start(app_timer_t *t, uint32_t us, void *ctx) {
 static bool irqs_masked[2], stop_needs_mask;
 static int app_timer_stop(app_timer_t *t) {
     assert(!stop_needs_mask || (irqs_masked[0] && irqs_masked[1]));
-    t->on = false;
+    t->on = t->marked = false;
     return 0;
 }
 
@@ -263,6 +267,9 @@ static int app_timer_stop(app_timer_t *t) {
 #define NRFX_IRQ_DISABLE(irq) irqs_masked[irq] = true
 static void nrfx_pwm_uninit(const nrfx_pwm_t *p) { assert(p == &m_broadcast); pwm_on = false; pwm_stop = 0; }
 static void nrfx_lpcomp_uninit(void) { lpcomp_on = false; }
+static bool up_cleared, pending_cleared;
+static void nrf_lpcomp_event_clear(int event) { up_cleared = irqs_masked[0] && event == NRF_LPCOMP_EVENT_UP; }
+#define NRFX_IRQ_PENDING_CLEAR(irq) pending_cleared = irqs_masked[irq]
 static void hfclk_release(void) {}
 
 // The rest of the unit
@@ -578,6 +585,12 @@ static void busy(void) {
     reader(2000000, 0);
     run(3000000);
     assert(count('L', 0, 3000000) == 0 && count('x', 0, 3000000) == 1 && !lent && !m_watch.on);
+    // The queue has room again, and so the next field has its watch
+    reader(4000000, 12000);
+    reader(6000000, 0);
+    timer_queue_full = false;
+    run(7000000);
+    assert(count('L', 4000000, 6000000) >= 1 && count('x', 6000000, 6160000) == 1 && !lent && !timer->on);
 }
 
 static void sense_off(void) {
@@ -592,6 +605,7 @@ static void sense_off(void) {
     lf_sense_disable();
     stop_needs_mask = false;
     assert(!m_watch.on && !lent && !timer->on && !m_is_lf_emulating);
+    assert(up_cleared && pending_cleared);  // or lf_sense_enable() could play before the PWM is ready
 }
 
 static void stock(void) {

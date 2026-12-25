@@ -273,6 +273,7 @@ static bool watch_take(void) {
         const uint32_t ticks =
             m_watch.burst ? APP_TIMER_TICKS(LF_WATCH_PSK_TICK_MS) : APP_TIMER_TICKS(LF_WATCH_TICK_MS);
         if (app_timer_start(m_watch_timer, ticks, NULL) != NRF_SUCCESS) {
+            app_timer_stop(m_watch_timer);  // otherwise the next start succeeds without starting it
             lf_adc_return();
             return false;
         }
@@ -624,6 +625,9 @@ static void lf_sense_disable(void) {
     watch_stop();
     nrfx_pwm_uninit(&m_broadcast);
     nrfx_lpcomp_uninit();
+    // A field that came while the interrupt was masked would start the card in lf_sense_enable(), before pwm_init()
+    nrf_lpcomp_event_clear(NRF_LPCOMP_EVENT_UP);
+    NRFX_IRQ_PENDING_CLEAR(LPCOMP_IRQn);
     // Keep m_pwm_seq: lf_sense_enable() doesn't load it again
     m_is_lf_emulating = false;
     hfclk_release();
