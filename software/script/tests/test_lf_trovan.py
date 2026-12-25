@@ -193,7 +193,8 @@ class TestTrovan(unittest.TestCase):
             trovan.PROTOCOL.describe_card(card), [("Animal ID", "01-2345-6789")]
         )
 
-        card = self.card("--id", "7f ffff ffff")
+        # With spaces, split the way the CLI does
+        card = self.card(*"--id 7f ffff ffff".split())
         assert card is not None
         self.assertEqual(
             trovan.PROTOCOL.describe_card(card), [("Animal ID", "7F-FFFF-FFFF")]
