@@ -453,6 +453,9 @@ int main(void) {
     turns[0] = &a;
     turns[1] = &weak;
     assert(!scan_tag(&p, data) && starts > 10);
+    // Nor do they if every second choice sees no card
+    turns[1] = &none;
+    assert(!scan_tag(&p, data) && starts > 10);
     turns[0] = NULL;
     tag = &a;
 
