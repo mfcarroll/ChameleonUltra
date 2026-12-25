@@ -80,7 +80,7 @@ typedef struct {
     uint16_t repeats;               // out: extra plays of each entry
     uint16_t longest;               // out: the largest counter_top
     uint32_t ticks;                 // out: the waveform's length in PWM ticks, with the repeats
-    uint32_t remainder;             // the modulators' own: the part of a tick that the trim still owes
+    uint32_t remainder;             // only the modulators use it: the trim's rounding, carried from entry to entry
 } lf_wave_t;
 
 // Each function writes one frame's waveform. The frame holds frame_bits bits, starting at the most significant bit of
@@ -107,6 +107,6 @@ uint8_t lf_wave_psk_periods(const lf_modulation_t *m, uint16_t cap);
 
 // The trim_ticks that match a reader's carrier. ppm10 is that carrier against 125 kHz, or against 134.2 kHz with
 // LF_MODF_CARRIER_134, by this unit's clock and in tenths of a ppm. `nominal` is the waveform rendered without a trim, and
-// needs no buffer. The result is a multiple of the plays per entry, and stays within what the PWM and the 32-bit
-// remainder can hold.
+// needs no buffer. The result is a multiple of the plays per entry. It falls short of ppm10 if counter_top or the 32-bit
+// remainder can't hold more. Only bits of more than 247 cycles or very long raw frames get there.
 int32_t lf_wave_trim_ticks(const lf_modulation_t *m, const lf_wave_t *nominal, int32_t ppm10);

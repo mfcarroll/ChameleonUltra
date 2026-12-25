@@ -215,11 +215,12 @@ static void check_trim(int32_t ppm10, const lf_wave_t *w, uint8_t ticks_per_cycl
     }
 
     // An entry's edges are off by up to half a tick at its ends, for each play, and by another half in the middle
-    const double limit = plays == 1 ? 1 : plays / 2.0 + 0.5;
+    // An odd counter_top adds a little in the middle.
+    const double limit = plays / 2.0 + 0.52;
     assert(trimmed.n == nominal.n && trimmed.first == nominal.first);
     for (uint32_t i = 0; i < nominal.n; i++) {
         const double off = fabs(trimmed.at[i] - (double)nominal.at[i] * trimmed.ticks / nominal.ticks);
-        assert(off <= limit + 1e-6);
+        assert(off <= limit);
         if (plays == 1 && off > worst_edge) {
             worst_edge = off;
         }
@@ -301,7 +302,35 @@ int main(void) {
         assert(got_ticks == ticks && trimmed.n == stock.n && trimmed.ticks == stock.ticks);
         assert(memcmp(trimmed.at, stock.at, stock.n * sizeof(stock.at[0])) == 0);
     }
+
+    // A load that fails leaves the card before it in place
+    const uint8_t good[LF_FRAME_MAX_BYTES] = {0xA5, 0x3C};
+    uint8_t bad[LF_FRAME_MAX_BYTES] = {0xFF};
+    card_mod = (lf_modulation_t) {.modulation = LF_MODULATION_ASK, .coding = LF_ASK_MANCHESTER, .bit_cycles = 64, .frame_bits = 64};
+    assert(lf_protocol_load(&golden_protocol, good, &ticks) != NULL);
+    read_edges(&nominal, lf_protocol_render(1086, &ticks));
+    card_mod.bit_cycles = 0;
+    assert(lf_protocol_load(&golden_protocol, bad, &ticks) == NULL);
+    read_edges(&trimmed, lf_protocol_render(1086, &ticks));
+    assert(ticks == LF_TICKS_PER_CYCLE_TRIM && trimmed.n == nominal.n && trimmed.ticks == nominal.ticks);
+    assert(memcmp(trimmed.at, nominal.at, nominal.n * sizeof(nominal.at[0])) == 0);
+
     printf("cards %u clamped %d edge %.3f\n", cards, clamped, worst_edge);
+    return 0;
+}
+"""
+
+FACTORY = r"""
+int main(void) {
+    for (size_t t = 0; t < sizeof(thin_types) / sizeof(thin_types[0]); t++) {
+        printf("%s ", thin_types[t].name);
+        for (size_t i = 0; i < thin_types[t].p->data_size; i++) {
+            printf("%02x", thin_types[t].p->factory_data[i]);
+        }
+        printf("\n");
+    }
+    (void)next_card;
+    (void)read_edges;
     return 0;
 }
 """
@@ -414,14 +443,28 @@ def golden_cards():
     ]
 
 
-def thin_cards(count=64):
+def factory_data():
+    """{type: the slot data of a new slot} for the thin codecs"""
+    output = compile_and_run(
+        CARDS + FACTORY, sources=ALL_SOURCES, cflags=PROTOCOL_CFLAGS
+    )
+    return {
+        name: bytes.fromhex(data) for name, data in map(str.split, output.splitlines())
+    }
+
+
+def thin_cards():
     """Cards for the thin codecs. Some bytes aren't a valid card, and the harness reports those."""
-    return [
-        f"thin {name} {data.hex()}"
-        for name in thin_names()
-        if name != "lf_raw"
-        for data in make_inputs(name, 40)[:count]
-    ]
+    cards = []
+    for name, factory in factory_data().items():
+        inputs = make_inputs(name, len(factory))
+        # Random bytes are rarely valid for a type with fixed bits, so also change one bit of a valid card
+        inputs += [
+            (int.from_bytes(factory, "big") ^ 1 << bit).to_bytes(len(factory), "big")
+            for bit in range(0, 8 * len(factory), 3)
+        ]
+        cards += [f"thin {name} {data.hex()}" for data in (factory, *inputs)]
+    return cards
 
 
 class TestWaveTrim(unittest.TestCase):

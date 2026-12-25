@@ -11,7 +11,7 @@ import unittest
 
 from lf_host import compile_and_run
 from test_lf_wave_golden import PROTOCOL_CFLAGS, TYPES, make_inputs
-from test_lf_wave_trim import ALL_SOURCES, CARDS, thin_names
+from test_lf_wave_trim import ALL_SOURCES, CARDS, factory_data, raw_record
 
 READER = r"""
 #define MAX_CYCLES (1 << 16)
@@ -179,10 +179,13 @@ int main(void) {
             for (int32_t error = -50; psk && error <= 50; error += 100) {
                 trim(ppm10 + error);
                 const double off = fabs(residual(offsets[o]));
-                // From the middle of a cycle, a fade is half a cycle away. An edge can be a tick of 64 early or late.
-                take_samples(offsets[o], 0.5, 1.2 * 4 / off + 0.1);
+                // From the middle of a cycle, a fade is half a cycle (64 ticks) away. Each edge can be off by up to
+                // plays / 2 + 0.5 ticks, and the search looks up to a frame ahead.
+                const double loose = 0.02 + (lf_wave_psk_periods(&card_mod, LF_WAVE_MAX_ENTRIES) / 2.0 + 0.5) / 64;
+                const double fade = 0.5e6 / (off * carrier_hz);
+                take_samples(offsets[o], 0.5, 1.2 * fade + 0.1);
                 assert(find_fades(times, 1) == 1);
-                assert(times[0] > 0.97 * 4 / off && times[0] < 1.03 * 4 / off);
+                assert(fabs(times[0] / fade - 1) < loose);
             }
         }
         printf("%s\n", card_name);
@@ -234,6 +237,16 @@ int main(void) {
 """
 
 
+# Raw records in the shapes of types whose PSK entries hold more than one period, of the longest FSK type, and of a card
+# for 134.2 kHz readers
+SHAPES = {
+    "psk1_96": (3, 1, 32, 2, 0, 0, 96),
+    "psk2_224_twice": (3, 2, 32, 2, 0, 2, 224),
+    "fsk2a_224": (2, 0, 50, 8, 10, 0, 224),
+    "diphase_134": (1, 2, 32, 0, 0, 1 | 2 | 8, 128),
+}
+
+
 def cards(count):
     """Cards of every type in the golden files, then the thin codecs' cards for new slots"""
     lines = [
@@ -242,27 +255,13 @@ def cards(count):
         for data in make_inputs(name, size)[4 : 4 + count]
     ]
     known = {name for name, _, _ in TYPES}
-    names = [n for n in thin_names() if n not in known]
-    factory = compile_and_run(
-        CARDS
-        + r"""
-int main(void) {
-    for (size_t t = 0; t < sizeof(thin_types) / sizeof(thin_types[0]); t++) {
-        printf("%s ", thin_types[t].name);
-        for (size_t i = 0; i < thin_types[t].p->data_size; i++) {
-            printf("%02x", thin_types[t].p->factory_data[i]);
-        }
-        printf("\n");
-    }
-    (void)next_card;
-    (void)read_edges;
-    return 0;
-}
-""",
-        sources=ALL_SOURCES,
-        cflags=PROTOCOL_CFLAGS,
-    ).splitlines()
-    return lines + [f"thin {line}" for line in factory if line.split()[0] in names]
+    factory = factory_data()
+    lines += [
+        f"thin {name} {data.hex()}"
+        for name, data in factory.items()
+        if name not in known
+    ]
+    return lines + [f"thin lf_raw {raw_record(*s).hex()}" for s in SHAPES.values()]
 
 
 def run(program, lines):
@@ -284,6 +283,9 @@ class TestTrimCarrier(unittest.TestCase):
 
 if __name__ == "__main__":
     if "--table" in sys.argv:
-        print(run(TABLE, cards(1)), end="")
+        table = run(TABLE, cards(1)).splitlines()
+        for i, name in enumerate(SHAPES, len(table) - len(SHAPES)):
+            table[i] = table[i].replace("lf_raw", name, 1)
+        print("\n".join(table))
     else:
         unittest.main()

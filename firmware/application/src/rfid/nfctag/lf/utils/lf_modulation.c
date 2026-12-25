@@ -31,7 +31,7 @@ static bool wave_start(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t
     w->repeats = 0;
     w->longest = 0;
     w->ticks = 0;
-    // Half a tick, so that the trim rounds each edge to the nearest one
+    // Starting at half rounds the end of each entry to the nearest tick, not down
     w->remainder = w->nominal_ticks / 2;
     if (w->trim_ticks != 0 && (uint32_t)abs(w->trim_ticks) >= w->nominal_ticks) {
         return false;
@@ -42,7 +42,7 @@ static bool wave_start(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t
 
 // This entry's length with its share of the trim. The remainder runs on from entry to entry, so the rounding errors don't
 // add up. lf_wave_trim_ticks() keeps the sum below 32 bits.
-static uint16_t trimmed(lf_wave_t *w, uint16_t counter_top) {
+static uint16_t trim_entry(lf_wave_t *w, uint16_t counter_top) {
     w->remainder += (uint32_t)counter_top * (uint32_t)abs(w->trim_ticks);
     while (w->remainder >= w->nominal_ticks) {
         w->remainder -= w->nominal_ticks;
@@ -60,7 +60,7 @@ static bool put(lf_wave_t *w, uint16_t channel_0, uint16_t counter_top) {
     if (w->trim_ticks != 0) {
         const uint16_t compare = channel_0 & ~POLARITY;
         const bool held = compare > counter_top;
-        counter_top = trimmed(w, counter_top);
+        counter_top = trim_entry(w, counter_top);
         if (compare != 0) {
             channel_0 = (channel_0 & POLARITY) | (held ? counter_top + 1 : counter_top / 2);
         }
