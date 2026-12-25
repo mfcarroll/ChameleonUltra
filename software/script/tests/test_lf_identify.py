@@ -138,7 +138,9 @@ class FakeDevice:
 
     def send_cmd_sync(self, command, data=b"", status=0, timeout=3):
         self.requests.append((command, bytes(data or b"")))
-        return Response(command, *self.answers.get(command, (Status.SUCCESS, b"")))
+        # An answer for this exact request goes before one for the command
+        answer = self.answers.get(command, (Status.SUCCESS, b""))
+        return Response(command, *self.answers.get(self.requests[-1], answer))
 
 
 class TestIdentify(unittest.TestCase):
@@ -255,15 +257,18 @@ class TestIdentify(unittest.TestCase):
         self.assertIn("terminator", output)
 
     def test_failed_convert_restores_the_raw_card(self):
+        """Only the new card is refused, so the restore works, and the command must still fail."""
         record = lf_raw.record_from_t55xx([0x00148040, 0xFFEFB4DD, 0xFBDF4620])
-        answer = struct.pack("!H?B", TagSpecificType.EM410X, False, 5) + b"\x01" * 5
+        card = b"\x01" * 5
+        answer = struct.pack("!H?B", TagSpecificType.EM410X, False, 5) + card
+        refused = (Command.LF_PROTOCOL_SET_EMU_DATA, b"\x00\x64" + card)
         with self.assertRaises(UnexpectedResponseError):
             self.run_cli(
                 ["--convert"],
                 {
                     Command.LF_PROTOCOL_GET_EMU_DATA: (Status.SUCCESS, record),
                     Command.LF_RAW_IDENTIFY: (Status.SUCCESS, answer),
-                    Command.LF_PROTOCOL_SET_EMU_DATA: (Status.PAR_ERR, b""),
+                    refused: (Status.PAR_ERR, b""),
                 },
             )
         self.assertEqual(
