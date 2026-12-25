@@ -79,7 +79,7 @@ static uint32_t repeats_in(const protocol *p, const uint8_t *card, uint32_t apar
     for (uint8_t i = 0; i < sizeof(periods) / sizeof(periods[0]); i++) {
         const uint32_t repeats = multiple(apart, periods[i], slack);
         if (repeats > 0) {
-            // No card is long enough to hold two of the longest frames, so any distance will do for them
+            // No card is long enough to hold two of the longest frames, so any whole number of repeats will do for them
             return 2 * m->frame_bits > LF_FRAME_MAX_BITS ? 1 : repeats;
         }
     }
@@ -106,9 +106,10 @@ bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *
     if (!lf_protocol_search(c->p, s->bits, c->p->mod.frame_bits, card)) {
         return false;
     }
-    // A card repeats its frame, so the frames must be a whole number of repeats apart. That refuses most longer cards of
-    // another type that hold a valid frame. EM410x Electra's 128 bits start with an EM410x frame of 64, so that frame
-    // always comes two repeats later. Accept two frames in a row, or more frames whose distances have no common divisor.
+    // A card repeats its frame, so the frames must be a whole number of repeats apart. That refuses most longer cards
+    // of another type that hold a valid frame, but not EM410x Electra. Its 128 bits start with an EM410x frame of 64,
+    // which comes again after two EM410x repeats, never after one. So accept two frames in a row, or more frames whose
+    // distances have no common divisor.
     for (uint8_t i = 0; i < LF_FRAME_STREAMS; i++) {
         if (repeats_between(c, &c->stream[i], card) == 1) {
             memcpy(data, card, c->p->data_size);
