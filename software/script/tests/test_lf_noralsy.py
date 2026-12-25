@@ -162,6 +162,14 @@ class TestNoralsy(unittest.TestCase):
             card_from_command("--cn", "0", "--year", "2000"),
         )
 
+    def test_cli_shows_invalid_slot_data_as_bytes(self):
+        for data in ("", "00" * 9, "BA0214FF0002401337", "BB1214FF0002401337"):
+            with self.subTest(data=data):
+                self.assertEqual(
+                    PROTOCOL.card_fields(bytes.fromhex(data)),
+                    [("Not a valid Noralsy card", data or "no data")],
+                )
+
     def test_cli_refuses(self):
         self.assertEqual(PROTOCOL.tag_type, 175)
         self.assertIsNone(parse_card())
