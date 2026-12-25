@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Host tests for the decode functions of card types that also have a reader of their own.
+Host tests for the decode functions of the older card types.
 
 Each test plays frames to the type's reader and gives the same bits to lf_protocol_search(). Both must find the same
-card, or none.
+card, or none. IDTECK has no reader in the firmware, so its test has a simple one.
 """
 
 import unittest
@@ -266,6 +266,53 @@ int main(void) {
 """
 )
 
+IDTECK = (
+    r"""
+#include <stdbool.h>
+#include <string.h>
+#include "protocols/idteck.h"
+#include "utils/lf_bits.h"
+
+// Takes the subcarrier's level at the start of each bit, 256 ticks apart, and looks for the preamble
+static bool play(const protocol *p, void *codec, const uint8_t *levels, uint32_t ticks) {
+    for (uint16_t start = 0; start < 2 * IDTECK_BIT_COUNT; start++) {
+        const bool inverted = start >= IDTECK_BIT_COUNT;
+        uint8_t frame[IDTECK_DATA_SIZE] = {0};
+        for (uint16_t i = 0; i < IDTECK_BIT_COUNT; i++) {
+            lf_bit_set(frame, i, levels[(start + i) * 256 % ticks] != inverted);
+        }
+        if (memcmp(frame, "IDTK", 4) == 0) {
+            memcpy(p->get_data(codec), frame, sizeof(frame));
+            return true;
+        }
+    }
+    return false;
+}
+"""
+    + COMMON
+    + r"""
+int main(void) {
+    const lf_modulation_t mod = {
+        .modulation = LF_MODULATION_PSK, .coding = LF_PSK_1, .bit_cycles = 32, .sub_div_0 = 2, .frame_bits = 64,
+    };
+    // The checksum and the card number
+    static const uint8_t free_bits[LF_FRAME_MAX_BYTES] = {0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF};
+    for (uint16_t round = 0; round < 500; round++) {
+        uint8_t card[8] = {'I', 'D', 'T', 'K'};
+        for (uint8_t i = 5; i < sizeof(card); i++) {
+            card[i] = random_byte();
+        }
+        // Every second card has the right checksum
+        card[4] = round % 2 ? random_byte() : (uint8_t)(card[5] + card[6] + card[7]);
+        uint32_t blocks[3];
+        assert(idteck_t55xx_writer(card, blocks) == 3);
+        check(&idteck, &mod, card, blocks, free_bits);
+    }
+    return 0;
+}
+"""
+)
+
 SOURCES = (
     "protocols/lf_protocol.c",
     "utils/lf_modulation.c",
@@ -304,6 +351,13 @@ class TestDecode(unittest.TestCase):
                 "utils/psk1.c",
                 *SOURCES,
             ),
+            cflags=CFLAGS,
+        )
+
+    def test_idteck(self):
+        compile_and_run(
+            IDTECK,
+            sources=("protocols/idteck.c", "utils/psk1.c", *SOURCES),
             cflags=CFLAGS,
         )
 
