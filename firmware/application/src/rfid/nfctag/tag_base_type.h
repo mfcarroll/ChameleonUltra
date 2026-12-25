@@ -95,7 +95,7 @@ typedef enum {
     // Keri
     // TAG_TYPE_KERI = 302,
     // NexWatch
-    // TAG_TYPE_NEXWATCH = 303,
+    TAG_TYPE_NEXWATCH = 303,
     TAG_TYPE_IDTECK = 310,
     // 311: retired, an older number for Indala
     // Motorola Flexpass
