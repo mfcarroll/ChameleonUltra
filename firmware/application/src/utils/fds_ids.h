@@ -19,6 +19,12 @@
 #define FDS_SETTINGS_RECORD_KEY             0x1
 
 /*
+ * How each slot plays its LF waveform, one record for all slots
+ */
+#define FDS_LF_EMU_OPTIONS_FILE_ID          0x1002
+#define FDS_LF_EMU_OPTIONS_RECORD_KEY       0x1
+
+/*
  * Each card slot has two types of data, high and low frequency
  * FDS file ID follows the card slot, starting from 0x1100 to 0x1107
  * FDS record key mirrors TAG_SENSE_LF/HF so is 1 for LF, 2 for HF (currently)

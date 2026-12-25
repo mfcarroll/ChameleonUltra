@@ -30,7 +30,7 @@ LF_PROTOCOL(em410x_electra)
 // 185, Nedap
 // LF_PROTOCOL(nedap)
 // 191, the general raw type
-// LF_PROTOCOL(lf_raw)
+LF_PROTOCOL(lf_raw)
 // 205, AWID
 // LF_PROTOCOL(awid)
 // 207, WatchNET

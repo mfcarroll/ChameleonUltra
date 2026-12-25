@@ -148,7 +148,9 @@ static inline bool lf_host_wave_matches(const lf_modulation_t *m, const lf_wave_
 }
 
 
-def compile_and_run(test_source, sources=(), args=(), cflags=(), stdin=None):
+def compile_and_run(
+    test_source, sources=(), args=(), cflags=(), stdin=None, headers=None
+):
     """
     Compile a C program with firmware sources, run it and return its stdout.
 
@@ -158,11 +160,12 @@ def compile_and_run(test_source, sources=(), args=(), cflags=(), stdin=None):
     :param args: command line arguments for the program
     :param cflags: extra compiler flags
     :param stdin: text for the program's standard input
+    :param headers: more stub headers, as {file name: text}
     Raises CalledProcessError if the compiler reports a warning or the program fails.
     """
     with tempfile.TemporaryDirectory() as temp_name:
         temp = Path(temp_name)
-        for name, text in STUB_HEADERS.items():
+        for name, text in {**STUB_HEADERS, **(headers or {})}.items():
             (temp / name).write_text(text)
         harness = temp / "lf_host_test.c"
         harness.write_text(test_source)
@@ -173,6 +176,7 @@ def compile_and_run(test_source, sources=(), args=(), cflags=(), stdin=None):
             LF / "utils",
             NFCTAG,
             SOURCE_ROOT / "rfid",
+            SOURCE_ROOT / "utils",
             SOURCE_ROOT,
         )
         command = [
