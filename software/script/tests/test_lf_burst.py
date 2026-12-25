@@ -227,7 +227,7 @@ static nrf_pwm_sequence_t *old_modulator(void *codec, uint8_t *data) {
     return &seq;
 }
 #define OLD_TYPE {.alloc = old_alloc, .free = old_free, .modulator = old_modulator}
-const protocol hidprox = OLD_TYPE, ioprox = OLD_TYPE, paradox = OLD_TYPE, viking = OLD_TYPE, pac = OLD_TYPE;
+const protocol viking = OLD_TYPE, pac = OLD_TYPE;
 const protocol jablotron = OLD_TYPE, idteck = OLD_TYPE, pyramid = OLD_TYPE, indala = OLD_TYPE;
 
 // Type 105 is a thin codec, and its air format changes from case to case
@@ -268,10 +268,10 @@ int main(void) {
     mod.flags = LF_MODF_CARRIER_134;
     load(THIN_TYPE, NRF_PWM_CLK_16MHz, 33);
     // A type with its own modulator doesn't keep the clock of the slot before it
-    load(TAG_TYPE_HID_PROX, NRF_PWM_CLK_125kHz, 4);
+    load(TAG_TYPE_VIKING, NRF_PWM_CLK_125kHz, 4);
     mod = psk;
     load(THIN_TYPE, NRF_PWM_CLK_1MHz, 31);
-    load(TAG_TYPE_HID_PROX, NRF_PWM_CLK_125kHz, 4);
+    load(TAG_TYPE_VIKING, NRF_PWM_CLK_125kHz, 4);
     mod.flags = LF_MODF_CARRIER_134;
     load(THIN_TYPE, NRF_PWM_CLK_16MHz, 33);
     return 0;
@@ -319,8 +319,9 @@ class TestBurst(unittest.TestCase):
             path, "static nrf_pwm_clk_t pwm_clk_for_ticks(", "static void pwm_init("
         )
         load = source_text(
-            path, "static int lf_tag_data_load(", "/** @brief Id card deposit"
+            path, "static int lf_tag_data_load(", "/** @brief lf card data loader"
         )
+        load += source_text(path, "int lf_tag_data_loadcb(", "}\n") + "}\n"
         compile_and_run(
             LOAD_PRELUDE + sizes + clock + load + LOAD_TEST,
             sources=(

@@ -235,8 +235,10 @@ static void test_t55xx_writer_preserves_wire_bits(void) {
 
 static void test_pwm_frame_consistency(void) {
     uint16_t expected_entry_count = 0;
-    nrf_pwm_sequence_t *sequence = paradox.modulator(NULL, (uint8_t *)expected_data);
+    uint8_t ticks_per_cycle = 0;
+    const nrf_pwm_sequence_t *sequence = lf_protocol_load(&paradox, expected_data, &ticks_per_cycle);
     assert(sequence != NULL);
+    assert(ticks_per_cycle == 1);
     assert(sequence->length % 4 == 0);
 
     uint16_t entry_index = 0;
@@ -273,7 +275,16 @@ int main(void) {
 
 class TestParadoxCodec(unittest.TestCase):
     def test_firmware_codec(self):
-        compile_and_run(HOST_TEST, sources=("protocols/paradox.c", "utils/fskdemod.c"))
+        compile_and_run(
+            HOST_TEST,
+            sources=(
+                "protocols/paradox.c",
+                "protocols/lf_protocol.c",
+                "utils/fskdemod.c",
+                "utils/lf_modulation.c",
+                "utils/lf_wave.c",
+            ),
+        )
 
 
 if __name__ == "__main__":

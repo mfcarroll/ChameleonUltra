@@ -5,27 +5,11 @@
 #include "fskdemod.h"
 #include "t55xx.h"
 #include "tag_base_type.h"
+#include "utils/lf_bits.h"
 
 #define IOPROX_SOF (0x1d)
 #define IOPROX_T55XX_BLOCK_COUNT (3)
-#define DEMOD_BUFFER_SIZE (32)
-#define IOPROX_RAW_SIZE (96)
-
-// NOTE: These LF_FSK2a_* defines are intentionally local to this .c file
-// to allow per-protocol timing tuning (do not move to a shared header).
-#define LF_FSK2a_PWM_LO_FREQ_LOOP (6)
-#define LF_FSK2a_PWM_LO_FREQ_TOP_VALUE (11)
-#define LF_FSK2a_PWM_HI_FREQ_LOOP (8)
-#define LF_FSK2a_PWM_HI_FREQ_TOP_VALUE (8)
-
-static nrf_pwm_values_wave_form_t m_ioprox_pwm_seq_vals[IOPROX_RAW_SIZE * 6] = {};
-
-nrf_pwm_sequence_t m_ioprox_pwm_seq = {
-    .values.p_wave_form = m_ioprox_pwm_seq_vals,
-    .length = NRF_PWM_VALUES_LENGTH(m_ioprox_pwm_seq_vals),
-    .repeats = 0,
-    .end_delay = 0,
-};
+#define IOPROX_RAW_BITS (64)
 
 void ioprox_reset_bits(ioprox_codec_t *d) {
     d->bit_len = 0;
@@ -336,42 +320,31 @@ static bool ioprox_decoder_feed(void *codec, uint16_t val) {
     return false;
 }
 
-static inline void ioprox_emit_bit(int *k, bool bit) {
-    if (!bit) {
-        for (int j = 0; j < LF_FSK2a_PWM_HI_FREQ_LOOP; j++) {
-            m_ioprox_pwm_seq_vals[*k].channel_0    = LF_FSK2a_PWM_HI_FREQ_TOP_VALUE / 2;
-            m_ioprox_pwm_seq_vals[*k].counter_top  = LF_FSK2a_PWM_HI_FREQ_TOP_VALUE;
-            (*k)++;
-        }
-    } else {
-        for (int j = 0; j < LF_FSK2a_PWM_LO_FREQ_LOOP; j++) {
-            m_ioprox_pwm_seq_vals[*k].channel_0    = LF_FSK2a_PWM_LO_FREQ_TOP_VALUE / 2;
-            m_ioprox_pwm_seq_vals[*k].counter_top  = LF_FSK2a_PWM_LO_FREQ_TOP_VALUE;
-            (*k)++;
-        }
-    }
+// The slot data holds the frame behind the card's fields
+static bool ioprox_encode(const uint8_t *data, uint8_t *frame) {
+    memcpy(frame, data + 4, IOPROX_RAW_BITS / 8);
+    return true;
 }
 
-// FSK2a modulator: converts the 8 raw card bytes into a PWM sequence for LF transmission.
-const nrf_pwm_sequence_t *ioprox_modulator(ioprox_codec_t *d, uint8_t *buf) {
-    (void)d;
-
-    // Raw card data starts at buf[4] (bytes 0-3 are decoded fields)
-    uint8_t *raw = &buf[4];
-
-    int k = 0;
-
-    // Emit 64 bits MSB-first
-    for (int bi = 0; bi < 8; bi++) {
-        uint8_t v = raw[bi];
-        for (int bit = 7; bit >= 0; bit--) {
-            ioprox_emit_bit(&k, ((v >> bit) & 1u) != 0);
+// Stricter than ioprox_decoder_feed(), which accepts two wrong separator bits. The byte behind the preamble isn't
+// checked: it is 0xF0 in every known card, but no specification says that it is fixed.
+static bool ioprox_decode(const uint8_t *frame, uint8_t *data) {
+    static const uint8_t separators[] = {17, 26, 35, 44, 53, 62, 63};
+    if (lf_bits_get(frame, 0, 10) != 1) {
+        return false;
+    }
+    for (uint8_t i = 0; i < sizeof(separators); i++) {
+        if (!lf_bit_get(frame, separators[i])) {
+            return false;
         }
     }
-
-    m_ioprox_pwm_seq.length = (uint16_t)(k * 4);
-    return &m_ioprox_pwm_seq;
+    return ioprox_decode_raw_to_data(frame, data);
 }
+
+// Version 1, facility code 170, card number 12345
+static const uint8_t ioprox_factory_data[IOPROX_DATA_SIZE] = {
+    0x01, 0xAA, 0x30, 0x39, 0x00, 0x78, 0x6A, 0xA0, 0x33, 0x09, 0xCF, 0xEF, 0x00, 0x00, 0x00, 0x00,
+};
 
 const protocol ioprox = {
     .tag_type = TAG_TYPE_IOPROX,
@@ -379,7 +352,19 @@ const protocol ioprox = {
     .alloc = (codec_alloc)ioprox_codec_alloc,
     .free = (codec_free)ioprox_codec_free,
     .get_data = (codec_get_data)ioprox_get_data,
-    .modulator = (modulator)ioprox_modulator,
+    .mod = {
+        .modulation = LF_MODULATION_FSK,
+        .bit_cycles = 64,
+        .sub_div_0 = 8,
+        .sub_div_1 = 11,
+        .flags = LF_MODF_FSK_EDGE_SET(LF_FSK_FIXED),
+        .frame_bits = IOPROX_RAW_BITS,
+    },
+    .encode = ioprox_encode,
+    .decode = ioprox_decode,
+    .factory_data = ioprox_factory_data,
+    // A card sends fc/10 for a 1. The fc/11 above has no T5577 setting.
+    .t55xx_block0 = T5577_IOPROX_CONFIG,
     .decoder = {
         .start = (decoder_start)ioprox_decoder_start,
         .feed  = (decoder_feed)ioprox_decoder_feed,

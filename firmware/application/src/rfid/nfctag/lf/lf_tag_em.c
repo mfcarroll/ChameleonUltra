@@ -11,9 +11,7 @@
 #include "nrf_soc.h"
 #include "nrfx_lpcomp.h"
 #include "nrfx_pwm.h"
-#include "protocols/hidprox.h"
-#include "protocols/ioprox.h"
-#include "protocols/paradox.h"
+#include "protocols/protocols.h"
 #include "syssleep.h"
 #include "tag_emulation.h"
 #include "tag_persistence.h"
@@ -173,11 +171,7 @@ static void pwm_init(void) {
         cfg.output_pins[i] = NRFX_PWM_PIN_NOT_USED;
     }
     cfg.irq_priority = APP_IRQ_PRIORITY_LOW;
-    // Base clock depends on the currently-loaded tag type. Legacy ASK/FSK
-    // protocols (HID, ioProx) use 125kHz base so that
-    // their hardcoded counter_top values (8-64 range) produce the correct
-    // absolute timing. Paradox uses the same FSK2a timing as HID Prox.
-    // A thin codec's air description decides its clock.
+    // The loaded waveform decides the base clock
     cfg.base_clock = m_pwm_clk;
     cfg.count_mode = NRF_PWM_MODE_UP;
     cfg.load_mode = NRF_PWM_LOAD_WAVE_FORM;
@@ -347,33 +341,6 @@ static int lf_tag_data_load(tag_specific_type_t type, tag_data_buffer_t *buffer)
         return thin->data_size;
     }
 
-    if (type == TAG_TYPE_HID_PROX && buffer->length >= LF_HIDPROX_TAG_ID_SIZE) {
-        m_tag_type = type;
-        void *codec = hidprox.alloc();
-        m_pwm_seq = hidprox.modulator(codec, buffer->buffer);
-        hidprox.free(codec);
-        NRF_LOG_INFO("load lf hidprox data finish.");
-        return LF_HIDPROX_TAG_ID_SIZE;
-    }
-
-    if (type == TAG_TYPE_IOPROX && buffer->length >= LF_IOPROX_TAG_ID_SIZE) {
-        m_tag_type = type;
-        void *codec = ioprox.alloc();
-        m_pwm_seq = ioprox.modulator(codec, buffer->buffer);
-        ioprox.free(codec);
-        NRF_LOG_INFO("load lf ioprox data finish.");
-        return LF_IOPROX_TAG_ID_SIZE;
-    }
-
-    if (type == TAG_TYPE_PARADOX && buffer->length >= LF_PARADOX_TAG_ID_SIZE) {
-        m_tag_type = type;
-        void *codec = paradox.alloc();
-        m_pwm_seq = paradox.modulator(codec, buffer->buffer);
-        paradox.free(codec);
-        NRF_LOG_INFO("load lf paradox data finish.");
-        return LF_PARADOX_TAG_ID_SIZE;
-    }
-
     NRF_LOG_ERROR("no valid data exists in buffer for tag type: %d.", type);
     return 0;
 }
@@ -413,42 +380,12 @@ int lf_tag_data_loadcb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
     const bool was_emulating = sensing && lf_emulation_stop();
     const int ret = lf_tag_data_load(type, buffer);
     if (ret > 0) {
-        if (lf_protocol_find(type) == NULL) {
-            m_pwm_clk = NRF_PWM_CLK_125kHz;
-        }
         update_frames_per_burst();
     }
     if (sensing) {
         lf_emulation_resume(was_emulating);
     }
     return ret;
-}
-
-/** @brief Id card deposit card number before callback
- * @param type      Refined tag type
- * @param buffer    Data buffer
- * @return The length of the data that needs to be saved is that it does not save when 0
- */
-int lf_tag_hidprox_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
-    // Make sure to load this tag before allowing saving
-    // Just save the original card package directly
-    return m_tag_type == TAG_TYPE_HID_PROX ? LF_HIDPROX_TAG_ID_SIZE : 0;
-}
-
-/** @brief Id card deposit card number before callback
- * @param type      Refined tag type
- * @param buffer    Data buffer
- * @return The length of the data that needs to be saved is that it does not save when 0
- */
-int lf_tag_ioprox_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
-    // Make sure to load this tag before allowing saving
-    // Just save the original card package directly
-    return m_tag_type == TAG_TYPE_IOPROX ? LF_IOPROX_TAG_ID_SIZE : 0;
-}
-
-/** @brief Paradox data save callback. */
-int lf_tag_paradox_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
-    return m_tag_type == TAG_TYPE_PARADOX ? LF_PARADOX_TAG_ID_SIZE : 0;
 }
 
 bool lf_tag_data_factory(uint8_t slot, tag_specific_type_t tag_type, uint8_t *tag_id, uint16_t length) {
@@ -482,35 +419,4 @@ bool lf_tag_protocol_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
     }
     memcpy(tag_id, p->factory_data, p->data_size);
     return lf_tag_data_factory(slot, tag_type, tag_id, p->data_size);
-}
-
-/** @brief Id card deposit card number before callback
- * @param slot      Card slot number
- * @param tag_type  Refined tag type
- * @return Whether the format is successful, if the formatting is successful, it will return to True, otherwise False will be returned
- */
-bool lf_tag_hidprox_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
-    // default id, must to align(4), more word...
-    uint8_t tag_id[13] = {0x01, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x51, 0x45, 0x00, 0x00, 0x00};
-    return lf_tag_data_factory(slot, tag_type, tag_id, sizeof(tag_id));
-}
-
-/** @brief Id card deposit card number before callback
- * @param slot      Card slot number
- * @param tag_type  Refined tag type
- * @return Whether the format is successful, if the formatting is successful, it will return to True, otherwise False will be returned
- */
-bool lf_tag_ioprox_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
-    uint8_t tag_id[16] = {
-        0x01, 0xAA, 0x30, 0x39, 0x00, 0x78, 0x6A, 0xA0, 0x33, 0x09, 0xCF, 0xEF, 0x00, 0x00, 0x00, 0x00
-    };
-    return lf_tag_data_factory(slot, tag_type, tag_id, sizeof(tag_id));
-}
-
-/** @brief Paradox default data. */
-bool lf_tag_paradox_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
-    static const uint8_t tag_id[LF_PARADOX_TAG_ID_SIZE] = {
-        0x00, 0x00, 0x40, 0x00, 0x7A, 0xF0
-    };
-    return lf_tag_data_factory(slot, tag_type, (uint8_t *)tag_id, sizeof(tag_id));
 }

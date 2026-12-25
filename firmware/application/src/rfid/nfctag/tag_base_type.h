@@ -155,10 +155,6 @@ typedef enum {
         OLD_TAG_TYPE_NTAG_216, TAG_TYPE_NTAG_216          \
     }
 
-// The LF types that aren't in lf_protocol_list.h
-#define TAG_SPECIFIC_TYPE_LF_VALUES \
-    TAG_TYPE_HID_PROX, TAG_TYPE_IOPROX, TAG_TYPE_PARADOX
-
 #define TAG_SPECIFIC_TYPE_HF_VALUES                                   \
     TAG_TYPE_MIFARE_Mini, TAG_TYPE_MIFARE_1024, TAG_TYPE_MIFARE_2048, \
         TAG_TYPE_MIFARE_4096, TAG_TYPE_NTAG_213, TAG_TYPE_NTAG_215,   \

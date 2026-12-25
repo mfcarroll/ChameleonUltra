@@ -35,14 +35,10 @@ bool g_is_tag_emulating = false;
 
 static tag_specific_type_t tag_specific_type_old2new_lf_values[][2] = {TAG_SPECIFIC_TYPE_OLD2NEW_LF_VALUES};
 static tag_specific_type_t tag_specific_type_old2new_hf_values[][2] = {TAG_SPECIFIC_TYPE_OLD2NEW_HF_VALUES};
-static tag_specific_type_t tag_specific_type_lf_values[] = {TAG_SPECIFIC_TYPE_LF_VALUES};
 static tag_specific_type_t tag_specific_type_hf_values[] = {TAG_SPECIFIC_TYPE_HF_VALUES};
 
 bool is_tag_specific_type_valid(tag_specific_type_t tag_type) {
     bool valid = false;
-    for (uint16_t i = 0; i < ARRAYLEN(tag_specific_type_lf_values); i++) {
-        valid |= (tag_type == tag_specific_type_lf_values[i]);
-    }
     for (uint16_t i = 0; i < ARRAYLEN(tag_specific_type_hf_values); i++) {
         valid |= (tag_type == tag_specific_type_hf_values[i]);
     }
@@ -93,9 +89,6 @@ static uint16_t m_slot_config_crc;
  */
 static const tag_base_handler_map_t tag_base_map[] = {
     // LF tag emulation
-    {TAG_SENSE_LF, TAG_TYPE_HID_PROX,    lf_tag_data_loadcb,           lf_tag_hidprox_data_savecb,   lf_tag_hidprox_data_factory,   &m_tag_data_lf},
-    {TAG_SENSE_LF, TAG_TYPE_IOPROX,      lf_tag_data_loadcb,           lf_tag_ioprox_data_savecb,    lf_tag_ioprox_data_factory,    &m_tag_data_lf},
-    {TAG_SENSE_LF, TAG_TYPE_PARADOX,     lf_tag_data_loadcb,           lf_tag_paradox_data_savecb,  lf_tag_paradox_data_factory,  &m_tag_data_lf},
     // MF1 tag emulation
     {TAG_SENSE_HF, TAG_TYPE_MIFARE_Mini, nfc_tag_mf1_data_loadcb,      nfc_tag_mf1_data_savecb,      nfc_tag_mf1_data_factory,      &m_tag_data_hf},
     {TAG_SENSE_HF, TAG_TYPE_MIFARE_1024, nfc_tag_mf1_data_loadcb,      nfc_tag_mf1_data_savecb,      nfc_tag_mf1_data_factory,      &m_tag_data_hf},

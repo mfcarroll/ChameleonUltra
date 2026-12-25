@@ -112,7 +112,7 @@ def card_from_command(rate, *argv):
 
 def run_codec(*args):
     # em410x.c has unused parameters
-    cflags = ("-Wno-unused-parameter",)
+    cflags = ("-Wno-unused-parameter", "-Wno-sign-compare")
     return compile_and_run(CODEC, sources=REGISTRY_SOURCES, args=args, cflags=cflags)
 
 

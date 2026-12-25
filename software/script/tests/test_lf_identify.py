@@ -107,7 +107,11 @@ int main(int argc, char **argv) {
 }
 """
 
-CFLAGS = ("-Wno-unused-parameter", "-fsanitize=address,undefined")
+CFLAGS = (
+    "-Wno-unused-parameter",
+    "-Wno-sign-compare",
+    "-fsanitize=address,undefined",
+)
 
 
 def run(args=(), stdin=None):
