@@ -16,7 +16,7 @@ typedef enum {
 } lf_modulation_kind_t;
 
 typedef enum {
-    LF_ASK_NRZ = 0,         // one level per bit, undamped for a 1. T5577 direct
+    LF_ASK_NRZ = 0,         // one level per bit, undamped for a 1. T5577 direct does the opposite: damped for a 1
     LF_ASK_MANCHESTER = 1,  // the level changes in the middle of every bit
     LF_ASK_BIPHASE = 2,     // the level changes at the start of every bit, and in the middle of a 1
 } lf_ask_coding_t;

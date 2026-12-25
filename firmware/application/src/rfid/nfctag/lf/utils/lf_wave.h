@@ -19,7 +19,7 @@ const nrf_pwm_sequence_t *lf_wave_sequence(uint16_t entries, uint16_t repeats);
 
 // The PWM ignores a sequence's repeats for the last entry before LOOPSDONE. A burst of lf_wave_sequence() would then cut
 // its last bit short. If that sequence has repeats, play these two in turn instead: every entry but the last, and the
-// last one written out without repeats. Only valid after an lf_wave_sequence() call that returned a sequence with
-// repeats.
+// last one written out without repeats. Call these two functions only after lf_wave_sequence() has returned a sequence
+// with repeats.
 const nrf_pwm_sequence_t *lf_wave_body(void);
 const nrf_pwm_sequence_t *lf_wave_last_entry(void);
