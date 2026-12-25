@@ -85,5 +85,6 @@ const protocol fdxb = {
     },
     .encode = fdxb_encode,
     .decode = fdxb_decode,
+    .three_frames = true,
     .factory_data = fdxb_factory_data,
 };

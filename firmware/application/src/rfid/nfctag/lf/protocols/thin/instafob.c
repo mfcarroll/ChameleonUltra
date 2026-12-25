@@ -47,5 +47,6 @@ const protocol instafob = {
     },
     .encode = instafob_encode,
     .decode = instafob_decode,
+    .three_frames = true,
     .factory_data = instafob_factory_data,
 };

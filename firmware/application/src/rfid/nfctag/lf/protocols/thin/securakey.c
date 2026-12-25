@@ -117,5 +117,6 @@ const protocol securakey = {
     .encode = securakey_encode,
     .decode = securakey_decode,
     .describe = securakey_describe,
+    .three_frames = true,
     .factory_data = securakey_factory_data,
 };

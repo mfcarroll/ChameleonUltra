@@ -384,6 +384,7 @@ const protocol em410x_electra = {
     .mod = EM410X_MOD(64, EM_RAW_SIZE * 2),
     .encode = em410x_electra_encode,
     .decode = em410x_electra_decode,
+    .three_frames = true,
     .factory_data = em410x_factory_data,
     .decoder =
     {

@@ -91,5 +91,6 @@ const protocol gproxii = {
     },
     .encode = gproxii_encode,
     .decode = gproxii_decode,
+    .three_frames = true,
     .factory_data = gproxii_factory_data,
 };
