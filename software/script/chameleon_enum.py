@@ -373,6 +373,7 @@ class TagSpecificType(enum.IntEnum):
     # Keri
     Keri = 302
     # NexWatch
+    NexWatch = 303
     IDTECK = 310
 
     # Reader-Talk-First       400
@@ -493,6 +494,8 @@ class TagSpecificType(enum.IntEnum):
             return "Indala 224-bit"
         elif self == TagSpecificType.Keri:
             return "Keri"
+        elif self == TagSpecificType.NexWatch:
+            return "NexWatch"
         elif self == TagSpecificType.MIFARE_Mini:
             return "Mifare Mini"
         elif self == TagSpecificType.MIFARE_1024:

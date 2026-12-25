@@ -46,7 +46,7 @@ LF_PROTOCOL(indala_224)
 // 302, Keri
 LF_PROTOCOL(keri)
 // 303, NexWatch
-// LF_PROTOCOL(nexwatch)
+LF_PROTOCOL(nexwatch)
 // 320, Motorola Flexpass
 // LF_PROTOCOL(flexpass)
 // 321, Trovan
