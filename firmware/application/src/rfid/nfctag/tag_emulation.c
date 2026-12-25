@@ -244,6 +244,8 @@ static void load_data_by_tag_type(uint8_t slot, tag_specific_type_t tag_type) {
     } else if (sense_type == TAG_SENSE_LF) {
         // LF emulation would otherwise play the waveform it loaded last, from another slot or type
         lf_tag_data_clear();
+        // The stored CRC is still the last card's. If the user sets that card in this slot, the save would skip it.
+        calc_14a_crc_lut(buffer->buffer, buffer->length, (uint8_t *)buffer->crc);
     }
 }
 

@@ -261,24 +261,33 @@ LOAD_PRELUDE = r"""
 #include <stdint.h>
 #include <string.h>
 
+#include "crc_utils.h"
 #include "tag_base_type.h"
 
 #define NRF_LOG_INFO(...) ((void)0)
+#define NRF_LOG_ERROR(...) ((void)0)
 
 typedef struct {
     uint16_t length;
     uint8_t *buffer;
+    uint16_t *crc;
 } tag_data_buffer_t;
+typedef int (*tag_datas_savecb_t)(tag_specific_type_t type, tag_data_buffer_t *buffer);
 typedef struct {
     uint16_t id;
     uint16_t key;
 } fds_slot_record_map_t;
 
 static uint8_t slot_data[40];
-static tag_data_buffer_t slot_buffer = {sizeof(slot_data), slot_data};
+static uint16_t slot_crc;
+static tag_data_buffer_t slot_buffer = {sizeof(slot_data), slot_data, &slot_crc};
 static uint16_t record_length;
+static bool refused;  // the type refuses the record
 static int loads;
 static int clears;
+static int writes;
+#define CARD_SIZE 8
+static int loaded_size;  // what the save callback returns: 0 unless the type's data is loaded
 
 static tag_data_buffer_t *get_buffer_by_tag_type(tag_specific_type_t type) { (void)type; return &slot_buffer; }
 static tag_sense_type_t get_sense_type_from_tag_type(tag_specific_type_t type) { (void)type; return TAG_SENSE_LF; }
@@ -297,11 +306,33 @@ static bool fds_read_sync(uint16_t id, uint16_t key, uint16_t *length, uint8_t *
 }
 static bool tag_emulation_load_by_buffer(tag_specific_type_t type, bool update_crc) {
     (void)type;
-    (void)update_crc;
     loads++;
+    if (refused) {
+        return false;
+    }
+    loaded_size = CARD_SIZE;
+    if (update_crc) {
+        calc_14a_crc_lut(slot_data, CARD_SIZE, (uint8_t *)&slot_crc);
+    }
+    return update_crc;
+}
+static void lf_tag_data_clear(void) {
+    clears++;
+    loaded_size = 0;
+}
+static int save_size(tag_specific_type_t type, tag_data_buffer_t *buffer) {
+    (void)type;
+    (void)buffer;
+    return loaded_size;
+}
+static tag_datas_savecb_t get_data_savecb_from_tag_type(tag_specific_type_t type) { (void)type; return save_size; }
+static bool fds_write_sync(uint16_t id, uint16_t key, uint16_t length, void *buffer) {
+    (void)id;
+    (void)key;
+    assert(length == CARD_SIZE && buffer == slot_data);
+    writes++;
     return true;
 }
-static void lf_tag_data_clear(void) { clears++; }
 """
 
 LOAD_TEST = r"""
@@ -320,6 +351,36 @@ int main(void) {
             assert(slot_data[i] == (i < cases[c].expected ? 0x22 : 0x00));
         }
         assert(loads == (cases[c].expected != 0) && clears == (cases[c].expected == 0));
+    }
+    return 0;
+}
+"""
+
+SAVE_TEST = r"""
+int main(void) {
+    // The slot has no record, or one that the type refuses
+    for (int refuse = 0; refuse < 2; refuse++) {
+        refused = false;
+        record_length = CARD_SIZE;
+        load_data_by_tag_type(0, TAG_TYPE_EM410X);
+        uint8_t card[CARD_SIZE];
+        memcpy(card, slot_data, sizeof(card));
+        writes = 0;
+        save_data_by_tag_type(0, TAG_TYPE_EM410X);
+        assert(writes == 0);  // the card is in flash already
+
+        refused = refuse;
+        record_length = refuse ? CARD_SIZE : 0;
+        load_data_by_tag_type(1, TAG_TYPE_EM410X);
+        save_data_by_tag_type(1, TAG_TYPE_EM410X);
+        assert(writes == 0);  // nothing was set in this slot
+
+        // Set the first slot's card in this one, as the set commands do
+        refused = false;
+        memcpy(slot_data, card, sizeof(card));
+        tag_emulation_load_by_buffer(TAG_TYPE_EM410X, false);
+        save_data_by_tag_type(1, TAG_TYPE_EM410X);
+        assert(writes == 1);
     }
     return 0;
 }
@@ -400,7 +461,22 @@ class TestLfCommands(unittest.TestCase):
             "static void load_data_by_tag_type(",
             "/**\n * Save data according to the type",
         )
-        compile_and_run(LOAD_PRELUDE + load + LOAD_TEST)
+        # The fakes for the save aren't used here
+        compile_and_run(
+            LOAD_PRELUDE + load + LOAD_TEST,
+            sources=("../../crc_utils.c",),
+            cflags=("-Wno-unused-function",),
+        )
+
+    def test_card_set_after_a_failed_load_is_saved(self):
+        load_and_save = source_text(
+            "rfid/nfctag/tag_emulation.c",
+            "static void load_data_by_tag_type(",
+            "/**\n * Delete data according to the type",
+        )
+        compile_and_run(
+            LOAD_PRELUDE + load_and_save + SAVE_TEST, sources=("../../crc_utils.c",)
+        )
 
 
 if __name__ == "__main__":

@@ -138,6 +138,7 @@ class TestLfRaw(unittest.TestCase):
         self.assertEqual(len(cards), len(output))
 
     def test_invalid_records(self):
+        """The firmware refuses these records, and the client doesn't show them as cards."""
         good = lf_raw.record_from_t55xx(ICT_BLOCKS)
         bad = []
         for index, value in (
@@ -160,13 +161,16 @@ class TestLfRaw(unittest.TestCase):
             record = bytearray(good)
             record[index] = value
             bad.append(bytes(record))
-        # Subcarrier divisors for ASK, a second one for PSK, an edge rule for ASK, and a bit past the frame's end
+        # Subcarrier divisors for ASK, a second one for PSK, an edge rule for PSK and ASK, and a bit past the frame's end
         ask = lf_raw.record_from_t55xx([0x00148040, 1, 2])
         psk = lf_raw.record_from_t55xx([0x00081040, 1, 2])
         for record, index, value in (
             (ask, 7, 8),
             (ask, 8, 8),
             (psk, 8, 2),
+            (psk, 9, 0x10),
+            (psk, 5, 0),
+            (ask, 5, 3),
             (ask, 9, 0x10),
             (ask, 20, 0x80),
         ):
@@ -174,6 +178,12 @@ class TestLfRaw(unittest.TestCase):
             record[index] = value
             bad.append(bytes(record))
         self.assertNotIn("invalid", run_records([ask, psk]))
+        for record in bad:
+            label, shown = lf_raw.PROTOCOL.card_fields(record)[0]
+            self.assertEqual("Not a valid Raw LF card", label, record.hex())
+            self.assertEqual(record.hex().upper(), shown)
+        for record in (good, ask, psk):
+            self.assertEqual("Format", lf_raw.PROTOCOL.card_fields(record)[0][0])
         # 224 bits of FSK at RF/128 don't fit the buffer
         long = bytearray(good)
         long[6] = 128
