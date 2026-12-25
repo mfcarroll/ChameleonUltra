@@ -92,16 +92,22 @@ static inline bool lf_host_wave_matches(const lf_modulation_t *m, const lf_wave_
     const uint32_t total = lf_host_wave_ticks(w);
     const uint32_t bit_ticks = (uint32_t)m->bit_cycles * w->ticks_per_cycle;
     const uint32_t bits = m->frame_bits * ((m->flags & LF_MODF_TWICE) ? 2u : 1u);
+    const uint32_t terminator_ticks = (m->flags & LF_MODF_TERMINATOR) ? LF_TERMINATOR_BITS * bit_ticks : 0;
     const bool invert = m->flags & LF_MODF_INVERT;
-    if (total == 0 || (m->modulation != LF_MODULATION_FSK && total != bits * bit_ticks)) {
+    if (total == 0 || (m->modulation != LF_MODULATION_FSK && total != bits * bit_ticks + terminator_ticks)) {
         return false;
     }
     uint8_t *levels = lf_host_wave_levels(w);
     bool ok = true;
+    // The terminator, in half bits: 1 0 1 1 1 0 1 1, where 1 is damped, the level that starts a Manchester 1
+    static const uint8_t terminator[2 * LF_TERMINATOR_BITS] = {1, 0, 1, 1, 1, 0, 1, 1};
+    for (uint32_t t = 0; t < terminator_ticks; t++) {
+        ok = ok && levels[t] != terminator[t / (bit_ticks / 2)];
+    }
     for (uint32_t i = 0; ok && i < bits; i++) {
         const bool bit = lf_bit_get(frame, (uint16_t)(i % m->frame_bits));
         const bool last_bit = lf_bit_get(frame, (uint16_t)((i + m->frame_bits - 1) % m->frame_bits));
-        const uint32_t start = i * bit_ticks;
+        const uint32_t start = terminator_ticks + i * bit_ticks;
         if (m->modulation == LF_MODULATION_FSK) {
             // The length of the subcarrier period in the middle of the bit
             uint32_t from = (start + bit_ticks / 2) % total;

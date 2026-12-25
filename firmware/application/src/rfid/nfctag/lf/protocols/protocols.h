@@ -71,7 +71,7 @@ uint8_t lf_protocol_t55xx_blocks(const protocol *p, const uint8_t *data, uint32_
 uint32_t lf_modulation_to_t55xx(const lf_modulation_t *m);
 
 // The reverse of lf_modulation_to_t55xx(). Returns false for a block 0 that lf_modulation_t can't describe. The password
-// bit has no effect. A terminator sets LF_MODF_TERMINATOR, and lf_wave_render() refuses that description.
+// bit has no effect. A terminator sets LF_MODF_TERMINATOR, which lf_wave_render() refuses except for Manchester.
 bool lf_modulation_from_t55xx(uint32_t block0, lf_modulation_t *m);
 
 // Looks for one frame in a window of nbits demodulated bits, at every start position and in both polarities. The bits

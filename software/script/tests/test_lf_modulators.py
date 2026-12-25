@@ -168,6 +168,16 @@ int main(void) {
                         checked++;
                     }
 
+                    m.coding = LF_ASK_MANCHESTER;
+                    if (!invert) {
+                        lf_modulation_t terminated = m;
+                        terminated.flags |= LF_MODF_TERMINATOR;
+                        assert(render(&terminated, frame, &w, false));
+                        assert(w.n == m.frame_bits + LF_TERMINATOR_BITS);
+                        assert(lf_host_wave_matches(&terminated, &w, frame));
+                        checked++;
+                    }
+
                     // An FSK bit needs at least two periods for its middle to be clear
                     m.modulation = LF_MODULATION_FSK;
                     m.coding = 0;
@@ -265,6 +275,19 @@ int main(void) {
     m = ask, m.bit_cycles = 2;  // counter_top below the PWM's minimum
     assert(!render(m, 64));
     m = ask, m.flags = LF_MODF_TERMINATOR;
+    assert(!render(m, 64));  // four entries too many
+    m.frame_bits = 60;
+    assert(render(m, 64));
+    m.flags = LF_MODF_TERMINATOR | LF_MODF_TWICE;
+    m.frame_bits = 8;
+    assert(!render(m, 64));
+    m.flags = LF_MODF_TERMINATOR | LF_MODF_INVERT;
+    assert(!render(m, 64));
+    m.flags = LF_MODF_TERMINATOR, m.coding = LF_ASK_BIPHASE;
+    assert(!render(m, 64));
+    m = fsk, m.flags = LF_MODF_TERMINATOR;
+    assert(!render(m, 64));
+    m = psk, m.flags = LF_MODF_TERMINATOR;
     assert(!render(m, 64));
     m = fsk, m.sub_div_0 = 0;
     assert(!render(m, 64));

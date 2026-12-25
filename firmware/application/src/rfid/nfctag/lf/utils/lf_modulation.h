@@ -41,8 +41,10 @@ typedef enum {
 // wrong level: biphase with an odd number of level changes, PSK2 with an odd number of ones, and PSK3 with an odd number
 // of ones that follow a 0. The bit before the frame's first one is its last.
 #define LF_MODF_TWICE (0x02)
-// The T5577 sequence terminator. Reserved: lf_wave_render() refuses it.
+// Plays the T5577 sequence terminator in front of the frame. It adds LF_TERMINATOR_BITS bit periods to the waveform.
+// Only ASK Manchester without the two flags above can have it. lf_wave_render() refuses it for the rest.
 #define LF_MODF_TERMINATOR (0x04)
+#define LF_TERMINATOR_BITS (4)
 // The FSK edge rule, in bits 4 and 5
 #define LF_MODF_FSK_EDGE_SHIFT (4)
 #define LF_MODF_FSK_EDGE(flags) ((lf_fsk_edge_t)(((flags) >> LF_MODF_FSK_EDGE_SHIFT) & 0x03))

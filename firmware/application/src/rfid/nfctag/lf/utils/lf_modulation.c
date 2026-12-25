@@ -9,11 +9,18 @@
 // The smallest counter_top the PWM accepts
 #define COUNTER_TOP_MIN (3)
 
+// Only plain Manchester can have the terminator
+static bool terminator_ok(const lf_modulation_t *m) {
+    return !(m->flags & LF_MODF_TERMINATOR) ||
+           (m->modulation == LF_MODULATION_ASK && m->coding == LF_ASK_MANCHESTER &&
+            !(m->flags & (LF_MODF_INVERT | LF_MODF_TWICE)));
+}
+
 static bool wave_start(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w) {
     w->n = 0;
     w->repeats = 0;
     return frame != NULL && w->ticks_per_cycle != 0 && m->bit_cycles != 0 && m->frame_bits != 0 &&
-           m->frame_bits <= LF_FRAME_MAX_BITS && !(m->flags & LF_MODF_TERMINATOR);
+           m->frame_bits <= LF_FRAME_MAX_BITS && terminator_ok(m);
 }
 
 static bool put(lf_wave_t *w, uint16_t channel_0, uint16_t counter_top) {
@@ -52,6 +59,17 @@ bool lf_mod_ask(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w) {
     const uint16_t bit_ticks = m->bit_cycles * w->ticks_per_cycle;
     const uint16_t half_ticks = bit_ticks / 2;
     bool level = false;
+
+    if (m->flags & LF_MODF_TERMINATOR) {
+        // Four bit periods in front of the frame: a 1, a period held at the level that starts a 1, and both again.
+        // With POLARITY set, a compare value above counter_top holds that level. put_level() would hold the other one.
+        for (uint8_t i = 0; i < 2; i++) {
+            if (!put(w, POLARITY | half_ticks, bit_ticks) ||
+                    !put(w, POLARITY | (bit_ticks + 1), bit_ticks)) {
+                return false;
+            }
+        }
+    }
 
     for (uint16_t i = 0; i < total_bits(m); i++) {
         const bool bit = lf_bit_get(frame, i % m->frame_bits) != invert;
