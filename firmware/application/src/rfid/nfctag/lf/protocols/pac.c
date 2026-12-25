@@ -4,10 +4,10 @@
 #include <string.h>
 
 #include "nordic_common.h"
-#include "nrf_pwm.h"
 #include "protocols.h"
 #include "t55xx.h"
 #include "tag_base_type.h"
+#include "utils/lf_bits.h"
 
 #define NRF_LOG_MODULE_NAME pac_protocol
 #include "nrf_log.h"
@@ -291,16 +291,7 @@ static bool pac_decoder_feed(pac_codec *d, uint16_t raw_sample) {
     return pac_process_interval(d, interval);
 }
 
-// --- Modulator (emulation) ---
-
-static nrf_pwm_values_wave_form_t m_pac_pwm_seq_vals[PAC_FRAME_BITS] = {};
-
-static const nrf_pwm_sequence_t m_pac_pwm_seq = {
-    .values.p_wave_form = m_pac_pwm_seq_vals,
-    .length = NRF_PWM_VALUES_LENGTH(m_pac_pwm_seq_vals),
-    .repeats = 0,
-    .end_delay = 0,
-};
+// --- Emulation ---
 
 // Build the 128-bit NRZ bitstream from 8-byte card ID.
 // Frame: 0xFF sync (8 bits) + 12 × 10-bit UART frames = 128 bits.
@@ -351,22 +342,17 @@ static void pac_build_bitstream(const uint8_t *card_id, uint8_t *bits_out) {
     }
 }
 
-static const nrf_pwm_sequence_t *pac_modulator(pac_codec *d, uint8_t *buf) {
+static bool pac_encode(const uint8_t *data, uint8_t *frame) {
     uint8_t bits[PAC_FRAME_BITS];
-    pac_build_bitstream(buf, bits);
-
-    // NRZ: output must be CONSTANT within each bit period (no mid-bit transition).
-    // Per nRF52840 PS: compare >= counter_top → pin held HIGH; compare = 0 → pin held LOW.
-    // Use compare = counter_top + 1 (not counter_top) to avoid the compare == counter_top
-    // boundary where a 1-tick output glitch may occur due to simultaneous compare-match
-    // and counter-wrap. Real PAC readers with hardware edge detection are sensitive to this;
-    // PM3's software NRZ demod is not (it averages over the bit period).
-    for (int i = 0; i < PAC_FRAME_BITS; i++) {
-        m_pac_pwm_seq_vals[i].channel_0 = bits[i] ? (PAC_RF_PER_BIT + 1) : 0;
-        m_pac_pwm_seq_vals[i].counter_top = PAC_RF_PER_BIT;
+    pac_build_bitstream(data, bits);
+    for (uint16_t i = 0; i < PAC_FRAME_BITS; i++) {
+        lf_bit_set(frame, i, bits[i]);
     }
-    return &m_pac_pwm_seq;
+    return true;
 }
+
+// 8 ASCII characters
+static const uint8_t pac_factory_data[PAC_DATA_SIZE] = {'C', 'A', 'R', 'D', '0', '0', '0', '1'};
 
 #define PAC_T55XX_BLOCK_COUNT 5  // 1 config + 4 data blocks
 
@@ -391,7 +377,15 @@ const protocol pac = {
     .alloc = (codec_alloc)pac_alloc,
     .free = (codec_free)pac_free,
     .get_data = (codec_get_data)pac_get_data,
-    .modulator = (modulator)pac_modulator,
+    .mod =
+    {
+        .modulation = LF_MODULATION_ASK,
+        .coding = LF_ASK_NRZ,
+        .bit_cycles = PAC_RF_PER_BIT,
+        .frame_bits = PAC_FRAME_BITS,
+    },
+    .encode = pac_encode,
+    .factory_data = pac_factory_data,
     .decoder =
     {
         .start = (decoder_start)pac_decoder_start,

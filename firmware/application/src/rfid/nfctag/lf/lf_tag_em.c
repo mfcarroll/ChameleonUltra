@@ -16,7 +16,6 @@
 #include "protocols/indala.h"
 #include "protocols/ioprox.h"
 #include "protocols/jablotron.h"
-#include "protocols/pac.h"
 #include "protocols/paradox.h"
 #include "protocols/pyramid.h"
 #include "protocols/viking.h"
@@ -160,7 +159,7 @@ static void pwm_init(void) {
     }
     cfg.irq_priority = APP_IRQ_PRIORITY_LOW;
     // Base clock depends on the currently-loaded tag type. Legacy ASK/FSK
-    // protocols (HID, ioProx, Viking, PAC) use 125kHz base so that
+    // protocols (HID, ioProx, Viking) use 125kHz base so that
     // their hardcoded counter_top values (8-64 range) produce the correct
     // absolute timing. Paradox uses the same FSK2a timing as HID Prox.
     // PSK1 protocols need finer resolution for the 16us
@@ -372,15 +371,6 @@ static int lf_tag_data_load(tag_specific_type_t type, tag_data_buffer_t *buffer)
         return LF_VIKING_TAG_ID_SIZE;
     }
 
-    if (type == TAG_TYPE_PAC && buffer->length >= LF_PAC_TAG_ID_SIZE) {
-        m_tag_type = type;
-        void *codec = pac.alloc();
-        m_pwm_seq = pac.modulator(codec, buffer->buffer);
-        pac.free(codec);
-        NRF_LOG_INFO("load lf pac data finish.");
-        return LF_PAC_TAG_ID_SIZE;
-    }
-
     if (type == TAG_TYPE_JABLOTRON && buffer->length >= LF_JABLOTRON_TAG_ID_SIZE) {
         m_tag_type = type;
         void *codec = jablotron.alloc();
@@ -577,16 +567,6 @@ bool lf_tag_paradox_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
 bool lf_tag_viking_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
     // default id
     uint8_t tag_id[4] = {0xDE, 0xAD, 0xBE, 0xEF};
-    return lf_tag_data_factory(slot, tag_type, tag_id, sizeof(tag_id));
-}
-
-int lf_tag_pac_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
-    return m_tag_type == TAG_TYPE_PAC ? LF_PAC_TAG_ID_SIZE : 0;
-}
-
-bool lf_tag_pac_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
-    // default id: 8 ASCII bytes
-    uint8_t tag_id[8] = {'C', 'A', 'R', 'D', '0', '0', '0', '1'};
     return lf_tag_data_factory(slot, tag_type, tag_id, sizeof(tag_id));
 }
 
