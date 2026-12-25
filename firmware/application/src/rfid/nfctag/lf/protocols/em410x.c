@@ -329,10 +329,18 @@ static bool em410x_electra_encode(const uint8_t *data, uint8_t *frame) {
     return true;
 }
 
+// A second half that differs from the first in this many bits or fewer is a repeat with noise. The last 8 bytes of an
+// Electra card have no check of their own.
+#define EM_ELECTRA_REPEAT_ERRORS (8)
+
 static bool em410x_electra_decode(const uint8_t *frame, uint8_t *data) {
     const uint8_t *epilogue = frame + EM_RAW_SIZE / 8;
+    uint8_t differences = 0;
+    for (uint8_t i = 0; i < EM_RAW_SIZE; i++) {
+        differences += lf_bit_get(frame, i) != lf_bit_get(epilogue, i);
+    }
     // If the second half repeats the first, the card is a plain EM410x
-    if (memcmp(frame, epilogue, EM_ELECTRA_EPILOGUE_SIZE) == 0 || !em410x_decode(frame, data)) {
+    if (differences <= EM_ELECTRA_REPEAT_ERRORS || !em410x_decode(frame, data)) {
         return false;
     }
     memcpy(data + EM_DATA_SIZE_BASE, epilogue, EM_ELECTRA_EPILOGUE_SIZE);
