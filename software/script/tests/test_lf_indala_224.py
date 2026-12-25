@@ -203,7 +203,7 @@ class TestIndala224(unittest.TestCase):
                 self.card("--raw", raw)
 
     def test_client_invalid_slot_data(self):
-        for data in ("00" + DEFAULT_CARD[2:], ""):
+        for data in ("00" + DEFAULT_CARD[2:], "", "00" + DEFAULT_CARD):
             with self.assertRaises(ValueError, msg=data):
                 indala_224.PROTOCOL.describe_card(bytes.fromhex(data))
 
