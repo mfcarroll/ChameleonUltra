@@ -85,6 +85,9 @@ class Securakey(LFProtocol):
         return None
 
     def describe_card(self, card_data: bytes) -> list[tuple[str, str]]:
+        # Building the card again from its frame shows data that the firmware refuses
+        if len(card_data) != DATA_SIZE or from_frame(to_frame(card_data)) != card_data:
+            raise ValueError("not a Securakey card")
         raw = ("Raw", to_frame(card_data).hex().upper())
         if is_short(card_data):
             fields = [
