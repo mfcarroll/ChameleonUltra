@@ -206,6 +206,8 @@ bool lf_protocol_search(const protocol *p, const uint8_t *bits, uint16_t nbits, 
     if (p->decode == NULL || frame_bits == 0 || frame_bits > LF_FRAME_MAX_BITS) {
         return false;
     }
+    // Swapped levels don't change a biphase bit, so inverted bits would only find wrong cards
+    const bool try_inverted = p->mod.modulation != LF_MODULATION_ASK || p->mod.coding != LF_ASK_BIPHASE;
     for (uint16_t start = 0; start + frame_bits <= nbits; start++) {
         uint8_t frame[2][LF_FRAME_MAX_BYTES] = {0};
         for (uint16_t i = 0; i < frame_bits; i++) {
@@ -213,7 +215,7 @@ bool lf_protocol_search(const protocol *p, const uint8_t *bits, uint16_t nbits, 
             lf_bit_set(frame[0], i, bit);
             lf_bit_set(frame[1], i, !bit);
         }
-        if (p->decode(frame[0], data) || p->decode(frame[1], data)) {
+        if (p->decode(frame[0], data) || (try_inverted && p->decode(frame[1], data))) {
             return true;
         }
     }
