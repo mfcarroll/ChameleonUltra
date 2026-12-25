@@ -15,7 +15,6 @@
 #include "protocols/idteck.h"
 #include "protocols/indala.h"
 #include "protocols/ioprox.h"
-#include "protocols/jablotron.h"
 #include "protocols/paradox.h"
 #include "protocols/pyramid.h"
 #include "syssleep.h"
@@ -361,15 +360,6 @@ static int lf_tag_data_load(tag_specific_type_t type, tag_data_buffer_t *buffer)
         return LF_PARADOX_TAG_ID_SIZE;
     }
 
-    if (type == TAG_TYPE_JABLOTRON && buffer->length >= LF_JABLOTRON_TAG_ID_SIZE) {
-        m_tag_type = type;
-        void *codec = jablotron.alloc();
-        m_pwm_seq = jablotron.modulator(codec, buffer->buffer);
-        jablotron.free(codec);
-        NRF_LOG_INFO("load lf jablotron data finish.");
-        return LF_JABLOTRON_TAG_ID_SIZE;
-    }
-
     if (type == TAG_TYPE_IDTECK && buffer->length >= LF_IDTECK_TAG_ID_SIZE) {
         m_tag_type = type;
         void *codec = idteck.alloc();
@@ -536,16 +526,6 @@ bool lf_tag_paradox_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
         0x00, 0x00, 0x40, 0x00, 0x7A, 0xF0
     };
     return lf_tag_data_factory(slot, tag_type, (uint8_t *)tag_id, sizeof(tag_id));
-}
-
-int lf_tag_jablotron_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
-    return m_tag_type == TAG_TYPE_JABLOTRON ? LF_JABLOTRON_TAG_ID_SIZE : 0;
-}
-
-bool lf_tag_jablotron_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
-    // default id: 5 bytes (top bit must be 0)
-    uint8_t tag_id[5] = {0x01, 0xB6, 0x69, 0x00, 0x00};
-    return lf_tag_data_factory(slot, tag_type, tag_id, sizeof(tag_id));
 }
 
 /** @brief IDTECK data save callback. */

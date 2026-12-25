@@ -3,8 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "hex_utils.h"
 #include "nordic_common.h"
-#include "nrf_pwm.h"
 #include "protocols.h"
 #include "t55xx.h"
 #include "tag_base_type.h"
@@ -24,14 +24,6 @@
 
 #define JABLOTRON_RAW_SIZE (64)
 #define JABLOTRON_DATA_SIZE (5)
-// 2 half-bit entries per bit * 2 passes (double-frame) = 256 entries.
-// The frame is encoded twice so the PWM buffer loops cleanly: a single
-// 64-bit diphase frame with an odd number of zero bits ends at a level
-// opposite the starting level, leaving no transition at the loop boundary
-// where the reader expects one.  Encoding the frame twice with level
-// persisting between passes guarantees a continuous diphase stream
-// regardless of the data's zero-count parity.
-#define JABLOTRON_PWM_SIZE (JABLOTRON_RAW_SIZE * 2 * 2)
 #define JABLOTRON_T55XX_BLOCK_COUNT (3)
 
 // Edge timing for RF/64, same thresholds as EM410x/64
@@ -46,15 +38,6 @@
 #include "nrf_log_default_backends.h"
 NRF_LOG_MODULE_REGISTER();
 
-static nrf_pwm_values_wave_form_t m_jablotron_pwm_seq_vals[JABLOTRON_PWM_SIZE] = {};
-
-nrf_pwm_sequence_t const m_jablotron_pwm_seq = {
-    .values.p_wave_form = m_jablotron_pwm_seq_vals,
-    .length = NRF_PWM_VALUES_LENGTH(m_jablotron_pwm_seq_vals),
-    .repeats = 0,
-    .end_delay = 0,
-};
-
 typedef struct {
     uint8_t data[JABLOTRON_DATA_SIZE];
     uint64_t raw;
@@ -62,7 +45,7 @@ typedef struct {
     diphase *modem;
 } jablotron_codec;
 
-static uint64_t jablotron_raw_data(uint8_t *uid) {
+static uint64_t jablotron_raw_data(const uint8_t *uid) {
     uint64_t raw = (uint64_t)0xFFFF << 48;  // preamble
 
     // 40-bit data (5 bytes) at bits 47-8
@@ -178,58 +161,13 @@ static bool jablotron_decoder_feed(jablotron_codec *d, uint16_t interval) {
     return false;
 }
 
-/*
- * Diphase modulator: encode raw 64-bit frame into PWM sequence.
- *
- * Each bit produces two half-bit PWM entries.  counter_top = 31 gives
- * 32 ticks per entry at NRF_PWM_CLK_125kHz = 32 carrier cycles per
- * half-bit = exactly RF/64 per bit.
- *
- * The frame is encoded twice (256 entries total) with level carrying
- * across the two passes; see the comment on JABLOTRON_PWM_SIZE.
- *
- * Inverted diphase rules:
- *   - Boundary transition: always (level flips at start of each bit).
- *   - Bit 1: no mid-bit transition (both halves same level).
- *   - Bit 0: mid-bit transition (halves at different levels).
- *
- * Constant-level PWM encoding (same pattern as pac.c):
- *   compare = 0              -> pin held LOW  (counter never < 0)
- *   compare = counter_top+1  -> pin held HIGH (counter never reaches 32)
- * Using counter_top+1 (not counter_top) avoids a 1-tick glitch from
- * simultaneous compare-match and counter-wrap.
- */
-static const nrf_pwm_sequence_t *jablotron_modulator(jablotron_codec *d, uint8_t *buf) {
-    uint64_t raw = jablotron_raw_data(buf);
-    bool level = false;  // carries across both passes
-
-    int out = 0;
-    for (int pass = 0; pass < 2; pass++) {
-        for (int i = 0; i < JABLOTRON_RAW_SIZE; i++) {
-            bool bit = (raw >> (JABLOTRON_RAW_SIZE - 1 - i)) & 0x01;
-
-            // Boundary transition: always flip
-            level = !level;
-
-            // First half-bit
-            m_jablotron_pwm_seq_vals[out].channel_0 = level ? 32 : 0;
-            m_jablotron_pwm_seq_vals[out].counter_top = 31;
-            out++;
-
-            // Mid-bit transition for bit 0
-            if (!bit) {
-                level = !level;
-            }
-
-            // Second half-bit
-            m_jablotron_pwm_seq_vals[out].channel_0 = level ? 32 : 0;
-            m_jablotron_pwm_seq_vals[out].counter_top = 31;
-            out++;
-        }
-    }
-
-    return &m_jablotron_pwm_seq;
+static bool jablotron_encode(const uint8_t *data, uint8_t *frame) {
+    num_to_bytes(jablotron_raw_data(data), JABLOTRON_RAW_SIZE / 8, frame);
+    return true;
 }
+
+// The top bit must be 0
+static const uint8_t jablotron_factory_data[JABLOTRON_DATA_SIZE] = {0x01, 0xB6, 0x69, 0x00, 0x00};
 
 const protocol jablotron = {
     .tag_type = TAG_TYPE_JABLOTRON,
@@ -237,7 +175,21 @@ const protocol jablotron = {
     .alloc = (codec_alloc)jablotron_alloc,
     .free = (codec_free)jablotron_free,
     .get_data = (codec_get_data)jablotron_get_data,
-    .modulator = (modulator)jablotron_modulator,
+    .mod =
+        {
+            .modulation = LF_MODULATION_ASK,
+            .coding = LF_ASK_BIPHASE,
+            // A slot plays 62 carrier cycles per bit. A real card has 64.
+            .bit_cycles = 62,
+            // A frame with an odd number of zeros ends at the level it started from, so the next one must start at
+            // the other level
+            .flags = LF_MODF_INVERT | LF_MODF_TWICE,
+            .frame_bits = JABLOTRON_RAW_SIZE,
+        },
+    .encode = jablotron_encode,
+    .factory_data = jablotron_factory_data,
+    // `mod` has no T5577 bit rate
+    .t55xx_block0 = T5577_JABLOTRON_CONFIG,
     .decoder =
         {
             .start = (decoder_start)jablotron_decoder_start,

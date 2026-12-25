@@ -31,6 +31,8 @@ LF_PROTOCOL(visa2000)
 LF_PROTOCOL(viking)
 // 175, Noralsy
 LF_PROTOCOL(noralsy)
+// 180, Jablotron
+LF_PROTOCOL(jablotron)
 // 185, Nedap
 // LF_PROTOCOL(nedap)
 // 191, the general raw type
