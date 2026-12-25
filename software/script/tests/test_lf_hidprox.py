@@ -30,19 +30,13 @@ static void encode(const uint8_t *data, uint8_t *frame) {
     assert(hidprox.encode(data, frame));
 }
 
-// 6 periods of fc/8 for a 0 and 5 of fc/10 for a 1
+// The waveform carries the frame, also where it wraps
 static void check_wave(const uint8_t *frame) {
     static nrf_pwm_values_wave_form_t v[LF_WAVE_MAX_ENTRIES];
     lf_wave_t w = {.v = v, .cap = LF_WAVE_MAX_ENTRIES, .ticks_per_cycle = lf_wave_ticks_per_cycle(&hidprox.mod, false)};
     assert(w.ticks_per_cycle == 1 && lf_wave_render(&hidprox.mod, frame, &w));
-    uint16_t entry = 0;
-    for (uint16_t bit = 0; bit < 96; bit++) {
-        const bool one = lf_bit_get(frame, bit);
-        for (uint8_t i = 0; i < (one ? 5 : 6); i++, entry++) {
-            assert(v[entry].counter_top == (one ? 10 : 8) && v[entry].channel_0 == (one ? 5 : 4));
-        }
-    }
-    assert(w.n == entry && w.repeats == 0);
+    assert(lf_host_wave_matches(&hidprox.mod, &w, frame));
+    assert(lf_host_wave_ticks(&w) == 96 * 50);
 }
 
 int main(void) {

@@ -356,15 +356,14 @@ const protocol ioprox = {
         .modulation = LF_MODULATION_FSK,
         .bit_cycles = 64,
         .sub_div_0 = 8,
-        .sub_div_1 = 11,
-        .flags = LF_MODF_FSK_EDGE_SET(LF_FSK_FIXED),
+        .sub_div_1 = 10,
+        // A valid frame ends with two 1 bits
+        .flags = LF_MODF_FSK_EDGE_SET(LF_FSK_WHOLE_FRAME),
         .frame_bits = IOPROX_RAW_BITS,
     },
     .encode = ioprox_encode,
     .decode = ioprox_decode,
     .factory_data = ioprox_factory_data,
-    // A card sends fc/10 for a 1. The fc/11 above has no T5577 setting.
-    .t55xx_block0 = T5577_IOPROX_CONFIG,
     .decoder = {
         .start = (decoder_start)ioprox_decoder_start,
         .feed  = (decoder_feed)ioprox_decoder_feed,

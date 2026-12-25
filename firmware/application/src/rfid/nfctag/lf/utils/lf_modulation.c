@@ -176,47 +176,77 @@ static bool fsk_terminator(const lf_modulation_t *m, uint8_t div, lf_wave_t *w) 
     return true;
 }
 
+static bool fsk_bit(const lf_modulation_t *m, const uint8_t *frame, uint16_t i) {
+    return lf_bit_get(frame, i % m->frame_bits) != (bool)(m->flags & LF_MODF_INVERT);
+}
+
+// The subcarrier periods in bit i, after `cycles` carrier cycles of the frame
+static uint16_t fsk_periods(const lf_modulation_t *m, uint16_t i, uint8_t div, uint32_t cycles) {
+    const lf_fsk_edge_t edge = LF_MODF_FSK_EDGE(m->flags);
+    if (edge == LF_FSK_FIXED) {
+        return (m->bit_cycles + div / 2u) / div;
+    }
+    const int32_t left = (int32_t)((uint32_t)(i + 1) * m->bit_cycles) - (int32_t)cycles;
+    const int32_t twice = edge == LF_FSK_CEIL ? 2 * left : 2 * left - div;
+    return twice > 0 ? (uint16_t)((twice + 2 * div - 1) / (2 * div)) : 0;
+}
+
+// Which periods of an LF_FSK_WHOLE_FRAME frame change
+typedef struct {
+    uint32_t end;          // the frame's periods, less one that is left out
+    uint32_t longer_from;  // the periods from this one on get one more carrier cycle
+} fsk_end_t;
+
+static fsk_end_t fsk_whole_frame(const lf_modulation_t *m, const uint8_t *frame) {
+    uint32_t cycles = 0;
+    uint32_t n = 0;
+    uint32_t ones = 0;  // the periods of the 1 bits at the end
+    for (uint16_t i = 0; i < total_bits(m); i++) {
+        const bool bit = fsk_bit(m, frame, i);
+        const uint8_t div = bit ? m->sub_div_1 : m->sub_div_0;
+        const uint16_t periods = fsk_periods(m, i, div, cycles);
+        cycles += (uint32_t)periods * div;
+        n += periods;
+        ones = bit ? ones + periods : 0;
+    }
+    int32_t missing = (int32_t)((uint32_t)total_bits(m) * m->bit_cycles) - (int32_t)cycles;
+    if (missing < 0 && ones > 1) {
+        n--;
+        ones--;
+        missing += m->sub_div_1;
+    }
+    const uint32_t longer = missing <= 0 ? 0 : (uint32_t)missing < ones ? (uint32_t)missing : ones;
+    return (fsk_end_t) {.end = n, .longer_from = n - longer};
+}
+
 bool lf_mod_fsk(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w) {
     if (!wave_start(m, frame, w) || m->sub_div_0 == 0 || m->sub_div_1 == 0) {
         return false;
     }
-    const lf_fsk_edge_t edge = LF_MODF_FSK_EDGE(m->flags);
-    if (edge > LF_FSK_FIXED) {
-        return false;
+    fsk_end_t end = {.end = UINT32_MAX, .longer_from = UINT32_MAX};
+    if (LF_MODF_FSK_EDGE(m->flags) == LF_FSK_WHOLE_FRAME) {
+        end = fsk_whole_frame(m, frame);
     }
     const bool invert = m->flags & LF_MODF_INVERT;
+    uint32_t n = 0;       // periods written since the frame started
     uint32_t cycles = 0;  // carrier cycles written since the frame started
     if ((m->flags & LF_MODF_TERMINATOR) && !fsk_terminator(m, invert ? m->sub_div_0 : m->sub_div_1, w)) {
         return false;
     }
 
     for (uint16_t i = 0; i < total_bits(m); i++) {
-        const bool bit = lf_bit_get(frame, i % m->frame_bits) != invert;
-        const uint8_t div = bit ? m->sub_div_1 : m->sub_div_0;
-        const uint16_t top = div * w->ticks_per_cycle;
-        const uint32_t boundary = (uint32_t)(i + 1) * m->bit_cycles;
-        const uint8_t fixed_periods = (uint8_t)((m->bit_cycles + div / 2u) / div);
-
-        for (uint8_t periods = 0;; periods++) {
-            bool more;
-            if (edge == LF_FSK_FIXED) {
-                more = periods < fixed_periods;
-            } else if (edge == LF_FSK_CEIL) {
-                more = cycles < boundary;
-            } else {
-                more = 2 * cycles + div < 2 * boundary;
-            }
-            if (!more) {
-                // A bit with no period of its own can't be read
-                if (periods == 0) {
-                    return false;
-                }
-                break;
-            }
+        const uint8_t div = fsk_bit(m, frame, i) ? m->sub_div_1 : m->sub_div_0;
+        const uint16_t periods = fsk_periods(m, i, div, cycles);
+        // A bit with no period of its own can't be read
+        if (periods == 0) {
+            return false;
+        }
+        cycles += (uint32_t)periods * div;
+        for (uint16_t period = 0; period < periods && n < end.end; period++, n++) {
+            const uint16_t top = (div + (n >= end.longer_from)) * w->ticks_per_cycle;
             if (!put(w, top / 2, top)) {
                 return false;
             }
-            cycles += div;
         }
     }
     return true;

@@ -300,7 +300,7 @@ const protocol paradox = {
         .bit_cycles = PARADOX_FSK_BITRATE,
         .sub_div_0 = PARADOX_FSK0_TOP,
         .sub_div_1 = PARADOX_FSK1_TOP,
-        .flags = LF_MODF_FSK_EDGE_SET(LF_FSK_FIXED),
+        .flags = LF_MODF_FSK_EDGE_SET(LF_FSK_NEAREST),
         .frame_bits = PARADOX_FRAME_BITS,
     },
     .encode = paradox_encode,

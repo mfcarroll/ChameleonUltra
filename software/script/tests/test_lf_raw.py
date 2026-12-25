@@ -158,7 +158,7 @@ class TestLfRaw(unittest.TestCase):
             (6, 0),  # bit_cycles
             (7, 0),  # sub_div_0
             (9, 0x06),  # a terminator on an FSK frame that plays twice
-            (9, 0x30),  # the free FSK edge rule
+            (9, 0x30),  # LF_FSK_WHOLE_FRAME, which a raw record can't have
             (10, 225),  # frame_bits
             (11, 0xFF),
             (5, 1),  # a coding for FSK

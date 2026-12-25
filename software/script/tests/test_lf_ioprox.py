@@ -14,19 +14,48 @@ TEST = r"""
 #include "protocols/t55xx.h"
 #include "utils/lf_wave.h"
 
-// 8 periods of fc/8 for a 0 and 6 of fc/11 for a 1
-static void check_wave(const uint8_t *frame) {
-    static nrf_pwm_values_wave_form_t v[LF_WAVE_MAX_ENTRIES];
-    lf_wave_t w = {.v = v, .cap = LF_WAVE_MAX_ENTRIES, .ticks_per_cycle = lf_wave_ticks_per_cycle(&ioprox.mod, false)};
-    assert(w.ticks_per_cycle == 1 && lf_wave_render(&ioprox.mod, frame, &w));
+// The waveform that a slot plays: exactly 64 bits of 64 cycles, and the type's own reader reads it
+static void check_wave(const uint8_t *card, const uint8_t *frame) {
+    uint8_t ticks_per_cycle = 0;
+    const nrf_pwm_sequence_t *seq = lf_protocol_load(&ioprox, card, &ticks_per_cycle);
+    assert(seq != NULL && ticks_per_cycle == 1 && seq->repeats == 0);
+    lf_wave_t w = {.v = seq->values.p_wave_form, .n = seq->length / 4, .ticks_per_cycle = ticks_per_cycle};
+    assert(lf_host_wave_ticks(&w) == 64 * 64);
     uint16_t entry = 0;
+    uint32_t cycles = 0;
     for (uint16_t bit = 0; bit < 64; bit++) {
-        const bool one = lf_bit_get(frame, bit);
-        for (uint8_t i = 0; i < (one ? 6 : 8); i++, entry++) {
-            assert(v[entry].counter_top == (one ? 11 : 8) && v[entry].channel_0 == (one ? 5 : 4));
+        // Each bit ends within half a period of its boundary. Only the last two bits may have periods of 11 cycles.
+        const uint16_t top = lf_bit_get(frame, bit) ? 10 : 8;
+        const uint32_t boundary = (bit + 1) * 64;
+        while (entry < w.n && 2 * cycles + top < 2 * boundary) {
+            const uint16_t length = w.v[entry].counter_top;
+            assert(length == top || (bit >= 62 && length == 11));
+            assert(w.v[entry].channel_0 == length / 2);
+            cycles += length;
+            entry++;
         }
+        assert(2 * cycles + top >= 2 * boundary);
     }
-    assert(w.n == entry && w.repeats == 0);
+    assert(entry == w.n);
+
+    uint8_t *levels = lf_host_wave_levels(&w);
+    void *codec = ioprox.alloc();
+    ioprox.decoder.start(codec, 0);
+    uint32_t t = 0;
+    while (!ioprox.decoder.feed(codec, levels[t % cycles] ? 3000 : 1000)) {
+        t++;
+        assert(t < 3 * cycles);
+    }
+    assert(memcmp(ioprox.get_data(codec), card, ioprox.data_size) == 0);
+    ioprox.free(codec);
+    free(levels);
+
+    // In time with a reader's carrier, 1000 ppm fast. The frame is still 64 bits of 64 cycles, now of that carrier.
+    seq = lf_protocol_render(10000, &ticks_per_cycle);
+    assert(seq != NULL && ticks_per_cycle == LF_TICKS_PER_CYCLE_TRIM && seq->length / 4 == w.n);
+    w.ticks_per_cycle = ticks_per_cycle;
+    const uint32_t ticks = 64 * 64 * LF_TICKS_PER_CYCLE_TRIM;
+    assert(lf_host_wave_ticks(&w) == (ticks * 1000 + 500) / 1001);
 }
 
 int main(void) {
@@ -49,7 +78,7 @@ int main(void) {
         }
         uint8_t frame[LF_FRAME_MAX_BYTES] = {0};
         assert(ioprox.encode(card, frame));
-        check_wave(frame);
+        check_wave(card, frame);
 
         // The generic T5577 write puts the same card on a T5577 as the type's own command
         uint32_t blks[8] = {0};

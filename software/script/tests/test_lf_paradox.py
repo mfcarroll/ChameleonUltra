@@ -14,19 +14,13 @@ TEST = r"""
 #include "protocols/t55xx.h"
 #include "utils/lf_wave.h"
 
-// 6 periods of fc/8 for a 0 and 5 of fc/10 for a 1
+// The waveform carries the frame, also where it wraps
 static void check_wave(const uint8_t *frame) {
     static nrf_pwm_values_wave_form_t v[LF_WAVE_MAX_ENTRIES];
     lf_wave_t w = {.v = v, .cap = LF_WAVE_MAX_ENTRIES, .ticks_per_cycle = lf_wave_ticks_per_cycle(&paradox.mod, false)};
     assert(w.ticks_per_cycle == 1 && lf_wave_render(&paradox.mod, frame, &w));
-    uint16_t entry = 0;
-    for (uint16_t bit = 0; bit < 96; bit++) {
-        const bool one = lf_bit_get(frame, bit);
-        for (uint8_t i = 0; i < (one ? 5 : 6); i++, entry++) {
-            assert(v[entry].counter_top == (one ? 10 : 8) && v[entry].channel_0 == (one ? 5 : 4));
-        }
-    }
-    assert(w.n == entry && w.repeats == 0);
+    assert(lf_host_wave_matches(&paradox.mod, &w, frame));
+    assert(lf_host_wave_ticks(&w) == 96 * 50);
 }
 
 // Data bits 34 to 41 hold a CRC-8/MAXIM of the 68 Manchester bits in front of it, with four zeros first and a final XOR

@@ -239,7 +239,7 @@ const protocol hidprox = {
         .bit_cycles = 50,
         .sub_div_0 = 8,
         .sub_div_1 = 10,
-        .flags = LF_MODF_FSK_EDGE_SET(LF_FSK_FIXED),
+        .flags = LF_MODF_FSK_EDGE_SET(LF_FSK_NEAREST),
         .frame_bits = HIDPROX_RAW_SIZE,
     },
     .encode = hidprox_encode,

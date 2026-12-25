@@ -9,8 +9,7 @@
 // 1 as fc/10. Verified against a real Farpointe tag captured with this device:
 // the leading preamble zeros are fc/8 and the bit values match the tag exactly.
 //
-// Unlike HID/ioProx, which emit a fixed integer number of sub-carrier cycles
-// per bit, Pyramid REQUIRES exact RF/50 bit-period alignment: its frame opens
+// Pyramid REQUIRES exact RF/50 bit-period alignment: its frame opens
 // with a 15-bit run of zeros (all fc/8). An fc/8 cycle does not divide the
 // 50-tick bit period, so a fixed 6 cycles (48 ticks) runs 2 ticks short per
 // bit; across the preamble that accumulates past a full bit and a reader (e.g.

@@ -24,7 +24,8 @@ static bool only_known_values(const lf_modulation_t *m) {
             return !(m->flags & ~(flags | LF_MODF_TERMINATOR)) && m->sub_div_0 == 0 &&
                    m->sub_div_1 == 0;
         case LF_MODULATION_FSK:
-            return !(m->flags & ~(flags | LF_MODF_TERMINATOR | LF_MODF_FSK_EDGE_SET(0x03))) && m->coding == 0;
+            return !(m->flags & ~(flags | LF_MODF_TERMINATOR | LF_MODF_FSK_EDGE_SET(0x03))) && m->coding == 0 &&
+                   LF_MODF_FSK_EDGE(m->flags) != LF_FSK_WHOLE_FRAME;  // the client doesn't know this rule
         case LF_MODULATION_PSK:
             return !(m->flags & ~flags) && m->sub_div_1 == 0;
         default:

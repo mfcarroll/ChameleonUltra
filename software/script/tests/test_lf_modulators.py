@@ -17,10 +17,9 @@ DESCRIPTIONS = {
     "pac": "LF_MODULATION_ASK, LF_ASK_NRZ, 32, 0, 0, 0, 128",
     # The firmware plays Jablotron at 62 cycles per bit. The card is RF/64.
     "jablotron": "LF_MODULATION_ASK, LF_ASK_BIPHASE, 62, 0, 0, LF_MODF_INVERT | LF_MODF_TWICE, 64",
-    "hidprox": "LF_MODULATION_FSK, 0, 50, 8, 10, LF_MODF_FSK_EDGE_SET(LF_FSK_FIXED), 96",
-    # The firmware plays fc/11 for a 1. The card is fc/10.
-    "ioprox": "LF_MODULATION_FSK, 0, 64, 8, 11, LF_MODF_FSK_EDGE_SET(LF_FSK_FIXED), 64",
-    "paradox": "LF_MODULATION_FSK, 0, 50, 8, 10, LF_MODF_FSK_EDGE_SET(LF_FSK_FIXED), 96",
+    "hidprox": "LF_MODULATION_FSK, 0, 50, 8, 10, LF_MODF_FSK_EDGE_SET(LF_FSK_NEAREST), 96",
+    "ioprox": "LF_MODULATION_FSK, 0, 64, 8, 10, LF_MODF_FSK_EDGE_SET(LF_FSK_WHOLE_FRAME), 64",
+    "paradox": "LF_MODULATION_FSK, 0, 50, 8, 10, LF_MODF_FSK_EDGE_SET(LF_FSK_NEAREST), 96",
     "pyramid": "LF_MODULATION_FSK, 0, 50, 8, 10, LF_MODF_FSK_EDGE_SET(LF_FSK_CEIL), 128",
     "indala": "LF_MODULATION_PSK, LF_PSK_1, 32, 2, 0, 0, 64",
     "idteck": "LF_MODULATION_PSK, LF_PSK_1, 32, 2, 0, 0, 64",
@@ -309,8 +308,6 @@ int main(void) {
     assert(!render(m, 64));
     m = fsk, m.sub_div_1 = 0;
     assert(!render(m, 64));
-    m = fsk, m.flags = LF_MODF_FSK_EDGE_SET(3);
-    assert(!render(m, 64));
     // Bits shorter than half a subcarrier period
     m = fsk, m.bit_cycles = 4, m.sub_div_0 = 10, m.flags = LF_MODF_FSK_EDGE_SET(LF_FSK_FIXED);
     assert(!render(m, 64));
@@ -330,6 +327,38 @@ int main(void) {
     const lf_modulation_t tie = {.modulation = LF_MODULATION_FSK, .bit_cycles = 100, .sub_div_0 = 8, .sub_div_1 = 10, .frame_bits = 1};
     lf_wave_t tie_wave = {.v = v, .cap = 64, .ticks_per_cycle = 1};
     assert(lf_wave_render(&tie, zero, &tie_wave) && tie_wave.n == 12);
+
+    // LF_FSK_FIXED rounds the periods in a bit: 64 / 8 = 8 for a 0, and 64 / 11 = 5.8, so 6, for a 1
+    static const uint8_t one[1] = {0x80};
+    const lf_modulation_t fixed = {
+        .modulation = LF_MODULATION_FSK, .bit_cycles = 64, .sub_div_0 = 8, .sub_div_1 = 11,
+        .flags = LF_MODF_FSK_EDGE_SET(LF_FSK_FIXED), .frame_bits = 2,
+    };
+    lf_wave_t fixed_wave = {.v = v, .cap = 64, .ticks_per_cycle = 1};
+    assert(lf_wave_render(&fixed, one, &fixed_wave) && fixed_wave.n == 6 + 8);
+    for (int i = 0; i < 14; i++) {
+        assert(v[i].counter_top == (i < 6 ? 11 : 8) && v[i].channel_0 == (i < 6 ? 5 : 4));
+    }
+
+    // LF_FSK_WHOLE_FRAME: every frame that ends in two 1 bits lasts its nominal time. One that ends in a 0 is LF_FSK_NEAREST's.
+    for (unsigned int bits = 0; bits < 1 << 16; bits++) {
+        const uint8_t frame[2] = {(uint8_t)(bits >> 8), (uint8_t)bits};
+        lf_modulation_t whole = {
+            .modulation = LF_MODULATION_FSK, .bit_cycles = 64, .sub_div_0 = 8, .sub_div_1 = 10,
+            .flags = LF_MODF_FSK_EDGE_SET(LF_FSK_WHOLE_FRAME), .frame_bits = 16,
+        };
+        static nrf_pwm_values_wave_form_t v2[2][256];
+        lf_wave_t a = {.v = v2[0], .cap = 256, .ticks_per_cycle = 1};
+        lf_wave_t b = {.v = v2[1], .cap = 256, .ticks_per_cycle = 1};
+        assert(lf_wave_render(&whole, frame, &a));
+        whole.flags = LF_MODF_FSK_EDGE_SET(LF_FSK_NEAREST);
+        assert(lf_wave_render(&whole, frame, &b));
+        if ((bits & 3) == 3) {
+            assert(a.ticks == 16 * 64 && a.longest <= 11 && (a.n == b.n || a.n + 1 == b.n));
+        } else if (!(bits & 1)) {
+            assert(a.n == b.n && a.ticks == b.ticks && memcmp(v2[0], v2[1], a.n * sizeof(v2[0][0])) == 0);
+        }
+    }
 
     // The check that type tests use notices a frame whose repeat starts at the wrong level
     lf_modulation_t biphase = {.modulation = LF_MODULATION_ASK, .coding = LF_ASK_BIPHASE, .bit_cycles = 64, .frame_bits = 8};

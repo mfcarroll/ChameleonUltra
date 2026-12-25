@@ -3,6 +3,7 @@ All notable changes to this project will be documented in this file.
 This project uses the changelog in accordance with [keepchangelog](http://keepachangelog.com/). Please use this to write notable changes, which is not the same as git commit log...
 
 ## [unreleased][unreleased]
+ - Fix HID Prox, Paradox and ioProx emulation that another Chameleon couldn't read (@mfcarroll)
  - Added `lf raw identify`, which names the card type in a raw LF slot or a T55x7 dump, and `lf raw econfig` for T55x7 extended mode, maxblock 0, and the sequence terminator with FSK and direct modulation (@mfcarroll)
  - Fix a slot whose card can't be loaded (an unknown tag type or missing data) sending the card of another slot, and setting the type of an inactive slot replacing the active slot's card (@mfcarroll)
  - Fix MIFARE Classic emulation refusing Key B authentication on sectors where Key B is readable, a v2.2 change that broke some readers. `hf mf econfig --enable_strict_key_b_auth` turns the strict check back on (@unkernet)

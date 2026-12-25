@@ -27,11 +27,15 @@ typedef enum {
     LF_PSK_3 = 3,  // the phase flips when a 1 follows a 0
 } lf_psk_coding_t;
 
-// Where an FSK bit ends. Every rule uses whole subcarrier periods. The value 3 is free.
+// Where an FSK bit ends. Every rule uses whole subcarrier periods.
 typedef enum {
     LF_FSK_NEAREST = 0,  // at the period edge nearest the bit boundary, counted from the frame's start
     LF_FSK_CEIL = 1,     // at the first period edge at or past the boundary
     LF_FSK_FIXED = 2,    // after bit_cycles / divisor periods, rounded to the nearest whole number
+    // As LF_FSK_NEAREST, and the frame lasts exactly frame_bits * bit_cycles. The periods of the 1 bits at its end make up
+    // the difference: one is left out if the frame runs long, and then the last ones get a cycle more. A frame that ends
+    // in a 0 keeps its length.
+    LF_FSK_WHOLE_FRAME = 3,
 } lf_fsk_edge_t;
 
 // ASK NRZ and Manchester: swaps the two levels. ASK biphase: the level changes in the middle of a 0 instead of a 1,
