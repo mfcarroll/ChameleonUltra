@@ -170,6 +170,10 @@ static bool lf_ask_read(const protocol *p, uint8_t *data, uint32_t timeout_ms) {
     }
     return card_present;
 }
+static bool lf_fsk_read(const protocol *p, uint8_t *data, uint32_t timeout_ms) {
+    assert(p->mod.modulation == LF_MODULATION_FSK);
+    return lf_ask_read(p, data, timeout_ms);
+}
 """
 
 SCAN_TEST = r"""
@@ -198,6 +202,11 @@ int main(void) {
     assert(scan(request, 2) == STATUS_LF_TAG_OK && frame.length == 4 && frame.data[3] == 0x5A);
     small.mod.coding = LF_ASK_BIPHASE;
     assert(scan(request, 2) == STATUS_LF_TAG_OK);
+
+    small.mod.modulation = LF_MODULATION_FSK;
+    small.mod.coding = 0;
+    assert(scan(request, 2) == STATUS_LF_TAG_OK);
+    small.mod.modulation = LF_MODULATION_ASK;
 
     // Modulations without a reader
     small.mod.coding = LF_ASK_NRZ;

@@ -77,8 +77,8 @@ typedef struct {
 } air_t;
 
 static air_t air_from_frame(const lf_modulation_t *mod, const uint8_t *frame) {
-    static nrf_pwm_values_wave_form_t entries[4096];
-    lf_wave_t w = {.v = entries, .cap = 4096, .ticks_per_cycle = 1};
+    static nrf_pwm_values_wave_form_t entries[6144];
+    lf_wave_t w = {.v = entries, .cap = 6144, .ticks_per_cycle = 1};
     assert(lf_wave_render(mod, frame, &w));
     return (air_t) {lf_host_wave_levels(&w), lf_host_wave_ticks(&w)};
 }

@@ -321,6 +321,8 @@ uint8_t scan_lf_protocol(const protocol *p, uint8_t *data) {
     bool found;
     if (p->mod.modulation == LF_MODULATION_ASK && p->mod.coding != LF_ASK_NRZ) {
         found = lf_ask_read(p, data, timeout_ms);
+    } else if (p->mod.modulation == LF_MODULATION_FSK) {
+        found = lf_fsk_read(p, data, timeout_ms);
     } else {
         return STATUS_NOT_IMPLEMENTED;
     }

@@ -31,6 +31,8 @@ bool pyramid_read(uint8_t *data, uint32_t timeout_ms);
 bool indala_read(uint8_t *data, uint32_t timeout_ms);
 // Reads an ASK Manchester or biphase card of a thin codec
 bool lf_ask_read(const protocol *p, uint8_t *data, uint32_t timeout_ms);
+// Reads an FSK card of a thin codec
+bool lf_fsk_read(const protocol *p, uint8_t *data, uint32_t timeout_ms);
 
 bool raw_read_to_buffer(uint8_t *data, size_t maxlen, uint32_t timeout_ms, size_t *outlen);
 

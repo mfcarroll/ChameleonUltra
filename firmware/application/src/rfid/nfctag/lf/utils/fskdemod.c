@@ -89,3 +89,8 @@ fsk_t *fsk_alloc(uint8_t bitrate) {
     m->goertzel_fc_10 = GOERTZEL(12500.0f, 125000.0f);
     return m;
 }
+
+void fsk_set_divisors(fsk_t *m, uint8_t div_0, uint8_t div_1) {
+    m->goertzel_fc_8 = GOERTZEL(125000.0f / div_0, 125000.0f);
+    m->goertzel_fc_10 = GOERTZEL(125000.0f / div_1, 125000.0f);
+}
