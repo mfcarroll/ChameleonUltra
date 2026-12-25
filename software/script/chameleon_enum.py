@@ -352,6 +352,7 @@ class TagSpecificType(enum.IntEnum):
     Visa2000 = 165
     Viking = 170
     # Noralsy
+    Noralsy = 175
     Jablotron = 180
     # The general raw type, which stores its own air format
     LF_RAW = 191
@@ -463,6 +464,8 @@ class TagSpecificType(enum.IntEnum):
             return "Visa2000"
         elif self == TagSpecificType.Viking:
             return "Viking"
+        elif self == TagSpecificType.Noralsy:
+            return "Noralsy"
         elif self == TagSpecificType.Jablotron:
             return "Jablotron"
         elif self == TagSpecificType.GProxII:
