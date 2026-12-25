@@ -120,7 +120,7 @@ uint32_t nrfx_pwm_simple_playback(const nrfx_pwm_t *pwm, const nrf_pwm_sequence_
 // The second sequence only lengthens the first one's last entry
 #define nrfx_pwm_complex_playback(pwm, first, second, count, flags) nrfx_pwm_simple_playback(pwm, first, count, flags)
 
-// The field watch. Only a slot with `lf emu options -m trim` uses it, and no slot here has that.
+// The field watch. A HID Prox slot uses it, but here something else always has the SAADC, so it plays plain bursts.
 #define NRF_PWM_SHORT_LOOPSDONE_STOP_MASK 1
 #define nrf_pwm_shorts_set(registers, shorts) ((void)0)
 #define APP_TIMER_DEF(name) static int name
@@ -131,7 +131,7 @@ uint32_t nrfx_pwm_simple_playback(const nrfx_pwm_t *pwm, const nrf_pwm_sequence_
 static inline int app_timer_start(int timer, uint32_t ticks, void *context) { abort(); }
 #define app_timer_stop(timer) ((void)(timer))
 typedef int16_t nrf_saadc_value_t;
-static inline bool lf_adc_borrow(nrf_saadc_value_t **a, nrf_saadc_value_t **b) { abort(); }
+static inline bool lf_adc_borrow(nrf_saadc_value_t **a, nrf_saadc_value_t **b) { return false; }
 static inline void lf_adc_return(void) {}
 typedef struct {
     uint32_t ENABLE, INTEN, RESOLUTION, OVERSAMPLE, SAMPLERATE, INTENSET;
@@ -316,10 +316,10 @@ static uint32_t read_lf(void) {
     return card;
 }
 
-// The measurements of a trimmed slot
+// The measurements of a trimmed slot, without the SAADC
 host_saadc_t *NRF_SAADC;
-bool lf_carrier_look(lf_carrier_result_t *r) { abort(); }
-bool lf_carrier_check(int32_t learned_ppm10, bool *differs) { abort(); }
+bool lf_carrier_look(lf_carrier_result_t *r) { return false; }
+bool lf_carrier_check(int32_t learned_ppm10, bool *differs) { return false; }
 bool lf_carrier_find_crest(int32_t ppm10) { abort(); }
 void lf_carrier_start_burst(uint32_t task, uint8_t offset, uint32_t frame_ticks, uint16_t frames) { abort(); }
 

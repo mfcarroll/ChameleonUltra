@@ -45,6 +45,7 @@ int main(void) {
         0x01, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x51, 0x45, 0x00, 0x00, 0x00,
     };
     assert(hidprox.data_size == sizeof(default_card));
+    assert(hidprox.emu_flags == (LF_EMU_DRIVE | LF_EMU_LATE));
     assert(memcmp(hidprox.factory_data, default_card, sizeof(default_card)) == 0);
 
     for (uint8_t format = H10301; format <= ACTPHID; format++) {
