@@ -7,6 +7,7 @@
 #include "protocols.h"
 #include "t55xx.h"
 #include "tag_base_type.h"
+#include "utils/lf_bits.h"
 
 // IDTECK: 64-bit PSK1 frame at RF/32. The 32-bit fixed preamble 0x4944544B
 // ("IDTK") occupies the first four bytes of the frame; the remaining four
@@ -29,6 +30,16 @@ static void idteck_free(idteck_codec *d) {
 
 static uint8_t *idteck_get_data(idteck_codec *d) {
     return d->data;
+}
+
+// Checks the preamble only. Don't refuse a wrong checksum here: a slot can hold such a card, and a new slot's default
+// card is one.
+static bool idteck_decode(const uint8_t *frame, uint8_t *data) {
+    if (lf_bits_get(frame, 0, 32) != IDTECK_PREAMBLE) {
+        return false;
+    }
+    memcpy(data, frame, IDTECK_DATA_SIZE);
+    return true;
 }
 
 // PSK demodulation is not implemented. The tag-emulation ADC path runs at
@@ -81,6 +92,7 @@ const protocol idteck = {
             .start = (decoder_start)idteck_decoder_start,
             .feed = (decoder_feed)idteck_decoder_feed,
         },
+    .decode = idteck_decode,
 };
 
 // T5577 writer: block 0 holds the PSK1 RF/32 configuration, blocks 1-2 hold

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Host tests for the decode functions of card types that also have a reader of their own.
+Host tests for the decode functions of the older card types.
 
 Each test plays frames to the type's reader and gives the same bits to lf_protocol_search(). Both must find the same
-card, or none.
+card, or none. IDTECK has no reader in the firmware, so its test has a simple one.
 """
 
 import unittest
@@ -27,7 +27,7 @@ static uint8_t random_byte(void) {
 // What the type's own reader reports for a card that repeats this frame
 static bool read_card(const protocol *p, const lf_modulation_t *mod, const uint8_t *frame, uint8_t *data) {
     static nrf_pwm_values_wave_form_t v[1024];
-    lf_wave_t w = {.v = v, .cap = 1024, .ticks_per_cycle = 1};
+    lf_wave_t w = {.v = v, .cap = 1024, .ticks_per_cycle = lf_wave_ticks_per_cycle(mod)};
     assert(lf_wave_render(mod, frame, &w));
     uint8_t *levels = lf_host_wave_levels(&w);
     void *codec = p->alloc();
@@ -52,7 +52,10 @@ static bool search_card(const protocol *p, const lf_modulation_t *mod, const uin
     return lf_protocol_search(&thin, window, 2 * mod->frame_bits, data);
 }
 
-static void check(const protocol *p, const lf_modulation_t *mod, const uint8_t *card, const uint32_t *blocks) {
+// `free_bits` has a 1 for each bit that the type can't check, or is NULL if it checks them all. A change of a free bit gives
+// another valid card.
+static void check(const protocol *p, const lf_modulation_t *mod, const uint8_t *card, const uint32_t *blocks,
+                  const uint8_t *free_bits) {
     uint8_t frame[LF_FRAME_MAX_BYTES] = {0};
     uint8_t data[LF_PROTOCOL_DATA_MAX];
     for (uint8_t i = 0; i < mod->frame_bits / 32; i++) {
@@ -66,12 +69,16 @@ static void check(const protocol *p, const lf_modulation_t *mod, const uint8_t *
     }
     memset(data, 0xA5, sizeof(data));
     assert(read_card(p, mod, frame, data) && memcmp(data, card, p->data_size) == 0);
-    // Neither accepts a card with one wrong bit
+    // Neither accepts a card with one wrong bit in a checked field
     for (uint16_t bit = 0; bit < mod->frame_bits; bit++) {
         lf_bit_set(frame, bit, !lf_bit_get(frame, bit));
         memset(data, 0xA5, sizeof(data));
-        assert(!p->decode(frame, data) && data[0] == 0xA5);
-        assert(!search_card(p, mod, frame, false, data) && !read_card(p, mod, frame, data));
+        if (free_bits != NULL && lf_bit_get(free_bits, bit)) {
+            assert(p->decode(frame, data) && memcmp(data, card, p->data_size) != 0);
+        } else {
+            assert(!p->decode(frame, data) && data[0] == 0xA5);
+            assert(!search_card(p, mod, frame, false, data) && !read_card(p, mod, frame, data));
+        }
         lf_bit_set(frame, bit, !lf_bit_get(frame, bit));
     }
 }
@@ -109,7 +116,7 @@ int main(void) {
             card[i] = random_byte();
         }
         assert(viking_t55xx_writer(card, blocks) == 3);
-        check(&viking, &mod, card, blocks);
+        check(&viking, &mod, card, blocks, NULL);
     }
     return 0;
 }
@@ -144,7 +151,7 @@ int main(void) {
             card[i] = random_byte() & 0x7F;
         }
         assert(pac_t55xx_writer(card, blocks) == 5);
-        check(&pac, &mod, card, blocks);
+        check(&pac, &mod, card, blocks, NULL);
     }
 
     // A '1' in place of the '0' in front of the card ID, with the right parity. A slot can't store it.
@@ -208,7 +215,98 @@ int main(void) {
         for (uint8_t i = 0; i < 4; i++) {
             blocks[1 + i] = lf_bits_get(card, i * 32, 32);
         }
-        check(&pyramid, &mod, card, blocks);
+        check(&pyramid, &mod, card, blocks, NULL);
+    }
+    return 0;
+}
+"""
+)
+
+INDALA = (
+    r"""
+#include <stdbool.h>
+#include <string.h>
+#include "protocols/indala.h"
+#include "reader/lf/lf_indala_psk.h"
+
+// The reader gets a whole capture, one ADC sample per carrier cycle. A PSK waveform has 8 ticks per cycle.
+static bool play(const protocol *p, void *codec, const uint8_t *levels, uint32_t ticks) {
+    static int16_t samples[INDALA_PSK_CAPTURE_SAMPLES];
+    indala_psk_result_t result;
+    for (uint32_t t = 0; t < INDALA_PSK_CAPTURE_SAMPLES; t++) {
+        samples[t] = levels[(8 * t + 4) % ticks] ? 3000 : 1000;
+    }
+    if (!indala_psk_decode(samples, INDALA_PSK_CAPTURE_SAMPLES, &result)) {
+        return false;
+    }
+    memcpy(p->get_data(codec), result.id, sizeof(result.id));
+    return true;
+}
+"""
+    + COMMON
+    + r"""
+int main(void) {
+    const lf_modulation_t mod = {
+        .modulation = LF_MODULATION_PSK, .coding = LF_PSK_1, .bit_cycles = 32, .sub_div_0 = 2, .frame_bits = 64,
+    };
+    // Bits 33 to 59, 62 and 63 hold the card's own data
+    static const uint8_t free_bits[LF_FRAME_MAX_BYTES] = {0, 0, 0, 0, 0x7F, 0xFF, 0xFF, 0xF3};
+    for (uint8_t round = 0; round < 50; round++) {
+        // The first card is FC 123, card 1337
+        uint8_t card[8] = {0xA0, 0x00, 0x00, 0x00, 0x8F, 0x49, 0xD2, 0xA1};
+        for (uint8_t i = 4; round > 0 && i < sizeof(card); i++) {
+            card[i] = (random_byte() & free_bits[i]) | (i == 4 ? 0x80 : 0);
+        }
+        uint32_t blocks[3];
+        assert(indala_t55xx_writer(card, blocks) == 3);
+        check(&indala, &mod, card, blocks, free_bits);
+    }
+    return 0;
+}
+"""
+)
+
+IDTECK = (
+    r"""
+#include <stdbool.h>
+#include <string.h>
+#include "protocols/idteck.h"
+#include "utils/lf_bits.h"
+
+// Takes the subcarrier's level at the start of each bit, 256 ticks apart, and looks for the preamble
+static bool play(const protocol *p, void *codec, const uint8_t *levels, uint32_t ticks) {
+    for (uint16_t start = 0; start < 2 * IDTECK_BIT_COUNT; start++) {
+        const bool inverted = start >= IDTECK_BIT_COUNT;
+        uint8_t frame[IDTECK_DATA_SIZE] = {0};
+        for (uint16_t i = 0; i < IDTECK_BIT_COUNT; i++) {
+            lf_bit_set(frame, i, levels[(start + i) * 256 % ticks] != inverted);
+        }
+        if (memcmp(frame, "IDTK", 4) == 0) {
+            memcpy(p->get_data(codec), frame, sizeof(frame));
+            return true;
+        }
+    }
+    return false;
+}
+"""
+    + COMMON
+    + r"""
+int main(void) {
+    const lf_modulation_t mod = {
+        .modulation = LF_MODULATION_PSK, .coding = LF_PSK_1, .bit_cycles = 32, .sub_div_0 = 2, .frame_bits = 64,
+    };
+    // The checksum and the card number
+    static const uint8_t free_bits[LF_FRAME_MAX_BYTES] = {0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF};
+    for (uint16_t round = 0; round < 500; round++) {
+        uint8_t card[8] = {'I', 'D', 'T', 'K'};
+        for (uint8_t i = 5; i < sizeof(card); i++) {
+            card[i] = random_byte();
+        }
+        // Every second card has the right checksum
+        card[4] = round % 2 ? random_byte() : (uint8_t)(card[5] + card[6] + card[7]);
+        uint32_t blocks[3];
+        assert(idteck_t55xx_writer(card, blocks) == 3);
+        check(&idteck, &mod, card, blocks, free_bits);
     }
     return 0;
 }
@@ -241,6 +339,24 @@ class TestDecode(unittest.TestCase):
                 "utils/fskdemod.c",
                 *SOURCES,
             ),
+            cflags=CFLAGS,
+        )
+
+    def test_indala(self):
+        compile_and_run(
+            INDALA,
+            sources=(
+                "protocols/indala.c",
+                "../../reader/lf/lf_indala_psk.c",
+                *SOURCES,
+            ),
+            cflags=CFLAGS,
+        )
+
+    def test_idteck(self):
+        compile_and_run(
+            IDTECK,
+            sources=("protocols/idteck.c", *SOURCES),
             cflags=CFLAGS,
         )
 
