@@ -219,9 +219,10 @@ class TestWatchnet(unittest.TestCase):
         for frame in ("0fe2be111128811111118d88", "1fe2be111128811111118d89"):
             with self.assertRaises(ValueError):
                 watchnet.from_frame(bytes.fromhex(frame))
+        # Only the length of this frame and of the last data below is wrong
         with self.assertRaises(ValueError):
-            watchnet.from_frame(bytes.fromhex("1fe2be111128811111118d8811"))
-        for data in (*INVALID_DATA, "37800190000013"):
+            watchnet.from_frame(bytes.fromhex("001fe2be111128811111118d88"))
+        for data in (*INVALID_DATA, "37800190000012"):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 watchnet.unpack(bytes.fromhex(data))
 
