@@ -41,6 +41,7 @@ static uint32_t greatest_common_divisor(uint32_t a, uint32_t b) {
 void lf_frame_check_start(lf_frame_check_t *c, const protocol *p) {
     memset(c, 0, sizeof(*c));
     c->p = p;
+    c->min_frames = 2;
 }
 
 void lf_frame_check_break(lf_frame_check_t *c, uint8_t stream) {
@@ -119,7 +120,7 @@ bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *
     // distances have no common divisor.
     for (uint8_t i = 0; i < LF_FRAME_STREAMS; i++) {
         lf_frame_stream_t *first = &c->stream[i];
-        if (repeats_between(c, first, card) == 1) {
+        if (repeats_between(c, first, card) == 1 && first->candidate_frames + 1 >= c->min_frames) {
             if (!c->p->three_frames || first->confirmed) {
                 memcpy(data, card, c->p->data_size);
                 return true;
@@ -143,11 +144,16 @@ bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *
     // distance that fits.
     if (!s->has_candidate || memcmp(s->candidate, card, c->p->data_size) == 0 ||
             c->cycles - s->candidate_cycles > CANDIDATE_FRAMES * frame_cycles(&c->p->mod)) {
-        s->candidate_repeats = (uint16_t)repeats_between(c, s, card);
+        const uint32_t repeats = repeats_between(c, s, card);
+        s->candidate_frames = repeats == 0 ? 1 : s->candidate_frames < UINT8_MAX ? s->candidate_frames + 1 : UINT8_MAX;
+        s->candidate_repeats = (uint16_t)repeats;
         memcpy(s->candidate, card, c->p->data_size);
         s->candidate_cycles = c->cycles;
         s->has_candidate = true;
         s->confirmed = false;
+    } else {
+        // The candidate now needs min_frames - 1 more frames without another card between them
+        s->candidate_frames = 1;
     }
     return false;
 }

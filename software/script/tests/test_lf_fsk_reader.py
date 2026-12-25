@@ -417,7 +417,11 @@ class TestLfFskReader(unittest.TestCase):
     def test_read_loop(self):
         compile_and_run(
             READ_LOOP,
-            sources=(*FSK_SOURCES, READER + "lf_fsk_data.c"),
+            sources=(
+                *FSK_SOURCES,
+                READER + "lf_adc_stream.c",
+                READER + "lf_fsk_data.c",
+            ),
             cflags=LOOP_CFLAGS,
             headers=LOOP_HEADERS,
         )
