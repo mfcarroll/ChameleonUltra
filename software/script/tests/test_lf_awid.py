@@ -34,7 +34,7 @@ VECTORS = (
 OTHER_CARDS = (
     ("1a0000000000000000", "011d81111111111111111111"),
     ("3a80000000a9696940", "012db11111111114b2744d8b"),
-    ("249a5a5a5a50000000", "012222b2744d8bb241111111"),
+    ("249e5a5a5a50000000", "012222e2744d8bb241111111"),
 )
 INVALID_DATA = (
     "19" + "00" * 8,  # 25 bits is too short
@@ -227,9 +227,11 @@ class TestAwid(unittest.TestCase):
         self.assertIsNone(card.parity_ok)
         card = awid.unpack(bytes.fromhex(OTHER_CARDS[2][0]))
         self.assertEqual((36, 1204, 185042), (card.length, card.facility, card.card))
+        card = awid.unpack(bytes.fromhex("254000000000000000"))
+        self.assertEqual((37, 4096, 0), (card.length, card.facility, card.card))
 
     def test_client_refuses(self):
-        for args in ((37, 1, 1), (26, 256, 1), (26, 1, 65536), (26, -1, 1)):
+        for args in ((36, 1, 1), (37, 1, 1), (26, 256, 1), (26, 1, 65536), (26, -1, 1)):
             with self.assertRaises(ValueError):
                 awid.pack(*args)
         for frame in ("011d87dd148e28111111111", "001d87dd148e281111111111"):
