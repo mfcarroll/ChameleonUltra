@@ -483,8 +483,8 @@ bool is_lf_field_exists(void) {
  *
  * This function is called from interrupt context so it is very important
  * to return quickly. Don't put busy loops or any other CPU intensive actions here.
- * The one exception is a slot that plays trimmed: lf_emu_trim_on_field() takes about 9 ms, and play_burst() about 1 ms
- * for a PSK card.
+ * The exceptions are a slot that plays trimmed, whose lf_emu_trim_on_field() takes about 9 ms and whose play_burst() or
+ * play_loop() about 1 ms, and a slot with LF_EMU_LATE_START, which waits for up to 2.1 ms.
  * It is also not allowed to call soft device functions from it (if LPCOMP IRQ
  * priority is set to APP_IRQ_PRIORITY_HIGH).
  */
@@ -517,6 +517,10 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
     lf_emu_plan_t plan;
     if (lf_emu_trim_on_field(&plan)) {
         render_trim(&plan);
+    }
+    const uint16_t wait_us = lf_emu_trim_start_wait_us();
+    if (wait_us > 0) {
+        bsp_delay_us(wait_us);
     }
     // LPCOMP reads the field line as "present" while the PWM owns LF_MOD, even without a field. The field check runs in
     // pwm_handler() once the PWM has stopped, and the field watch decides when to stop it.

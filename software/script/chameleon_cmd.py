@@ -1111,7 +1111,8 @@ class ChameleonCMD:
 
         :param mode: 0 the type's default, 1 stock, 2 trim, 3 drive. The firmware refuses 4 (auto) as not implemented, and
             a ChameleonLite refuses 3 too
-        :param flags: bit 0 says that learned_ppm holds a measured value
+        :param flags: bit 0 says that learned_ppm holds a measured value. Bit 1 starts the first frame 2.1 ms after the
+            field, as a T5577 does
         :param learned_ppm: the reader's carrier frequency against this unit's clock
         :return: (mode, flags, learned_ppm)
         """

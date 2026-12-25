@@ -75,6 +75,19 @@ class TestLfEmuCli(unittest.TestCase):
         self.assertIn("drive", self.options(["-s", "8", "-m", "drive"], device))
         self.assertEqual(struct.pack("!BBh", 3, 0, 0), device.options)
 
+    def test_start(self):
+        device = FakeDevice((2, 1, -108))
+        text = self.options(["-s", "8", "--start", "t5577"], device)
+        self.assertEqual(struct.pack("!BBh", 2, 3, -108), device.options)
+        self.assertIn("2.1 ms after the field", text)
+        # Forgetting the reader keeps the start, and the start keeps the reader
+        self.options(["-s", "8", "--forget"], device)
+        self.assertEqual(struct.pack("!BBh", 2, 2, 0), device.options)
+        device = FakeDevice((3, 3, -108))
+        text = self.options(["-s", "8", "--start", "now"], device)
+        self.assertEqual(struct.pack("!BBh", 3, 1, -108), device.options)
+        self.assertNotIn("2.1 ms", text)
+
     def test_forget_keeps_the_mode(self):
         device = FakeDevice((2, 1, -108))
         text = self.options(["-s", "8", "--forget"], device)

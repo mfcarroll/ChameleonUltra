@@ -62,11 +62,11 @@ int main(void) {
     lf_emu_options_save();
     assert(writes == 0);
 
-    assert(lf_emu_options_set(7, (lf_emu_slot_options_t) {LF_EMU_MODE_TRIM, LF_EMU_LEARNED_VALID, -120}));
+    assert(lf_emu_options_set(7, (lf_emu_slot_options_t) {LF_EMU_MODE_TRIM, LF_EMU_LEARNED_VALID | LF_EMU_LATE_START, -120}));
     assert(lf_emu_options_set(0, (lf_emu_slot_options_t) {LF_EMU_MODE_AUTO, 0, 0}));
     assert(!lf_emu_options_set(8, (lf_emu_slot_options_t) {0}));
     assert(!lf_emu_options_set(1, (lf_emu_slot_options_t) {5, 0, 0}));
-    assert(!lf_emu_options_set(1, (lf_emu_slot_options_t) {0, 2, 0}));
+    assert(!lf_emu_options_set(1, (lf_emu_slot_options_t) {0, 4, 0}));
 #if defined(PROJECT_CHAMELEON_LITE)
     assert(!lf_emu_options_set(1, (lf_emu_slot_options_t) {LF_EMU_MODE_DRIVE, 0, 0}));
 #else
@@ -85,7 +85,7 @@ int main(void) {
     assert(writes == 2);
 
     lf_emu_options_load();
-    expect(7, LF_EMU_MODE_TRIM, LF_EMU_LEARNED_VALID, -120);
+    expect(7, LF_EMU_MODE_TRIM, LF_EMU_LEARNED_VALID | LF_EMU_LATE_START, -120);
     expect(0, LF_EMU_MODE_AUTO, 0, 0);
     expect(1, LF_EMU_MODE_DEFAULT, 0, 0);
 

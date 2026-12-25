@@ -44,6 +44,13 @@
 // from 56 to 72, and at 32 and 96 it is weakest.
 #define DRIVE_OFFSET (64u)
 
+// LF_EMU_LATE_START, from the time the field interrupt runs. That is about 0.1 ms after the field comes on, and a T5577
+// starts 2.2 ms after it.
+#define LATE_START_US (2100u)
+// What the measurements take of that time. A long look takes more than all of it.
+#define CHECK_US (1600u)
+#define CREST_US (1000u)
+
 typedef struct {
     float ppm;
     float weight;  // 0: no estimate
@@ -58,6 +65,8 @@ static struct {
     bool heard;        // a measurement in this field gave the reader
     bool late_phase;   // of the last burst. It alternates across fields too
     bool settled;      // no more looks in this field
+    bool late_start;   // LF_EMU_LATE_START
+    uint16_t measured_us;  // at the field's start
     uint16_t bursts;   // in this field
     uint8_t agreed;    // strong looks in `known` since the load, up to CONFIRMED_LOOKS
     estimate_t known;  // from strong looks, in this field and before, or the stored value
@@ -105,6 +114,7 @@ static void set_trim(const estimate_t *e) {
 static void look(void) {
     lf_carrier_result_t r;
     m_trim.status.looks++;
+    m_trim.measured_us = LATE_START_US;
     if (!lf_carrier_look(&r) || r.status != LF_CARRIER_OK) {
         m_trim.status.refused++;
         return;
@@ -154,7 +164,9 @@ bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t 
     memset(&m_trim, 0, sizeof(m_trim));
     m_trim.slot = slot;
     m_trim.status.mode = LF_EMU_MODE_STOCK;
-    const uint8_t mode = lf_emu_options_get(slot).mode;
+    const lf_emu_slot_options_t options = lf_emu_options_get(slot);
+    const uint8_t mode = options.mode;
+    m_trim.late_start = (options.flags & LF_EMU_LATE_START) || (mode == LF_EMU_MODE_DEFAULT && (emu_flags & LF_EMU_LATE));
     if (mode != LF_EMU_MODE_DEFAULT) {
         emu_flags = mode == LF_EMU_MODE_TRIM ? LF_EMU_TRIM : mode == LF_EMU_MODE_DRIVE ? LF_EMU_DRIVE : 0;
     }
@@ -201,6 +213,7 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     m_trim.bursts = 0;
     m_trim.heard = false;
     m_trim.settled = false;
+    m_trim.measured_us = 0;
     m_trim.weak = (estimate_t) {0};
     set_trim(&m_trim.known);
 
@@ -212,6 +225,7 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
         m_trim.status.checks++;
         // If the check can't run, a look can't either, and the known reader is the best guess
         const bool ran = lf_carrier_check(m_trim.status.trim_ppm10, &differs);
+        m_trim.measured_us = ran ? CHECK_US : 0;
         if (ran && differs) {
             m_trim.status.differed++;
             look();
@@ -224,6 +238,11 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     }
     plan->trim_ppm10 = m_trim.status.trim_ppm10;
     return plan->trim_ppm10 != rendered;
+}
+
+uint16_t lf_emu_trim_start_wait_us(void) {
+    const uint16_t taken = m_trim.measured_us + (lf_emu_trim_drives() || lf_emu_trim_phased() ? CREST_US : 0);
+    return m_trim.late_start && taken < LATE_START_US ? LATE_START_US - taken : 0;
 }
 
 bool lf_emu_trim_on_burst(uint8_t *offset) {

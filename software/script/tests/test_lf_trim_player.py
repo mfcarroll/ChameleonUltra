@@ -52,6 +52,9 @@ static void lf_play(void) { assert(!pwm_on); pwm_on = true; note("play"); }
 static void lf_field_lost(void) { m_is_lf_emulating = false; note("lost"); }
 
 void lf_emu_trim_on_field_lost(void) { note("on_field_lost"); }
+static uint16_t wait_us;
+uint16_t lf_emu_trim_start_wait_us(void) { return wait_us; }
+static void bsp_delay_us(int us) { assert(!pwm_on && us == wait_us && us > 0); note("wait"); }
 // Neither the measurement nor the render may run while the PWM plays
 bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     assert(!pwm_on && m_is_lf_emulating);
@@ -115,6 +118,15 @@ int main(void) {
         expect("no_mod release drain check lost ");
         field = true;
     }
+    // The late start comes after the render, and only at a field's start
+    m_is_lf_emulating = pwm_on = false;
+    wait_us = 500;
+    lpcomp_event_handler(NRF_LPCOMP_EVENT_UP);
+    expect("lpcomp_off on_field render1 wait play ");
+    burst_ends();
+    expect("no_mod release drain check on_burst_end render2 play ");
+    m_is_lf_emulating = pwm_on = false;
+    wait_us = 0;
     // With the watch, LPCOMP goes off again after the check. If the watch saw no field and the check finds one, the
     // reader has started again. The third time in a row, the watch isn't trusted any more.
     mode = WATCH_BURST;

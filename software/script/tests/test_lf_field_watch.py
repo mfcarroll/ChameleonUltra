@@ -440,6 +440,26 @@ static void load(uint8_t mode, uint8_t modulation, int64_t us, uint32_t repeats)
     assert(lf_emu_options_set(SLOT, (lf_emu_slot_options_t) {mode, 0, 0}));
     assert(lf_emu_trim_on_load(SLOT, 0, &mod, &plan) == (mode >= LF_EMU_MODE_TRIM));
 }
+static void late_start(void) {
+    // A T5577's start, in stock and with a known reader
+    static const uint8_t modes[] = {LF_EMU_MODE_STOCK, LF_EMU_MODE_TRIM, LF_EMU_MODE_DRIVE};
+    static lf_modulation_t mod = {.modulation = LF_MODULATION_FSK};
+    lf_emu_plan_t plan;
+    load(LF_EMU_MODE_STOCK, LF_MODULATION_FSK, 38400, 0);
+    for (int i = 0; i < 3; i++) {
+        assert(lf_emu_options_set(SLOT, (lf_emu_slot_options_t) {modes[i], LF_EMU_LEARNED_VALID | LF_EMU_LATE_START, -109}));
+        lf_emu_trim_on_load(SLOT, 0, &mod, &plan);
+        begin();
+        reader(1000, 12000);
+        reader(100000, 0);
+        run(3000000);
+        int64_t start = INT64_MAX;
+        for (int k = 0; k < note_count && start == INT64_MAX; k++) {
+            if (strchr("BLl", notes[k].what) != NULL) start = notes[k].at;
+        }
+        assert(start - 1000 >= 2100 && start - 1000 <= 2700);
+    }
+}
 static int count(char what, int64_t from, int64_t to) {
     int n = 0;
     for (int i = 0; i < note_count; i++) n += notes[i].what == what && notes[i].at >= from && notes[i].at < to;
@@ -772,6 +792,7 @@ int main(void) {
     }
     fsk();
     drive();
+    late_start();
     weak();
     busy();
     sense_off();

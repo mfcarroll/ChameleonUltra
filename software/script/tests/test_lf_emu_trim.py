@@ -402,6 +402,48 @@ int main(void) {
         assert(learned(&ppm) && ppm == 2068);
     }
 
+    // The late start. The wait makes up what the measurements leave of 2.1 ms.
+    static const struct {
+        uint8_t mode, flags, emu_flags;
+        const lf_modulation_t *mod;
+        bool known;
+        uint16_t wait;
+    } starts[] = {
+        {LF_EMU_MODE_STOCK, 0, 0, &FSK, false, 0},
+        {LF_EMU_MODE_STOCK, 0, LF_EMU_LATE, &FSK, false, 0},  // the slot's mode wins over the type's flags
+        {LF_EMU_MODE_STOCK, LF_EMU_LATE_START, 0, &FSK, false, 2100},
+        {LF_EMU_MODE_STOCK, LF_EMU_LATE_START, 0, &PSK, false, 2100},
+        {LF_EMU_MODE_DEFAULT, LF_EMU_LATE_START, 0, &ASK, false, 2100},
+        {LF_EMU_MODE_DEFAULT, 0, LF_EMU_LATE, &FSK, false, 2100},
+        {LF_EMU_MODE_DEFAULT, 0, 0, &FSK, false, 0},
+        {LF_EMU_MODE_TRIM, 0, 0, &FSK, true, 0},
+        {LF_EMU_MODE_TRIM, LF_EMU_LATE_START, 0, &FSK, true, 500},  // after the short check
+        {LF_EMU_MODE_TRIM, LF_EMU_LATE_START, 0, &FSK, false, 0},   // after a look
+        {LF_EMU_MODE_TRIM, LF_EMU_LATE_START, 0, &PSK, true, 0},
+        {DRIVES ? LF_EMU_MODE_DRIVE : LF_EMU_MODE_TRIM, LF_EMU_LATE_START, 0, &FSK, true, DRIVES ? 0 : 500},
+    };
+    for (size_t i = 0; i < sizeof(starts) / sizeof(starts[0]); i++) {
+        reset(starts[i].mode, false, 0, &FSK);
+        const uint8_t flags = starts[i].flags | (starts[i].known ? LF_EMU_LEARNED_VALID : 0);
+        assert(lf_emu_options_set(SLOT, (lf_emu_slot_options_t) {starts[i].mode, flags, starts[i].known ? 36 : 0}));
+        load(starts[i].emu_flags, starts[i].mod);
+        reader = 36;
+        for (int f = 0; f < 2; f++) {
+            field_on();
+            assert(f > 0 || lf_emu_trim_start_wait_us() == starts[i].wait);
+            lf_emu_trim_on_field_lost();
+        }
+        // What the field teaches doesn't change the flag
+        assert((lf_emu_options_get(SLOT).flags & LF_EMU_LATE_START) == (starts[i].flags & LF_EMU_LATE_START));
+    }
+    // The check can't run, so it takes no time
+    reset(LF_EMU_MODE_TRIM, true, 36, &FSK);
+    assert(lf_emu_options_set(SLOT, (lf_emu_slot_options_t) {LF_EMU_MODE_TRIM, 3, 36}));
+    load(0, &FSK);
+    adc_free = false;
+    field_on();
+    assert(lf_emu_trim_start_wait_us() == 2100);
+
     // The limits of the range fit the record
     reset(LF_EMU_MODE_TRIM, false, 0, &PSK);
     field(-32000, 500);

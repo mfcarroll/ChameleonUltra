@@ -12696,6 +12696,12 @@ class LFEmuOptions(SlotIndexArgsUnit):
             "drive the antenna (ChameleonUltra only)",
         )
         parser.add_argument(
+            "--start",
+            choices=("now", "t5577"),
+            help="When the card starts in a new field. now: at once. t5577: after 2.1 ms, as a T5577 card does. Try it "
+            "with a reader that turns its field on only for short times",
+        )
+        parser.add_argument(
             "--forget",
             action="store_true",
             help="Forget the reader's frequency that the slot has learned",
@@ -12709,11 +12715,14 @@ class LFEmuOptions(SlotIndexArgsUnit):
             else SlotNumber.from_fw(self.cmd.get_active_slot())
         )
         mode, flags, learned_ppm = self.cmd.lf_emu_options(slot)
-        if args.mode is not None or args.forget:
+        if args.mode is not None or args.start is not None or args.forget:
             if args.mode is not None:
                 mode = self.MODES.index(args.mode)
+            if args.start is not None:
+                flags = flags & ~2 | (2 if args.start == "t5577" else 0)
             if args.forget:
-                flags = learned_ppm = 0
+                flags &= ~1
+                learned_ppm = 0
             mode, flags, learned_ppm = self.cmd.lf_emu_options(
                 slot, mode, flags, learned_ppm
             )
@@ -12721,6 +12730,8 @@ class LFEmuOptions(SlotIndexArgsUnit):
         print(f" - Slot {slot.value}, LF")
         print(f"   {'Mode:':16}{color_string((CG, self.MODES[mode]))}")
         print(f"   {'Learned reader:':16}{learned}")
+        if flags & 2:
+            print(f"   {'Start:':16}2.1 ms after the field, as a T5577 card")
 
 
 @lf_emu.command("status")

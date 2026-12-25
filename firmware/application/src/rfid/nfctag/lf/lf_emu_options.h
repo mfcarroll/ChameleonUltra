@@ -16,10 +16,13 @@ typedef enum {
 
 // learned_ppm holds a measured value
 #define LF_EMU_LEARNED_VALID (0x01)
+// The first frame starts about 2.1 ms after the field, as a T5577's. A reader that starts to listen after its field comes
+// on can miss an earlier frame, and in a short field there may not be a second one.
+#define LF_EMU_LATE_START (0x02)
 
 typedef struct {
     uint8_t mode;         // lf_emu_mode_t
-    uint8_t flags;        // LF_EMU_LEARNED_VALID
+    uint8_t flags;        // LF_EMU_LEARNED_VALID, LF_EMU_LATE_START
     int16_t learned_ppm;  // the reader's carrier against this unit's clock
 } lf_emu_slot_options_t;
 

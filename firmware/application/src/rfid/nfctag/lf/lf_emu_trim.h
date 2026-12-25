@@ -38,6 +38,8 @@ bool lf_emu_trim_phased(void);
 bool lf_emu_trim_drives(void);
 // Before a field's first burst. Returns true if the player must render *plan first.
 bool lf_emu_trim_on_field(lf_emu_plan_t *plan);
+// Before a field's first burst, after the render: how long the player must wait for LF_EMU_LATE_START
+uint16_t lf_emu_trim_start_wait_us(void);
 // Before every burst or loop, after the render. If it returns true, the player must start it with
 // lf_carrier_start_burst() and *offset.
 bool lf_emu_trim_on_burst(uint8_t *offset);
