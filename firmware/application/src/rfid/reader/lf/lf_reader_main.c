@@ -325,7 +325,8 @@ uint8_t scan_lf_protocol(const protocol *p, uint8_t *data) {
     } else if (p->mod.modulation == LF_MODULATION_FSK) {
         found = lf_fsk_read(p, data, timeout_ms);
     } else if (lf_psk_demod_supports(p)) {
-        found = lf_psk_read(p, data, 2 * timeout_ms);
+        const uint32_t psk_ms = LF_PSK_CHOICES * timeout_ms;
+        found = lf_psk_read(p, data, psk_ms < LF_PSK_TIMEOUT_MAX_MS ? psk_ms : LF_PSK_TIMEOUT_MAX_MS);
     } else {
         return STATUS_NOT_IMPLEMENTED;
     }

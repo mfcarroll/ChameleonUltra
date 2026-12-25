@@ -180,14 +180,15 @@ static bool lf_fsk_read(const protocol *p, uint8_t *data, uint32_t timeout_ms) {
     assert(p->mod.modulation == LF_MODULATION_FSK);
     return lf_ask_read(p, data, timeout_ms);
 }
+#define LF_PSK_CHOICES 3
+#define LF_PSK_TIMEOUT_MAX_MS 4500
 static bool psk_supported;
 static bool lf_psk_demod_supports(const protocol *p) {
     return psk_supported && p->mod.modulation == LF_MODULATION_PSK;
 }
 static bool lf_psk_read(const protocol *p, uint8_t *data, uint32_t timeout_ms) {
-    // Time for two choices of the sample point
-    assert(timeout_ms == 1200);
-    return lf_ask_read(p, data, timeout_ms / 2);
+    assert(timeout_ms == LF_PSK_CHOICES * 600);
+    return lf_ask_read(p, data, 600);
 }
 """
 

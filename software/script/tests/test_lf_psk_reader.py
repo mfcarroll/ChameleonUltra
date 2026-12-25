@@ -359,19 +359,22 @@ int main(void) {
         const uint32_t bits_ms = 64 * p.mod.bit_cycles / 125;
         tag = &a;
         // Every phase between the tag's subcarrier and the sample points. The read takes the time for the four points
-        // twice, the bit boundary and at most four frames, in whole batches.
+        // twice, and twice the bit boundary and at most four frames, in whole batches.
         for (uint32_t i = 0; i < 32; i++) {
             capture = (capture_t) {random_below(cycles) + i / 16.0, 0, 0, 500, 50, 0};
             memset(data, 0, sizeof(data));
             const uint32_t ms = scan_tag(&p, data);
             assert(ms != 0 && memcmp(data, card, p.data_size) == 0);
-            assert(ms < 2 * 80 + bits_ms + 4 * frame_ms + 2 * 17);
+            assert(ms < 2 * (80 + bits_ms + 4 * frame_ms + 2 * 17));
             reads++;
         }
         // A batch that the loop is late for, while it measures the points or after that. The card still comes.
         for (late_batch = 1; late_batch < 9; late_batch++) {
             assert(scan_tag(&p, data) && memcmp(data, card, p.data_size) == 0);
         }
+        // Every second batch lost: a card needs more than one batch in a row
+        late_batch = UINT32_MAX;
+        assert(!scan_tag(&p, data));
         late_batch = 0;
         // One batch in ten is followed by a sample that the ADC misses. The phases after it are inverted. A frame that is
         // many batches long rarely arrives whole, so this leaves those types out.
@@ -394,7 +397,7 @@ int main(void) {
         tag_from = 0;
         // No tag. The read uses all of its time.
         tag = NULL;
-        assert(!scan_tag(&p, data) && timer.time > 2 * lf_frame_timeout_ms(&p, 500));
+        assert(!scan_tag(&p, data) && timer.time > 1500 && timer.time < 4600);
         free(a.value);
     }
     printf("read loop: %u reads\n", reads);
@@ -444,6 +447,41 @@ int main(void) {
             reads++;
         }
     }
+    // Another card each time the reader chooses a point: no two choices in a row give the same one
+    memset(weak_tag, 0, sizeof(weak_tag));
+    tag_from = 0;
+    turns[0] = &a;
+    turns[1] = &weak;
+    assert(!scan_tag(&p, data) && starts > 10);
+    turns[0] = NULL;
+    tag = &a;
+
+    // A short visit. Only the first point is strong, and each of the others shows a wrong card of its own.
+    uint32_t short_reads = 0;
+    antenna_t wrong_tag[3];
+    for (size_t i = 0; i < COUNT(wrong_tag); i++) {
+        random_card(wrong, p.data_size);
+        wrong_tag[i] = antenna_from_card(&p, wrong);
+        for (uint32_t k = 0; k < wrong_tag[i].count; k++) {
+            wrong_tag[i].value[k] *= 0.5f;
+        }
+        weak_tag[1 + i] = &wrong_tag[i];
+    }
+    weak_tag[0] = NULL;
+    for (uint32_t i = 0; i < 400; i++) {
+        tag_from = random_below(60000);
+        tag_until = tag_from + (100 + i % 41 * 10) * 125;
+        capture.start = 1 + random_below(a.count / STEPS) + 0.9 - 24 / 128.0;
+        if (scan_tag(&p, data)) {
+            assert(memcmp(data, card, p.data_size) == 0);
+            short_reads++;
+        }
+    }
+    for (size_t i = 0; i < COUNT(wrong_tag); i++) {
+        free(wrong_tag[i].value);
+    }
+    printf("short visits: %u right of 400, 0 wrong\n", short_reads);
+    assert(short_reads > 0);
     printf("weak points: %u right of %u, 0 wrong\n", right, reads);
     free(a.value);
     free(weak.value);

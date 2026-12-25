@@ -35,11 +35,13 @@ static void start_at(lf_adc_stream_t *stream, const protocol *p, uint8_t point) 
     lf_adc_stream_start(stream);
 }
 
-// Measures how strong the card is at every point. Returns false if the time ends first.
-static bool measure_points(lf_adc_stream_t *stream, const protocol *p, autotimer *timer, uint32_t end_ms,
-                           uint32_t *strength) {
+// Finds the point where the card is strongest. Returns false if the time ends first.
+static bool choose_point(lf_adc_stream_t *stream, const protocol *p, autotimer *timer, uint32_t end_ms,
+                         uint8_t *point) {
     const lf_psk_demod_t *demod = stream->demod;
     uint8_t unused[LF_PROTOCOL_DATA_MAX];
+    uint32_t best_strength = 0;
+    *point = 0;
     for (uint8_t i = 0; i < POINT_COUNT; i++) {
         start_at(stream, p, i);
         // A lost batch sets demod->samples back to 0
@@ -50,7 +52,11 @@ static bool measure_points(lf_adc_stream_t *stream, const protocol *p, autotimer
             bsp_wdt_feed();
             lf_adc_stream_poll(stream, unused);
         }
-        strength[i] = lf_psk_demod_strength(demod);
+        const uint32_t strength = lf_psk_demod_strength(demod);
+        if (strength > best_strength) {
+            best_strength = strength;
+            *point = i;
+        }
     }
     return true;
 }
@@ -65,41 +71,26 @@ bool lf_psk_read(const protocol *p, uint8_t *data, uint32_t timeout_ms) {
     start_lf_125khz_radio();
     bsp_delay_ms(FIELD_START_MS);
 
-    bool have_card = false;
     bool found = false;
-    uint8_t point = 0;
     bool have_last = false;
     uint8_t last[LF_PROTOCOL_DATA_MAX];
-    uint32_t strength[POINT_COUNT];
+    uint8_t point;
     autotimer *timer = bsp_obtain_timer(0);
-    // At a weak point, every frame can decode to the same wrong card, so equal frames prove nothing there. A point may be
-    // weak because the card came after it was chosen. So measure again with the card present, and accept the card only
-    // if one of these is true:
-    // - Its point is still about as strong as the best one.
-    // - The next choice of a point gives the same card. A card with its own clock needs this, because its strongest point
-    //   keeps moving.
-    while (!found && measure_points(&stream, p, timer, timeout_ms, strength)) {
-        uint8_t best = 0;
-        for (uint8_t i = 1; i < POINT_COUNT; i++) {
-            best = strength[i] > strength[best] ? i : best;
-        }
-        if (have_card && strength[point] >= strength[best] / 4 * 3) {
-            found = true;
-            break;
-        }
-        // If no card comes in half the time, measure again, because the card may have moved
-        have_card = false;
-        point = best;
+    // At a weak point, every frame can decode to the same wrong card, so equal frames prove nothing there. A point can
+    // be weak because the card came after it was chosen. So choose a point again after each card, and accept a card
+    // only if two choices in a row give it.
+    while (!found && choose_point(&stream, p, timer, timeout_ms, &point)) {
         start_at(&stream, p, point);
-        const uint32_t read_end_ms = timer->time + timeout_ms / 2;
+        const uint32_t read_end_ms = timer->time + timeout_ms / LF_PSK_CHOICES;
+        bool have_card = false;
         while (!have_card && NO_TIMEOUT_1MS(timer, read_end_ms) && NO_TIMEOUT_1MS(timer, timeout_ms)) {
             bsp_wdt_feed();
             have_card = lf_adc_stream_poll(&stream, data);
         }
+        found = have_card && have_last && memcmp(data, last, p->data_size) == 0;
+        have_last = have_card;
         if (have_card) {
-            found = have_last && memcmp(data, last, p->data_size) == 0;
             memcpy(last, data, p->data_size);
-            have_last = true;
         }
     }
 

@@ -109,11 +109,14 @@ static uint32_t now;
 
 static const antenna_t *tag;  // NULL: no tag
 static const antenna_t *weak_tag[4];  // what the points 24, 56, 88 and 120 show instead of the tag, if set
+static const antenna_t *turns[2];     // if set, these tags take turns, one for each choice of a point
+static uint32_t starts;
 static float no_tag[STEPS];
 static const antenna_t none = {no_tag, STEPS};
 static uint32_t tag_from;     // the tag starts in this cycle
+static uint32_t tag_until;    // and leaves in this one. 0: it stays
 static capture_t capture;     // its sample point has no effect here
-static uint32_t late_batch;   // the read loop misses the batch with this number. 0: none
+static uint32_t late_batch;   // the read loop misses the batch with this number. 0: none, UINT32_MAX: every second one
 static uint32_t batches;
 static uint32_t lost_sample;  // one in so many batches is followed by a sample that the ADC misses. 0: none
 
@@ -122,6 +125,10 @@ void lf_125khz_radio_saadc_phase_set(uint8_t ticks) {
     // The setting only applies when the ADC starts
     assert(callback == NULL && ticks < 128);
     point = ticks;
+    // Four starts to choose a point, and one to read at it
+    if (turns[0] != NULL && ticks != 0) {
+        tag = turns[starts++ / 5 % 2];
+    }
 }
 void lf_125khz_radio_saadc_enable(lf_adc_callback_t cb) {
     assert(field_on && callback == NULL);
@@ -137,7 +144,7 @@ static void play_batch(void) {
     capture.point = point / 128.0;
     const antenna_t *shown = point >= 24 && weak_tag[(point - 24) / 32] != NULL ? weak_tag[(point - 24) / 32] : tag;
     for (uint32_t i = 0; i < BATCH; i++, now++) {
-        const bool present = tag != NULL && now >= tag_from;
+        const bool present = tag != NULL && now >= tag_from && (tag_until == 0 || now < tag_until);
         buffer[i] = (nrf_saadc_value_t)sample_antenna(present ? shown : &none, &capture, now);
     }
     if (lost_sample != 0 && random_below(lost_sample) == 0) {
@@ -151,7 +158,7 @@ static void play_batch(void) {
 void bsp_wdt_feed(void) {
     assert(field_on && callback != NULL);
     play_batch();
-    if (late_batch != 0 && batches == late_batch) {
+    if (late_batch == UINT32_MAX || (late_batch != 0 && batches == late_batch)) {
         play_batch();
     }
     timer.time = now / 125;
@@ -161,7 +168,9 @@ void bsp_wdt_feed(void) {
 static uint32_t scan_tag(const protocol *p, uint8_t *data) {
     now = 0;
     batches = 0;
-    const bool found = lf_psk_read(p, data, 2 * lf_frame_timeout_ms(p, 500));
+    starts = 0;
+    const uint32_t ms = LF_PSK_CHOICES * lf_frame_timeout_ms(p, 500);
+    const bool found = lf_psk_read(p, data, ms < LF_PSK_TIMEOUT_MAX_MS ? ms : LF_PSK_TIMEOUT_MAX_MS);
     assert(!field_on && callback == NULL && point == 0);
     return found ? timer.time : 0;
 }

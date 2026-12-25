@@ -33,8 +33,12 @@ bool indala_read(uint8_t *data, uint32_t timeout_ms);
 bool lf_ask_read(const protocol *p, uint8_t *data, uint32_t timeout_ms);
 // Reads an FSK card of a thin codec
 bool lf_fsk_read(const protocol *p, uint8_t *data, uint32_t timeout_ms);
-// Reads a PSK card of a thin codec that lf_psk_demod_supports() accepts. It looks for its ADC sample point at least twice
-// if it finds no card, so timeout_ms should be enough for two reads. data can change even if it returns false.
+// A PSK read chooses its ADC sample point up to this many times
+#define LF_PSK_CHOICES (3)
+// The client waits 5 s for a scan
+#define LF_PSK_TIMEOUT_MAX_MS (4500)
+// Reads a PSK card of a thin codec that lf_psk_demod_supports() accepts. Two choices in a row must give the same
+// card, and each choice gets a part of timeout_ms. data can change even if it returns false.
 bool lf_psk_read(const protocol *p, uint8_t *data, uint32_t timeout_ms);
 
 bool raw_read_to_buffer(uint8_t *data, size_t maxlen, uint32_t timeout_ms, size_t *outlen);
