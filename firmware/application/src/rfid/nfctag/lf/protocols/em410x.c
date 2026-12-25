@@ -10,6 +10,7 @@
 #include "protocols.h"
 #include "t55xx.h"
 #include "tag_base_type.h"
+#include "utils/lf_bits.h"
 #include "utils/manchester.h"
 
 #define EM_BITS_PER_ROW_COUNT (EM_COLUMN_COUNT + 1)
@@ -305,6 +306,22 @@ static bool em410x_encode(const uint8_t *data, uint8_t *frame) {
     return true;
 }
 
+static bool em410x_decode(const uint8_t *frame, uint8_t *data) {
+    uint8_t uid[EM_DATA_SIZE_BASE] = {0};
+    for (uint8_t i = 0; i < EM_ROW_COUNT; i++) {
+        // The header is 9 bits, and each row ends with a parity bit
+        lf_bits_set(uid, i * 4, 4, lf_bits_get(frame, 9 + i * 5, 4));
+    }
+    // Building the frame again checks the header, the parity bits and the stop bit
+    uint8_t expected[EM_RAW_SIZE / 8];
+    em410x_encode(uid, expected);
+    if (memcmp(frame, expected, sizeof(expected)) != 0) {
+        return false;
+    }
+    memcpy(data, uid, sizeof(uid));
+    return true;
+}
+
 // The EM410x frame, then 8 bytes as they are
 static bool em410x_electra_encode(const uint8_t *data, uint8_t *frame) {
     em410x_encode(data, frame);
@@ -323,7 +340,8 @@ static const uint8_t em410x_factory_data[EM_DATA_SIZE_MAX] = {0xDE, 0xAD, 0xBE, 
         .frame_bits = (bits),             \
     }
 
-// What a slot emulates: EM410x at RF/64. The reader reports the rate it found, so it uses the entries below.
+// What a slot emulates at RF/64. The reader reports the rate it found, so it uses the entries below. A slot can also
+// emulate em410x_32 and em410x_16.
 const protocol em410x = {
     .tag_type = TAG_TYPE_EM410X,
     .data_size = EM_DATA_SIZE_BASE,
@@ -370,6 +388,10 @@ const protocol em410x_32 = {
     .alloc = (codec_alloc)em410x_32_alloc,
     .free = (codec_free)em410x_free,
     .get_data = (codec_get_data)em410x_get_data,
+    .mod = EM410X_MOD(32, EM_RAW_SIZE),
+    .encode = em410x_encode,
+    .decode = em410x_decode,
+    .factory_data = em410x_factory_data,
     .decoder =
     {
         .start = (decoder_start)em410x_decoder_start,
@@ -384,6 +406,10 @@ const protocol em410x_16 = {
     .alloc = (codec_alloc)em410x_16_alloc,
     .free = (codec_free)em410x_free,
     .get_data = (codec_get_data)em410x_get_data,
+    .mod = EM410X_MOD(16, EM_RAW_SIZE),
+    .encode = em410x_encode,
+    .decode = em410x_decode,
+    .factory_data = em410x_factory_data,
     .decoder =
     {
         .start = (decoder_start)em410x_decoder_start,
