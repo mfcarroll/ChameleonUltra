@@ -3,8 +3,8 @@
 #include "protocols/protocols.h"
 #include "utils/lf_bits.h"
 
-// Securakey: ASK Manchester at RF/40, in two lengths. Both start with 0, nine ones and 0. Data bytes follow from bit 11,
-// with a zero after each byte.
+// Securakey: ASK Manchester at RF/40, in two lengths. Both start with 0, nine ones and 0. Data bytes follow from bit
+// 11, with a zero after each byte.
 //   96 bits: nine bytes, then four zeros. Byte 0 is 0x40 plus the length of the Wiegand number. The number ends with
 //            byte 5. Bytes 6 and 7 look like a checksum. Proxmark3 doesn't know its formula.
 //   64 bits, "Securakey Short": six bytes, without a zero after the last one. Byte 0 is 0. The card number ends with
