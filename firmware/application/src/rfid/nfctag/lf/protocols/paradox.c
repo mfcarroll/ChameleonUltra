@@ -4,15 +4,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "nrf_pwm.h"
 #include "t55xx.h"
+#include "utils/lf_bits.h"
 
 #define PARADOX_FRAME_BITS (96)
 #define PARADOX_BUFFER_BITS (104)
 #define PARADOX_PREAMBLE_BITS (8)
 #define PARADOX_PREAMBLE (0x0F)
 #define PARADOX_DATA_BITS (44)
-#define PARADOX_PWM_MAX_ENTRIES (PARADOX_FRAME_BITS * 6)
 #define PARADOX_PHASE_COUNT (2)
 #define PARADOX_PHASE_OFFSET (25)
 #define PARADOX_GOERTZEL_15625 (1.41421356237f)
@@ -28,23 +27,12 @@
  * decoded value are padding and are not transmitted.
  *
  * Framing and field positions were cross-checked against Flipper Zero's
- * GPLv3 protocol_paradox.c. This implementation uses local FSK and PWM APIs.
+ * GPLv3 protocol_paradox.c. This implementation uses a local FSK demodulator.
  */
 
 #define PARADOX_FSK_BITRATE (50)
-#define PARADOX_FSK0_LOOP (6)
 #define PARADOX_FSK0_TOP (8)
-#define PARADOX_FSK1_LOOP (5)
 #define PARADOX_FSK1_TOP (10)
-
-static nrf_pwm_values_wave_form_t m_paradox_pwm_seq_vals[PARADOX_PWM_MAX_ENTRIES] = {};
-
-static nrf_pwm_sequence_t m_paradox_pwm_seq = {
-    .values.p_wave_form = m_paradox_pwm_seq_vals,
-    .length = 0,
-    .repeats = 0,
-    .end_delay = 0,
-};
 
 typedef struct {
     uint16_t samples[PARADOX_FSK_BITRATE];
@@ -156,19 +144,17 @@ static uint8_t paradox_frame_crc(const uint8_t *frame) {
     return (uint8_t)(crc ^ 0x06);
 }
 
-static bool paradox_decode_frame(const paradox_phase *phase, uint8_t *output) {
+/* Takes PARADOX_FRAME_BITS bits, one per byte */
+static bool paradox_decode_bits(const uint8_t *bits, uint8_t *output) {
     uint8_t decoded[PARADOX_DATA_SIZE] = {0};
 
-    if (phase->encoded_bit_count < PARADOX_BUFFER_BITS ||
-        !paradox_preamble_valid(phase->encoded_bits) ||
-        !paradox_preamble_valid(phase->encoded_bits + PARADOX_FRAME_BITS)) {
+    if (!paradox_preamble_valid(bits)) {
         return false;
     }
 
     for (uint8_t i = 0; i < PARADOX_DATA_BITS; i++) {
         uint8_t pair_index = (uint8_t)(PARADOX_PREAMBLE_BITS + (i * 2));
-        uint8_t pair = (uint8_t)((phase->encoded_bits[pair_index] << 1) |
-                                 phase->encoded_bits[pair_index + 1]);
+        uint8_t pair = (uint8_t)((bits[pair_index] << 1) | bits[pair_index + 1]);
         uint8_t bit;
 
         if (pair == 0x01) {
@@ -183,13 +169,19 @@ static bool paradox_decode_frame(const paradox_phase *phase, uint8_t *output) {
     }
 
     uint8_t stored_crc = (uint8_t)((decoded[4] << 2) | (decoded[5] >> 6));
-    if (stored_crc != paradox_frame_crc(phase->encoded_bits)) {
+    if (stored_crc != paradox_frame_crc(bits)) {
         return false;
     }
 
     /* Four low padding bits stay zero, matching the six-byte wire format. */
     memcpy(output, decoded, PARADOX_DATA_SIZE);
     return true;
+}
+
+static bool paradox_decode_frame(const paradox_phase *phase, uint8_t *output) {
+    return phase->encoded_bit_count >= PARADOX_BUFFER_BITS &&
+           paradox_preamble_valid(phase->encoded_bits + PARADOX_FRAME_BITS) &&
+           paradox_decode_bits(phase->encoded_bits, output);
 }
 
 static void paradox_push_bit(paradox_phase *phase, bool bit) {
@@ -273,30 +265,29 @@ static bool paradox_decoder_feed(void *codec_ptr, uint16_t sample) {
     return false;
 }
 
-static void paradox_emit_bit(uint16_t *index, bool bit) {
-    uint16_t loop_count = bit ? PARADOX_FSK1_LOOP : PARADOX_FSK0_LOOP;
-    uint16_t counter_top = bit ? PARADOX_FSK1_TOP : PARADOX_FSK0_TOP;
+static bool paradox_encode(const uint8_t *data, uint8_t *frame) {
+    uint8_t bits[PARADOX_FRAME_BITS];
 
-    for (uint16_t i = 0; i < loop_count; i++) {
-        m_paradox_pwm_seq_vals[*index].channel_0 = counter_top / 2;
-        m_paradox_pwm_seq_vals[*index].counter_top = counter_top;
-        (*index)++;
-    }
-}
-
-static nrf_pwm_sequence_t *paradox_modulator(void *codec_ptr, uint8_t *data) {
-    (void)codec_ptr;
-    uint8_t frame[PARADOX_FRAME_BITS];
-    uint16_t index = 0;
-
-    paradox_build_frame(data, frame);
+    paradox_build_frame(data, bits);
     for (uint8_t i = 0; i < PARADOX_FRAME_BITS; i++) {
-        paradox_emit_bit(&index, frame[i] != 0);
+        lf_bit_set(frame, i, bits[i]);
     }
-
-    m_paradox_pwm_seq.length = (uint16_t)(index * 4);
-    return &m_paradox_pwm_seq;
+    return true;
 }
+
+/* The CRC doesn't cover the last two data bits, so a caller must compare two frames before it reports a card */
+static bool paradox_decode(const uint8_t *frame, uint8_t *data) {
+    uint8_t bits[PARADOX_FRAME_BITS];
+
+    for (uint8_t i = 0; i < PARADOX_FRAME_BITS; i++) {
+        bits[i] = lf_bit_get(frame, i);
+    }
+    return paradox_decode_bits(bits, data);
+}
+
+static const uint8_t paradox_factory_data[PARADOX_DATA_SIZE] = {
+    0x00, 0x00, 0x40, 0x00, 0x7A, 0xF0,
+};
 
 const protocol paradox = {
     .tag_type = TAG_TYPE_PARADOX,
@@ -304,7 +295,17 @@ const protocol paradox = {
     .alloc = paradox_alloc,
     .free = paradox_free,
     .get_data = paradox_get_data,
-    .modulator = paradox_modulator,
+    .mod = {
+        .modulation = LF_MODULATION_FSK,
+        .bit_cycles = PARADOX_FSK_BITRATE,
+        .sub_div_0 = PARADOX_FSK0_TOP,
+        .sub_div_1 = PARADOX_FSK1_TOP,
+        .flags = LF_MODF_FSK_EDGE_SET(LF_FSK_FIXED),
+        .frame_bits = PARADOX_FRAME_BITS,
+    },
+    .encode = paradox_encode,
+    .decode = paradox_decode,
+    .factory_data = paradox_factory_data,
     .decoder = {
         .start = paradox_decoder_start,
         .feed = paradox_decoder_feed,

@@ -15,7 +15,6 @@
 #include "protocols/indala.h"
 #include "protocols/jablotron.h"
 #include "protocols/pac.h"
-#include "protocols/paradox.h"
 #include "protocols/pyramid.h"
 #include "protocols/viking.h"
 #include "syssleep.h"
@@ -181,10 +180,10 @@ static void pwm_init(void) {
         cfg.output_pins[i] = NRFX_PWM_PIN_NOT_USED;
     }
     cfg.irq_priority = APP_IRQ_PRIORITY_LOW;
-    // Base clock depends on the currently-loaded tag type. Legacy ASK/FSK
-    // protocols (Viking, PAC) use 125kHz base so that
+    // Base clock depends on the currently-loaded tag type. Types with a
+    // modulator of their own, except PSK1, use 125kHz base so that
     // their hardcoded counter_top values (8-64 range) produce the correct
-    // absolute timing. Paradox uses FSK2a at RF/50.
+    // absolute timing.
     // PSK1 protocols need finer resolution for the 16us
     // subcarrier period, so pwm_init uses 1MHz base with counter_top=16.
     // See tag_base_type.h IS_PSK1_TYPE for the list of qualifying types.
@@ -358,15 +357,6 @@ static int lf_tag_data_load(tag_specific_type_t type, tag_data_buffer_t *buffer)
         return thin->data_size;
     }
 
-    if (type == TAG_TYPE_PARADOX && buffer->length >= LF_PARADOX_TAG_ID_SIZE) {
-        m_tag_type = type;
-        void *codec = paradox.alloc();
-        m_pwm_seq = paradox.modulator(codec, buffer->buffer);
-        paradox.free(codec);
-        NRF_LOG_INFO("load lf paradox data finish.");
-        return LF_PARADOX_TAG_ID_SIZE;
-    }
-
     if (type == TAG_TYPE_VIKING && buffer->length >= LF_VIKING_TAG_ID_SIZE) {
         m_tag_type = type;
         void *codec = viking.alloc();
@@ -471,11 +461,6 @@ int lf_tag_data_loadcb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
     return ret;
 }
 
-/** @brief Paradox data save callback. */
-int lf_tag_paradox_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
-    return m_tag_type == TAG_TYPE_PARADOX ? LF_PARADOX_TAG_ID_SIZE : 0;
-}
-
 /** @brief Id card deposit card number before callback
  * @param type      Refined tag type
  * @param buffer    Data buffer
@@ -518,14 +503,6 @@ bool lf_tag_protocol_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
     }
     memcpy(tag_id, p->factory_data, p->data_size);
     return lf_tag_data_factory(slot, tag_type, tag_id, p->data_size);
-}
-
-/** @brief Paradox default data. */
-bool lf_tag_paradox_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
-    static const uint8_t tag_id[LF_PARADOX_TAG_ID_SIZE] = {
-        0x00, 0x00, 0x40, 0x00, 0x7A, 0xF0
-    };
-    return lf_tag_data_factory(slot, tag_type, (uint8_t *)tag_id, sizeof(tag_id));
 }
 
 /** @brief Id card deposit card number before callback

@@ -227,7 +227,7 @@ static nrf_pwm_sequence_t *old_modulator(void *codec, uint8_t *data) {
     return &seq;
 }
 #define OLD_TYPE {.alloc = old_alloc, .free = old_free, .modulator = old_modulator}
-const protocol paradox = OLD_TYPE, viking = OLD_TYPE, pac = OLD_TYPE;
+const protocol viking = OLD_TYPE, pac = OLD_TYPE;
 const protocol jablotron = OLD_TYPE, idteck = OLD_TYPE, pyramid = OLD_TYPE, indala = OLD_TYPE;
 
 // Type 105 is a thin codec, and its air format changes from case to case

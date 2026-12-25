@@ -279,6 +279,7 @@ class TestLfProtocol(unittest.TestCase):
                 "protocols/em410x.c",
                 "protocols/hidprox.c",
                 "protocols/ioprox.c",
+                "protocols/paradox.c",
                 "protocols/wiegand.c",
                 "utils/circular_buffer.c",
                 "utils/fskdemod.c",

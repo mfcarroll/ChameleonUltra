@@ -35,6 +35,8 @@ LF_PROTOCOL(lf_raw)
 LF_PROTOCOL(hidprox)
 // 201, ioProx
 LF_PROTOCOL(ioprox)
+// 203, Paradox
+LF_PROTOCOL(paradox)
 // 205, AWID
 // LF_PROTOCOL(awid)
 // 207, WatchNET
