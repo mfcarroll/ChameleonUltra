@@ -403,7 +403,7 @@ class TestLfCarrier(unittest.TestCase):
     def test_recordings(self):
         errors = []
         for name, count in (("q95", 24), ("q96", 12)):
-            lines = Path(RECORDINGS, f"{name}.jsonl").read_text().splitlines()
+            lines = Path(str(RECORDINGS), f"{name}.jsonl").read_text().splitlines()
             self.assertEqual(len(lines), count)
             samples = " ".join(str(v) for line in lines for v in json.loads(line)["x"])
             out = compile_and_run(

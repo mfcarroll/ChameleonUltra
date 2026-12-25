@@ -201,9 +201,7 @@ int main(void) {
 
 class TestLfCarrierLook(unittest.TestCase):
     def test_look(self):
-        borrow = source_text(
-            "ble_main.c", "bool lf_adc_borrow(", "void lf_adc_return("
-        )
+        borrow = source_text("ble_main.c", "bool lf_adc_borrow(", "void lf_adc_return(")
         borrow += "\nvoid lf_adc_return(void) { m_lf_adc_lent = false; }\n"
         compile_and_run(
             TEST.replace("@BORROW@", borrow),
