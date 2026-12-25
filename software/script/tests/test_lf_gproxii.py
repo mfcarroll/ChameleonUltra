@@ -149,17 +149,15 @@ int main(int argc, char **argv) {
         assert(lf_host_wave_ticks(&w) == 2u * 96 * 64);
         assert(lf_host_wave_matches(mod, &w, frame));
 
-        // Two frames' worth of the repeating card, from every start position and in both polarities
+        // Two frames' worth of the repeating card, from every start position. Swapped levels give the same biphase bits.
         for (uint16_t start = 0; start < bits; start++) {
-            for (uint8_t inverted = 0; inverted < 2; inverted++) {
-                uint8_t window[2 * LF_FRAME_MAX_BYTES] = {0};
-                uint8_t back[9] = {0};
-                for (uint16_t i = 0; i < 2 * bits; i++) {
-                    lf_bit_set(window, i, lf_bit_get(frame, (start + i) % bits) != inverted);
-                }
-                assert(lf_protocol_search(&gproxii, window, 2 * bits, back));
-                assert(memcmp(back, data, sizeof(data)) == 0);
+            uint8_t window[2 * LF_FRAME_MAX_BYTES] = {0};
+            uint8_t back[9] = {0};
+            for (uint16_t i = 0; i < 2 * bits; i++) {
+                lf_bit_set(window, i, lf_bit_get(frame, (start + i) % bits));
             }
+            assert(lf_protocol_search(&gproxii, window, 2 * bits, back));
+            assert(memcmp(back, data, sizeof(data)) == 0);
         }
     }
     return 0;

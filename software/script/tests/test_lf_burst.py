@@ -316,7 +316,7 @@ class TestBurst(unittest.TestCase):
             "void lf_tag_125khz_sense_switch(",
         )
         clock = source_text(
-            path, "static nrf_pwm_clk_t pwm_clk_for_type(", "static void pwm_init("
+            path, "static nrf_pwm_clk_t pwm_clk_for_ticks(", "static void pwm_init("
         )
         load = source_text(
             path, "static int lf_tag_data_load(", "/** @brief Id card deposit"
