@@ -240,6 +240,8 @@
 // Provisional IDs, for every type in lf_protocol_list.h. The request starts with the tag type, as for 3060.
 #define DATA_CMD_LF_PROTOCOL_SET_EMU_DATA       (5060)
 #define DATA_CMD_LF_PROTOCOL_GET_EMU_DATA       (5061)
+// Provisional ID. Slot, then to set them: mode, flags, learned ppm (2 bytes). Answers with the slot's options.
+#define DATA_CMD_LF_EMU_OPTIONS                 (5062)
 
 #define DATA_CMD_EM4X05_SCAN                    (3030)
 #define DATA_CMD_EM4X05_READSNIFF               (3032)

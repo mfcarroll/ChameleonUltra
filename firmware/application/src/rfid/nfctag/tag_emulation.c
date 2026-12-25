@@ -3,6 +3,7 @@
 #include "crc_utils.h"
 #include "fds_ids.h"
 #include "fds_util.h"
+#include "lf_emu_options.h"
 #include "lf_tag_em.h"
 #include "nfc_14a.h"
 #include "nfc_mf0_ntag.h"
@@ -241,6 +242,11 @@ static void load_data_by_tag_type(uint8_t slot, tag_specific_type_t tag_type) {
     // it may be caused by the firmware update at this time, the data must be deleted and rebuilt.
     uint16_t length = buffer->length;
     bool ret = fds_read_sync(map_info.id, map_info.key, &length, buffer->buffer);
+    if (sense_type == TAG_SENSE_LF) {
+        // A shorter record leaves the end of the buffer as it was, with another slot's card in it. length is 0 if there
+        // is no record.
+        memset(buffer->buffer + length, 0, buffer->length - length);
+    }
     if (ret) {
         ret = tag_emulation_load_by_buffer(tag_type, true);
     } else {
@@ -368,6 +374,7 @@ void tag_emulation_delete_data(uint8_t slot, tag_sense_type_t sense_type) {
         case TAG_SENSE_LF: {
             slotConfig.slots[slot].tag_lf = TAG_TYPE_UNDEFINED;
             slotConfig.slots[slot].enabled_lf = false;
+            lf_emu_options_set(slot, (lf_emu_slot_options_t) {0});
         }
         break;
         default:
@@ -565,6 +572,7 @@ void tag_emulation_sense_end(void) {
  */
 void tag_emulation_init(void) {
     tag_emulation_load_config();  // Configuration of loading the card slot of the emulation card
+    lf_emu_options_load();
     tag_emulation_load_data();    // Load the data of the emulated card
 }
 
@@ -573,6 +581,7 @@ void tag_emulation_init(void) {
  */
 void tag_emulation_save(void) {
     tag_emulation_save_config();  // Save the card slot configuration
+    lf_emu_options_save();
     tag_emulation_save_data();    // Save card slot data
 }
 

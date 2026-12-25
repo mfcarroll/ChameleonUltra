@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""
+Host tests for the generic LF commands in app_cmd.c.
+
+app_cmd.c doesn't compile on the host, so the test takes the handlers' text from it and gives them a fake slot.
+"""
+
+import unittest
+
+from lf_host import SOURCE_ROOT, compile_and_run
+
+PRELUDE = r"""
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "lf_emu_options.h"
+#include "protocols/protocols.h"
+
+#define STATUS_PAR_ERR 0x60
+#define STATUS_SUCCESS 0x68
+#define TAG_MAX_SLOT_NUM 8
+#define PACKED __attribute__((packed))
+#define U16HTONS(x) ((uint16_t)(((x) & 0xFFu) << 8 | ((x) >> 8 & 0xFFu)))
+#define U16NTOHS(x) U16HTONS(x)
+
+typedef struct {
+    uint16_t length;
+    uint8_t *buffer;
+} tag_data_buffer_t;
+
+typedef struct {
+    uint16_t status;
+    uint16_t length;
+    uint8_t data[64];
+} data_frame_tx_t;
+
+static data_frame_tx_t frame;
+static data_frame_tx_t *data_frame_make(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    (void)cmd;
+    assert(length <= sizeof(frame.data));
+    frame.status = status;
+    frame.length = length;
+    if (length > 0) {
+        memcpy(frame.data, data, length);
+    }
+    return &frame;
+}
+
+// Card types with 4 bytes of data, and with 8 bytes more than the slot buffer below
+static bool acme_encode(const uint8_t *data, uint8_t *out) {
+    memcpy(out, data, 4);
+    return data[0] != 0xEE;
+}
+#define SLOT_SIZE 20
+#define MOD {.modulation = LF_MODULATION_ASK, .coding = LF_ASK_MANCHESTER, .bit_cycles = 32, .frame_bits = 32}
+static const protocol small = {.tag_type = TAG_TYPE_EM410X_16, .data_size = 4, .mod = MOD, .encode = acme_encode};
+static const protocol large = {
+    .tag_type = TAG_TYPE_EM410X_32, .data_size = SLOT_SIZE + 8, .mod = MOD, .encode = acme_encode,
+};
+const protocol *lf_protocol_find(tag_specific_type_t type) {
+    return type == small.tag_type ? &small : type == large.tag_type ? &large : NULL;
+}
+
+static uint8_t *slot_data;
+static tag_data_buffer_t slot_buffer;
+static tag_specific_type_t slot_type;
+static int loads;
+static uint8_t tag_emulation_get_slot(void) { return 0; }
+static void tag_emulation_get_specific_types_by_slot(uint8_t slot, tag_slot_specific_type_t *types) {
+    (void)slot;
+    types->tag_lf = slot_type;
+}
+static tag_data_buffer_t *get_buffer_by_tag_type(tag_specific_type_t type) {
+    (void)type;
+    return &slot_buffer;
+}
+static bool tag_emulation_load_by_buffer(tag_specific_type_t type, bool update_crc) {
+    (void)type;
+    (void)update_crc;
+    loads++;
+    return true;
+}
+
+static lf_emu_slot_options_t options[TAG_MAX_SLOT_NUM];
+lf_emu_slot_options_t lf_emu_options_get(uint8_t slot) { return options[slot]; }
+bool lf_emu_options_set(uint8_t slot, lf_emu_slot_options_t value) {
+    if (value.mode > LF_EMU_MODE_AUTO) {
+        return false;
+    }
+    options[slot] = value;
+    return true;
+}
+"""
+
+TEST = r"""
+// Runs a handler with the request in a heap block of its exact size, so that the sanitizer sees a read past it
+typedef data_frame_tx_t *(*handler_t)(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data);
+static uint16_t run(handler_t handler, const uint8_t *request, uint16_t length) {
+    uint8_t *data = malloc(length ? length : 1);
+    if (length > 0) {
+        memcpy(data, request, length);
+    }
+    const uint16_t status = handler(0, 0, length, data)->status;
+    free(data);
+    return status;
+}
+#define RUN(handler, ...) run(handler, (const uint8_t[]) {__VA_ARGS__}, sizeof((const uint8_t[]) {__VA_ARGS__}))
+#define SET cmd_processor_lf_protocol_set_emu_data
+#define GET cmd_processor_lf_protocol_get_emu_data
+#define OPTIONS cmd_processor_lf_emu_options
+
+int main(void) {
+    slot_data = calloc(1, SLOT_SIZE);
+    slot_buffer = (tag_data_buffer_t) {SLOT_SIZE, slot_data};
+    static const uint8_t card[] = {1, 2, 3, 4};
+    static const uint8_t trim[] = {LF_EMU_MODE_TRIM, 1, 0xFF, 0x88};
+
+    slot_type = small.tag_type;
+    assert((RUN(SET, 0, 101, 1, 2, 3, 4) == STATUS_SUCCESS && loads == 1));
+    assert((RUN(GET, 0, 101) == STATUS_SUCCESS));
+    assert(frame.length == 4 && memcmp(frame.data, card, 4) == 0);
+
+    // Wrong lengths, invalid data, an unknown type and another type than the slot's: the slot keeps its data
+    assert((RUN(SET, 0, 101, 1, 2, 3) == STATUS_PAR_ERR));
+    assert((RUN(SET, 0, 101, 1, 2, 3, 4, 5) == STATUS_PAR_ERR));
+    assert((RUN(SET, 0, 101, 0xEE, 2, 3, 4) == STATUS_PAR_ERR));
+    assert((RUN(SET, 0, 99, 1, 2, 3, 4) == STATUS_PAR_ERR));
+    assert((RUN(SET, 0) == STATUS_PAR_ERR && run(SET, NULL, 0) == STATUS_PAR_ERR));
+    assert((RUN(GET, 0) == STATUS_PAR_ERR && run(GET, NULL, 0) == STATUS_PAR_ERR));
+    assert((RUN(GET, 0, 101, 0) == STATUS_PAR_ERR));
+    assert((RUN(GET, 0, 102) == STATUS_PAR_ERR));
+    assert(loads == 1 && slot_data[0] == 1);
+
+    // A type larger than the slot buffer
+    slot_type = large.tag_type;
+    assert((RUN(GET, 0, 102) == STATUS_PAR_ERR));
+    uint8_t request[2 + SLOT_SIZE + 8] = {0, 102};
+    assert(run(SET, request, sizeof(request)) == STATUS_PAR_ERR && loads == 1);
+
+    assert((RUN(OPTIONS, 7, LF_EMU_MODE_TRIM, 1, 0xFF, 0x88) == STATUS_SUCCESS));
+    assert(options[7].mode == LF_EMU_MODE_TRIM && options[7].flags == 1 && options[7].learned_ppm == -120);
+    assert((RUN(OPTIONS, 7) == STATUS_SUCCESS));
+    assert(frame.length == 4 && memcmp(frame.data, trim, 4) == 0);
+    assert((RUN(OPTIONS, 8) == STATUS_PAR_ERR));
+    assert((RUN(OPTIONS, 7, 9, 0, 0, 0) == STATUS_PAR_ERR));
+    assert((RUN(OPTIONS, 7, 1, 0, 0) == STATUS_PAR_ERR && run(OPTIONS, NULL, 0) == STATUS_PAR_ERR));
+    free(slot_data);
+    return 0;
+}
+"""
+
+LOAD_PRELUDE = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "tag_base_type.h"
+
+#define NRF_LOG_INFO(...) ((void)0)
+
+typedef struct {
+    uint16_t length;
+    uint8_t *buffer;
+} tag_data_buffer_t;
+typedef struct {
+    uint16_t id;
+    uint16_t key;
+} fds_slot_record_map_t;
+
+static uint8_t slot_data[40];
+static tag_data_buffer_t slot_buffer = {sizeof(slot_data), slot_data};
+static uint16_t record_length;
+static int loads;
+static int clears;
+
+static tag_data_buffer_t *get_buffer_by_tag_type(tag_specific_type_t type) { (void)type; return &slot_buffer; }
+static tag_sense_type_t get_sense_type_from_tag_type(tag_specific_type_t type) { (void)type; return TAG_SENSE_LF; }
+static void get_fds_map_by_slot_sense_type_for_dump(uint8_t slot, tag_sense_type_t sense, fds_slot_record_map_t *map) {
+    (void)slot;
+    (void)sense;
+    *map = (fds_slot_record_map_t) {0};
+}
+static bool fds_read_sync(uint16_t id, uint16_t key, uint16_t *length, uint8_t *buffer) {
+    (void)id;
+    (void)key;
+    const bool ok = record_length != 0 && record_length <= *length;
+    *length = ok ? record_length : 0;
+    memset(buffer, 0x22, *length);
+    return ok;
+}
+static bool tag_emulation_load_by_buffer(tag_specific_type_t type, bool update_crc) {
+    (void)type;
+    (void)update_crc;
+    loads++;
+    return true;
+}
+static void lf_tag_data_clear(void) { clears++; }
+"""
+
+LOAD_TEST = r"""
+int main(void) {
+    // No record, a short one, one that fills the buffer, and one that is too long
+    static const struct {
+        uint16_t record;
+        uint16_t expected;
+    } cases[] = {{0, 0}, {8, 8}, {40, 40}, {44, 0}};
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        memset(slot_data, 0x11, sizeof(slot_data));  // another slot's card
+        loads = clears = 0;
+        record_length = cases[c].record;
+        load_data_by_tag_type(0, TAG_TYPE_EM410X);
+        for (uint16_t i = 0; i < sizeof(slot_data); i++) {
+            assert(slot_data[i] == (i < cases[c].expected ? 0x22 : 0x00));
+        }
+        assert(loads == (cases[c].expected != 0) && clears == (cases[c].expected == 0));
+    }
+    return 0;
+}
+"""
+
+
+def source_text(path, start, end):
+    """The text of a firmware file from the line that starts with `start` up to the one that starts with `end`"""
+    source = (SOURCE_ROOT / path).read_text()
+    begin = source.index("\n" + start) + 1
+    return source[begin : source.index("\n" + end, begin) + 1]
+
+
+class TestLfCommands(unittest.TestCase):
+    def test_emulation_commands(self):
+        handlers = source_text(
+            "app_cmd.c",
+            "#define LF_PROTOCOL_TYPE_SIZE",
+            "static void change_slot_auto(",
+        ) + source_text(
+            "app_cmd.c",
+            "// The thin codec that the request names",
+            "static nfc_tag_14a_coll_res_reference_t *get_coll_res_data(",
+        )
+        compile_and_run(
+            PRELUDE + handlers + TEST,
+            sources=(
+                "protocols/lf_protocol.c",
+                "utils/lf_modulation.c",
+                "utils/lf_wave.c",
+            ),
+            cflags=(
+                "-Wno-unused-parameter",
+                "-fsanitize=address,undefined",
+                "-fno-sanitize-recover=all",
+            ),
+        )
+
+    def test_load_leaves_no_other_card_in_the_buffer(self):
+        load = source_text(
+            "rfid/nfctag/tag_emulation.c",
+            "static void load_data_by_tag_type(",
+            "/**\n * Save data according to the type",
+        )
+        compile_and_run(LOAD_PRELUDE + load + LOAD_TEST)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7756,7 +7756,7 @@ class HWSlotList(DeviceRequiredUnit):
                     print(f"      {'Card:':40}{color_string((CG, cn))}")
                 if lf_tag_type in LF_PROTOCOLS:
                     card_data = self.cmd.lf_protocol_get_emu_data(lf_tag_type)
-                    for label, value in LF_PROTOCOLS[lf_tag_type].describe_card(
+                    for label, value in LF_PROTOCOLS[lf_tag_type].card_fields(
                         card_data
                     ):
                         print(f"      {label + ':':40}{color_string((CG, value))}")
@@ -12669,14 +12669,14 @@ def add_lf_protocol_commands(protocol: LFProtocol):
     group = lf.subgroup(protocol.name, f"{protocol.title} commands")
 
     def print_card(card_data: bytes):
-        for label, value in protocol.describe_card(card_data):
+        for label, value in protocol.card_fields(card_data):
             print(f"   {label + ':':16}{color_string((CG, value))}")
 
     @group.command("read")
     class LFProtocolRead(ReaderRequiredUnit):
         def args_parser(self) -> ArgumentParserNoExit:
             parser = ArgumentParserNoExit()
-            parser.description = f"Read a {protocol.title} card"
+            parser.description = f"Read {protocol.title} cards"
             return parser
 
         def on_exec(self, args: argparse.Namespace):
@@ -12688,7 +12688,7 @@ def add_lf_protocol_commands(protocol: LFProtocol):
     class LFProtocolWriteT55xx(T55xxPasswordArgsUnit, ReaderRequiredUnit):
         def args_parser(self) -> ArgumentParserNoExit:
             parser = ArgumentParserNoExit()
-            parser.description = f"Write a {protocol.title} card to a T55xx"
+            parser.description = f"Write {protocol.title} cards to a T55xx"
             protocol.add_card_args(parser)
             return self.add_password_arg(parser)
 
@@ -12696,9 +12696,15 @@ def add_lf_protocol_commands(protocol: LFProtocol):
             card_data = protocol.card_from_args(args)
             if card_data is None:
                 raise ArgsParserError("Give the card to write")
-            self.cmd.lf_protocol_write_to_t55xx(
-                protocol.tag_type, card_data, **self.t55xx_keys(args)
-            )
+            try:
+                self.cmd.lf_protocol_write_to_t55xx(
+                    protocol.tag_type, card_data, **self.t55xx_keys(args)
+                )
+            except UnexpectedResponseError as error:
+                raise UnexpectedResponseError(
+                    f"{error}. A T55xx may not be able to hold this card. A card that fills block 7 "
+                    f"can't have a password."
+                ) from error
             print(f" - Wrote this {protocol.title} card:")
             print_card(card_data)
 
@@ -12706,7 +12712,7 @@ def add_lf_protocol_commands(protocol: LFProtocol):
     class LFProtocolEconfig(SlotIndexArgsAndGoUnit):
         def args_parser(self) -> ArgumentParserNoExit:
             parser = ArgumentParserNoExit()
-            parser.description = f"Set the {protocol.title} card a slot emulates. Shows the card if no card is given"
+            parser.description = f"Set the {protocol.title} card that a slot emulates, or show it if no card is given"
             self.add_slot_args(parser)
             protocol.add_card_args(parser)
             return parser
@@ -12714,7 +12720,13 @@ def add_lf_protocol_commands(protocol: LFProtocol):
         def on_exec(self, args: argparse.Namespace):
             card_data = protocol.card_from_args(args)
             if card_data is not None:
-                self.cmd.lf_protocol_set_emu_data(protocol.tag_type, card_data)
+                try:
+                    self.cmd.lf_protocol_set_emu_data(protocol.tag_type, card_data)
+                except UnexpectedResponseError as error:
+                    raise UnexpectedResponseError(
+                        f"{error}. Either the slot's type isn't {protocol.title}, or the firmware can't "
+                        f"play this card."
+                    ) from error
                 print(f" - Emulated {protocol.title} card set:")
             else:
                 card_data = self.cmd.lf_protocol_get_emu_data(protocol.tag_type)
