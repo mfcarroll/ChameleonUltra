@@ -365,6 +365,7 @@ class TagSpecificType(enum.IntEnum):
     AWID = 205
     WatchNET = 207
     KeriNXT = 209
+    FDXA = 210
 
     # PSK Tag-Talk-First      300
     Indala = 300
@@ -462,6 +463,8 @@ class TagSpecificType(enum.IntEnum):
             return "WatchNET"
         elif self == TagSpecificType.KeriNXT:
             return "Keri NXT"
+        elif self == TagSpecificType.FDXA:
+            return "FDX-A"
         elif self == TagSpecificType.Pyramid:
             return "Farpointe/Pyramid"
         elif self == TagSpecificType.Gallagher:

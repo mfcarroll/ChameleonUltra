@@ -86,7 +86,7 @@ typedef enum {
     // Keri NXT
     TAG_TYPE_KERI_NXT = 209,
     // FDX-A
-    // TAG_TYPE_FDXA = 210,
+    TAG_TYPE_FDXA = 210,
 
     //////// PSK Tag-Talk-First   300
     TAG_TYPE_INDALA = 300,
