@@ -223,7 +223,7 @@ class TestLfProtocolCli(unittest.TestCase):
         with mock.patch.object(chameleon_cli_unit, "LF_PROTOCOLS", self.protocols):
             unit.slot_num = chameleon_cli_unit.SlotNumber.SLOT_3
             with self.assertRaisesRegex(
-                ArgsParserError, "Slot 3 is a ACME slot. Use `lf acme econfig`"
+                ArgsParserError, "The type of slot 3 is ACME. Use `lf acme econfig`"
             ):
                 unit.on_exec(args)
             cmd.em410x_set_emu_id.assert_not_called()

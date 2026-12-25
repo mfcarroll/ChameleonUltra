@@ -7940,7 +7940,7 @@ class LFEM410xEconfig(SlotIndexArgsAndGoUnit, LFEMIdArgsUnit):
             TagSpecificType.EM410X_ELECTRA,
         ):
             raise ArgsParserError(
-                f"Slot {self.slot_num} is a {protocol.title} slot. Use `lf {protocol.name} econfig`"
+                f"The type of slot {self.slot_num} is {protocol.title}. Use `lf {protocol.name} econfig`"
             )
         if args.id is not None:
             self.cmd.em410x_set_emu_id(bytes.fromhex(args.id))
