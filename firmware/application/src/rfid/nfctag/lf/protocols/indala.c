@@ -7,7 +7,6 @@
 #include "protocols.h"
 #include "t55xx.h"
 #include "tag_base_type.h"
-#include "utils/psk1.h"
 
 #define NRF_LOG_MODULE_NAME indala
 #include "nrf_log.h"
@@ -51,13 +50,14 @@ static bool indala_decoder_feed(indala_codec *d, uint16_t val) {
     return false;
 }
 
-// buf is the 8-byte frame, MSB first on air. Same PSK1 RF/32 fc/2 air layer as
-// IDTECK, so it uses the shared PSK1 sequence builder (utils/psk1.h).
-static const nrf_pwm_sequence_t *indala_modulator(indala_codec *d, uint8_t *buf) {
-    (void)d;
-
-    return lf_psk1_sequence(buf, INDALA_RAW_SIZE);
+// data is the 8-byte frame, MSB first on air
+static bool indala_encode(const uint8_t *data, uint8_t *frame) {
+    memcpy(frame, data, INDALA_DATA_SIZE);
+    return true;
 }
+
+// 26-bit format, FC 123, card 1337
+static const uint8_t indala_factory_data[INDALA_DATA_SIZE] = {0xA0, 0x00, 0x00, 0x00, 0x8F, 0x49, 0xD2, 0xA1};
 
 const protocol indala = {
     .tag_type = TAG_TYPE_INDALA,
@@ -65,7 +65,16 @@ const protocol indala = {
     .alloc = (codec_alloc)indala_alloc,
     .free = (codec_free)indala_free,
     .get_data = (codec_get_data)indala_get_data,
-    .modulator = (modulator)indala_modulator,
+    .mod =
+        {
+            .modulation = LF_MODULATION_PSK,
+            .coding = LF_PSK_1,
+            .bit_cycles = 32,
+            .sub_div_0 = 2,
+            .frame_bits = INDALA_RAW_SIZE,
+        },
+    .encode = indala_encode,
+    .factory_data = indala_factory_data,
     .decoder =
         {
             .start = (decoder_start)indala_decoder_start,

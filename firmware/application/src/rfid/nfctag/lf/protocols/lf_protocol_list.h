@@ -41,12 +41,16 @@ LF_PROTOCOL(lf_raw)
 // LF_PROTOCOL(keri_nxt)
 // 210, FDX-A
 // LF_PROTOCOL(fdxa)
+// 300, Indala 64-bit
+LF_PROTOCOL(indala)
 // 301, Indala 224-bit
 // LF_PROTOCOL(indala_224)
 // 302, Keri
 // LF_PROTOCOL(keri)
 // 303, NexWatch
 // LF_PROTOCOL(nexwatch)
+// 310, IDTECK
+LF_PROTOCOL(idteck)
 // 320, Motorola Flexpass
 // LF_PROTOCOL(flexpass)
 // 321, Trovan
