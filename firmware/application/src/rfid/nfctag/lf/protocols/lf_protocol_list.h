@@ -34,7 +34,7 @@ LF_PROTOCOL(em410x_electra)
 // 205, AWID
 // LF_PROTOCOL(awid)
 // 207, WatchNET
-// LF_PROTOCOL(watchnet)
+LF_PROTOCOL(watchnet)
 // 208, ICT
 // LF_PROTOCOL(ict)
 // 209, Keri NXT
