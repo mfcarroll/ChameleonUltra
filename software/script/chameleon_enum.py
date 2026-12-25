@@ -339,10 +339,10 @@ class TagSpecificType(enum.IntEnum):
     # FDX-B
     # securakey
     # gallagher
-    # PAC/Stanley
-    PAC = 150
     # InstaFob
     InstaFob = 140
+    # PAC/Stanley
+    PAC = 150
     # Presco
     # Visa2000
     Viking = 170
