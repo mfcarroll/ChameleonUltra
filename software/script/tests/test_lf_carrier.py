@@ -28,6 +28,7 @@ FOLDS = (
 
 HARNESS = r"""
 #include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -60,7 +61,8 @@ typedef struct {
     double hum;   // the amplitude of a 1600 Hz tone
 } carrier_t;
 
-static void make(const carrier_t *c, int16_t *x, int n) {
+// Returns the phase of the carrier's first harmonic at sample 0, in turns
+static double make(const carrier_t *c, int16_t *x, int n) {
     const double hz = c->nominal * (1.0 + c->ppm * 1e-6);
     const double sample_hz = UNIT_SAMPLE_HZ * (1.0 + c->unit_ppm * 1e-6);
     const double drift = (uniform() - 0.5) * c->ripple;
@@ -81,6 +83,21 @@ static void make(const carrier_t *c, int16_t *x, int n) {
         }
         x[i] = (int16_t)lround(y);
     }
+    return start + phase[0];
+}
+
+// How far, in ticks, lf_carrier_crest() puts a crest from the nearest one of the carrier in x. phase is the carrier's
+// phase in turns at sample 0.
+static double crest_error(const int16_t *x, double phase, double nominal, double ppm, int32_t ppm10, uint32_t first,
+                          bool *found) {
+    lf_carrier_crest_t c;
+    *found = lf_carrier_crest(x, (uint32_t)nominal, ppm10, first + (LF_CARRIER_CREST_N - 1) * LF_CARRIER_SAADC_CC, &c);
+    if (!*found) {
+        return 0;
+    }
+    const double period = 16e6 / (nominal * (1.0 + ppm * 1e-6));
+    const double turns = phase + (double)(int32_t)(c.at - first) / period;
+    return (turns - round(turns)) * period;
 }
 
 static double true_ppm(const carrier_t *c) {
@@ -126,6 +143,31 @@ int main(int argc, char **argv) {
     static float work[LF_CARRIER_WORK_N];
     lf_carrier_result_t r;
     uint16_t ripple;
+    if (argc == 2 && strcmp(argv[1], "next") == 0) {
+        // lf_carrier_next(), with crests before and after the count wraps
+        for (int i = 0; i < 200000; i++) {
+            const double period = 128.0 * (1.0 + (uniform() - 0.5) * 0.06);
+            const lf_carrier_crest_t c = {.at = (uint32_t)(uniform() * 4294967296.0),
+                                          .period_q16 = (uint32_t)lround(period * 65536)};
+            const int32_t offset = (int32_t)(uniform() * 300) - 40;
+            const uint32_t ahead = (uint32_t)(uniform() * (i % 2 ? 1000.0 : 200000.0));  // up to 12.5 ms
+            const uint32_t at = lf_carrier_next(&c, offset, c.at + ahead);
+            const double turns = ((double)(int32_t)(at - c.at) - offset) / period;
+            if ((int32_t)(at - c.at - ahead) < 0 || fabs(turns - round(turns)) * period > 1.02 ||
+                ((int32_t)ahead > offset && at - c.at - ahead > period + 1)) {
+                printf("%f %d %u\n", period, offset, ahead);
+                return 1;
+            }
+            // A burst that is this many ticks off a whole number of cycles
+            const double off = (uniform() - 0.5) * 0.9 * period;
+            const uint32_t length = (uint32_t)llround(period * floor(uniform() * 65000) + 1000 * period + off);
+            if (fabs(lf_carrier_drift(&c, length) - off) > 2.1) {
+                printf("%f %f %u\\n", period, off, length);
+                return 1;
+            }
+        }
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "recordings") == 0) {
         // In: 2048 samples for each recording. Out: status, estimate and reference in ppm. The look starts at sample 4,
         // because the firmware throws away the first 4 samples of a field.
@@ -158,6 +200,13 @@ int main(int argc, char **argv) {
                     return 1;
                 }
                 printf("%.3f %d %.1f %u %u\n", true_ppm(&c), r.status, r.ppm10 / 10.0, r.ripple, r.snr_db);
+            } else if (strcmp(mode, "crest") == 0) {
+                const double phase = make(&c, x, LF_CARRIER_CREST_N);
+                bool found;
+                const uint32_t first = (uint32_t)(uniform() * 4294967296.0);
+                const double error = crest_error(x, phase, c.nominal, true_ppm(&c), (int32_t)lround(learned * 10.0),
+                                                 first, &found);
+                printf("%.3f %d %.3f\n", true_ppm(&c), found, error);
             } else {
                 make(&c, x, LF_CARRIER_CHECK_N);
                 const int differs = lf_carrier_differs(x, (uint32_t)c.nominal, (int32_t)lround(learned * 10.0), &ripple);
@@ -320,6 +369,40 @@ class TestLfCarrier(unittest.TestCase):
         ):
             self.assertEqual((status, got, snr), (WEAK, 0, 0))
             self.assertLess(ripple, 50)
+
+    def test_crest(self):
+        # In ticks of the 128 in a carrier cycle. A burst's phase has 40 to spare.
+        for ripple, limit, worst in ((1700, 1.0, 4), (400, 2.5, 9), (100, 9.0, 35)):
+            for ppm in (-10448, -108.6, 0, 2068):
+                with self.subTest(ripple=ripple, ppm=ppm):
+                    rows = run(
+                        [
+                            # The trim can be some ppm off
+                            case(
+                                "crest",
+                                125000,
+                                ppm,
+                                ripple,
+                                12.5,
+                                learned=ppm + 5,
+                                count=500,
+                            )
+                        ]
+                    )
+                    self.assertTrue(all(row[1] for row in rows))
+                    errors = [row[2] for row in rows]
+                    self.assertLess(rms(errors), limit)
+                    self.assertLess(max(map(abs, errors)), worst)
+        rows = run([case("crest", 125000, 0, 30, count=20)])
+        self.assertTrue(not any(row[1] for row in rows))
+
+    def test_next(self):
+        compile_and_run(
+            HARNESS,
+            sources=SOURCES,
+            args=["next"],
+            cflags=("-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover"),
+        )
 
     def test_no_carrier(self):
         # A unit's noise is usually enough ripple to pass the limit

@@ -61,4 +61,8 @@ bool lf_carrier_crest(const int16_t *x, uint32_t nominal_hz, int32_t ppm10, uint
 
 // The first count at or after earliest that is offset ticks after a crest. earliest must be less than 2^31 ticks after
 // c->at.
-uint32_t lf_carrier_next(const lf_carrier_crest_t *c, uint8_t offset, uint32_t earliest);
+uint32_t lf_carrier_next(const lf_carrier_crest_t *c, int32_t offset, uint32_t earliest);
+
+// How many ticks the end of a waveform of this length is from its start's phase. > 0: it ends late. A frame is a whole
+// number of carrier cycles, but its trim is a whole number of ticks, so a burst drifts a little.
+int32_t lf_carrier_drift(const lf_carrier_crest_t *c, uint32_t ticks);

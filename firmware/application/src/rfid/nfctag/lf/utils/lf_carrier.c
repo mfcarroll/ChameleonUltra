@@ -124,8 +124,8 @@ bool lf_carrier_crest(const int16_t *x, uint32_t nominal_hz, int32_t ppm10, uint
     return true;
 }
 
-uint32_t lf_carrier_next(const lf_carrier_crest_t *c, uint8_t offset, uint32_t earliest) {
-    const uint32_t first = c->at + offset;
+uint32_t lf_carrier_next(const lf_carrier_crest_t *c, int32_t offset, uint32_t earliest) {
+    const uint32_t first = c->at + (uint32_t)offset;
     const int32_t ahead = (int32_t)(earliest - first);
     if (ahead <= 0) {
         return first;
@@ -133,4 +133,9 @@ uint32_t lf_carrier_next(const lf_carrier_crest_t *c, uint8_t offset, uint32_t e
     const uint64_t periods = (((uint64_t)ahead << 16) + c->period_q16 - 1u) / c->period_q16;
     // Rounded up, so that the result isn't before earliest
     return first + (uint32_t)((periods * c->period_q16 + 0xFFFFu) >> 16);
+}
+
+int32_t lf_carrier_drift(const lf_carrier_crest_t *c, uint32_t ticks) {
+    const uint32_t over = (uint32_t)(((uint64_t)ticks << 16) % c->period_q16);
+    return (over > c->period_q16 / 2u ? (int32_t)(over - c->period_q16) : (int32_t)over) / 65536;
 }

@@ -23,10 +23,23 @@ PLAYER = r"""
 
 typedef int nrfx_pwm_t;
 #define NRFX_PWM_FLAG_STOP 1
+#define NRFX_PWM_FLAG_START_VIA_TASK 0x80
 
 // What the PWM played, one byte per tick
 static uint8_t played[1 << 22];
 static uint32_t played_ticks;
+
+// Whether the burst starts at a phase of the carrier. The PWM then waits for its start task.
+static bool phased, started;
+static uint32_t start_flags(void) { return NRFX_PWM_FLAG_STOP | (phased ? NRFX_PWM_FLAG_START_VIA_TASK : 0); }
+static bool lf_emu_trim_on_burst(uint8_t *offset) {
+    *offset = 77;
+    return phased;
+}
+static void lf_carrier_start_burst(uint32_t start_task, uint8_t offset, uint32_t burst_ticks) {
+    assert(phased && !started && start_task == 0x4001C008 && offset == 77 && burst_ticks == played_ticks);
+    started = true;
+}
 
 static void play_sequence(const nrf_pwm_sequence_t *seq, bool loops_done) {
     const uint16_t entries = seq->length / 4;
@@ -55,20 +68,21 @@ static void play_loops(const nrf_pwm_sequence_t *seq0, const nrf_pwm_sequence_t 
 }
 static uint32_t nrfx_pwm_simple_playback(const nrfx_pwm_t *pwm, const nrf_pwm_sequence_t *seq, uint16_t count,
                                          uint32_t flags) {
-    assert(pwm != NULL && flags == NRFX_PWM_FLAG_STOP);
+    assert(pwm != NULL && flags == start_flags());
     play_loops(seq, seq, count / 2 + count % 2, count % 2);
-    return 0;
+    return phased ? 0x4001C008 : 0;
 }
 static uint32_t nrfx_pwm_complex_playback(const nrfx_pwm_t *pwm, const nrf_pwm_sequence_t *seq0,
                                           const nrf_pwm_sequence_t *seq1, uint16_t count, uint32_t flags) {
-    assert(pwm != NULL && flags == NRFX_PWM_FLAG_STOP);
+    assert(pwm != NULL && flags == start_flags());
     play_loops(seq0, seq1, count, false);
-    return 0;
+    return phased ? 0x4001C008 : 0;
 }
 
 static const nrfx_pwm_t m_broadcast = 0;
 static const nrf_pwm_sequence_t *m_pwm_seq;
 static uint16_t m_frames_per_burst;
+static uint32_t m_frame_ticks;
 """
 
 TEST = r"""
@@ -93,10 +107,14 @@ static void check(const uint8_t *frame) {
     const uint32_t ticks = lf_host_wave_ticks(&w);
 
     uint8_t ticks_per_cycle;
+    phased = !phased;
     m_pwm_seq = lf_protocol_load(&any, frame, &ticks_per_cycle);
     assert(m_pwm_seq != NULL && ticks_per_cycle == w.ticks_per_cycle);
+    m_frame_ticks = ticks;
     for (m_frames_per_burst = 2; m_frames_per_burst <= 5; m_frames_per_burst++) {
+        started = false;
         play_burst();
+        assert(started == phased);
         assert(played_ticks == ticks * m_frames_per_burst);
         for (uint16_t i = 0; i < m_frames_per_burst; i++) {
             assert(memcmp(&played[i * ticks], expected, ticks) == 0);
@@ -136,6 +154,7 @@ int main(void) {
         .modulation = LF_MODULATION_PSK, .coding = LF_PSK_1, .bit_cycles = 32, .sub_div_0 = 2, .frame_bits = 64,
     };
     check(frame);
+    phased = false;
     nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, 2, NRFX_PWM_FLAG_STOP);
     assert(played_ticks == 2 * 64 * 256 - 15 * 16);
     return 0;
@@ -157,6 +176,7 @@ typedef enum { NRF_PWM_CLK_16MHz, NRF_PWM_CLK_1MHz, NRF_PWM_CLK_125kHz } nrf_pwm
 static const nrf_pwm_sequence_t *m_pwm_seq;
 static nrf_pwm_clk_t m_pwm_clk;
 static uint16_t m_frames_per_burst;
+static uint32_t m_frame_ticks;
 """
 
 CLOCK_TEST = r"""
@@ -182,7 +202,7 @@ int main(void) {
         m_pwm_clk = pwm_clk_for_ticks(cases[c].ticks_per_cycle);
         assert(m_pwm_clk == cases[c].clock);
         update_frames_per_burst();
-        assert(m_frames_per_burst == cases[c].frames);
+        assert(m_frames_per_burst == cases[c].frames && m_frame_ticks == 128u * 32 * cases[c].ticks_per_cycle);
     }
     return 0;
 }
@@ -207,6 +227,7 @@ typedef struct {
 static const nrf_pwm_sequence_t *m_pwm_seq;
 static nrf_pwm_clk_t m_pwm_clk;
 static uint16_t m_frames_per_burst;
+static uint32_t m_frame_ticks;
 static tag_specific_type_t m_tag_type;
 static enum { LF_SENSE_STATE_NONE, LF_SENSE_STATE_ENABLE } m_lf_sense_state = LF_SENSE_STATE_ENABLE;
 

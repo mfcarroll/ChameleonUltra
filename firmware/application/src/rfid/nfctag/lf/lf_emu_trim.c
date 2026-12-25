@@ -30,11 +30,11 @@
 #define LOOK_EVERY_BURST (8u)
 #define LOOK_LATER_BURSTS (10u)
 
-// Where a PSK burst starts, in 16 MHz ticks after a crest of the carrier on LF_RSSI. A carrier cycle is 128 ticks.
+// The phase of a PSK burst, in 16 MHz ticks after a crest of the carrier on LF_RSSI. A carrier cycle is 128 ticks.
 // A reader sees a subcarrier of half the carrier through one sample or crest per carrier cycle. If the card switches its
 // load at the wrong phase, that signal cancels, and a trimmed card would stay there for the whole burst.
 // PHASE_OFFSET was measured on one Ultra at a Proxmark3.
-// Every other burst starts 2 * PHASE_STEP later, so that a reader whose weak phase is elsewhere misses one burst at most.
+// Every other burst plays 2 * PHASE_STEP later, so that a reader whose weak phase is elsewhere misses one burst at most.
 #define PHASE_OFFSET (64u)
 #define PHASE_STEP (16u)
 
@@ -48,7 +48,7 @@ static struct {
     uint8_t slot;
     bool active;
     bool psk;
-    bool late_phase;   // where the last burst started. It alternates across fields too
+    bool late_phase;   // of the last burst. It alternates across fields too
     bool settled;      // no more looks in this field
     uint16_t bursts;   // in this field
     estimate_t known;  // from strong looks, in this field and before, or the stored value

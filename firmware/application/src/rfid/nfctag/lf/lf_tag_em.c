@@ -56,6 +56,7 @@ static nrf_pwm_clk_t m_pwm_clk = NRF_PWM_CLK_125kHz;
 #define LF_TAG_BURST_MIN_FRAMES 2
 #define LF_TAG_BURST_MAX_FRAMES 255
 static uint16_t m_frames_per_burst = LF_TAG_BURST_MIN_FRAMES;
+static uint32_t m_frame_ticks = 0;  // the PWM base clock's ticks in a frame
 
 static void render_trim(const lf_emu_plan_t *plan);
 
@@ -73,7 +74,7 @@ static void play_burst(void) {
                                                flags);
     }
     if (phased) {
-        lf_carrier_start_burst(start_task, offset);
+        lf_carrier_start_burst(start_task, offset, m_frames_per_burst * m_frame_ticks);
     }
 }
 
@@ -503,6 +504,7 @@ static void update_frames_per_burst(void) {
         n = LF_TAG_BURST_MAX_FRAMES;
     }
     m_frames_per_burst = (uint16_t)n;
+    m_frame_ticks = (uint32_t)ticks;
 }
 
 /** @brief lf card data loader

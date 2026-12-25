@@ -28,9 +28,9 @@ bool lf_carrier_check(int32_t learned_ppm10, bool *differs);
 // Finds a crest of the carrier, which runs at ppm10. About 1 ms with LF_MOD on. If this returns false, start the burst
 // without lf_carrier_start_burst().
 bool lf_carrier_find_crest(int32_t ppm10);
-// Triggers a task of the PWM offset ticks after a crest, and returns once the PWM has started, within about 0.1 ms.
-// start_task is what nrfx's playback functions return with NRFX_PWM_FLAG_START_VIA_TASK.
-void lf_carrier_start_burst(uint32_t start_task, uint8_t offset);
+// Starts a burst of burst_ticks so that its middle is offset ticks after a crest. Returns once the PWM has started, within
+// about 0.1 ms. start_task is what nrfx's playback functions return with NRFX_PWM_FLAG_START_VIA_TASK.
+void lf_carrier_start_burst(uint32_t start_task, uint8_t offset, uint32_t burst_ticks);
 
 // The answers of the last long looks since the start, newest first. Returns how many there are.
 #define LF_CARRIER_LOG_N (8)

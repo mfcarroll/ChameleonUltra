@@ -47,6 +47,15 @@ bool fds_write_sync(uint16_t id, uint16_t key, uint16_t length, void *buffer) {
 
 static const lf_modulation_t PSK = {.modulation = LF_MODULATION_PSK};
 static int looks;
+// Where the crest search looked, and whether it finds one
+static int crests;
+static int32_t crest_ppm10;
+static bool crest_found = true;
+bool lf_carrier_find_crest(int32_t ppm10) {
+    crests++;
+    crest_ppm10 = ppm10;
+    return crest_found;
+}
 static int32_t playing;
 static bool trimmed;
 
@@ -277,6 +286,38 @@ int main(void) {
     assert(looks == 6 && !learned(&ppm));
     field(-300, 400);
     assert(looks == 7 && learned(&ppm) && ppm == -300);
+
+    // Every PSK burst starts at a phase, at the frequency that plays. The two offsets alternate, in a field and from field
+    // to field, and are a quarter of a carrier cycle (32 ticks) apart.
+    uint8_t offset, last = 0;
+    reset(LF_EMU_MODE_TRIM, true, 36, &PSK);
+    crests = 0;
+    for (int f = 0; f < 6; f++) {
+        reader = f < 3 ? 36 : -72;
+        field_on();
+        for (int b = 0; b <= f; b++) {
+            assert(lf_emu_trim_on_burst(&offset) && crest_ppm10 == playing);
+            assert(last == 0 || abs(offset - last) == 32);
+            last = offset;
+            burst_end();
+        }
+        lf_emu_trim_on_field_lost();
+    }
+    assert(crests == 21);
+    // Without a crest, the burst starts at once
+    crest_found = false;
+    assert(!lf_emu_trim_on_burst(&offset) && crests == 22);
+    crest_found = true;
+    // Stock doesn't search, and neither do ASK and FSK
+    reset(LF_EMU_MODE_STOCK, false, 0, &PSK);
+    field_on();
+    assert(!lf_emu_trim_on_burst(&offset));
+    for (size_t k = 1; k < 3; k++) {
+        reset(LF_EMU_MODE_TRIM, false, 0, kinds[k]);
+        field_on();
+        assert(!lf_emu_trim_on_burst(&offset));
+    }
+    assert(crests == 22);
 
     // A wrong first look: the next one replaces it, and the wrong one is never stored
     reset(LF_EMU_MODE_TRIM, true, -19, &PSK);

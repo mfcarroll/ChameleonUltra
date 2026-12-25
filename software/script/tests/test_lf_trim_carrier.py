@@ -3,13 +3,14 @@
 Host tests of the trim against a reader whose carrier is off from this unit's clock.
 
 The model reader samples the emulated card once per cycle of its own carrier. Run this file with --table to print each
-type's step, worst residual and fade spacing.
+type's step, worst residual and fade spacing, and with --phase to print how strongly it sees the bursts of a PSK card.
 """
 
 import sys
 import unittest
 
 from lf_host import compile_and_run
+from test_lf_emu_trim import HEADERS
 from test_lf_wave_golden import PROTOCOL_CFLAGS, TYPES, make_inputs
 from test_lf_wave_trim import ALL_SOURCES, CARDS, factory_data, raw_record
 
@@ -239,6 +240,168 @@ int main(void) {
 }
 """
 
+PHASE = r"""
+#include "fds_util.h"
+#include "lf_carrier_look.h"
+#include "lf_emu_options.h"
+#include "lf_emu_trim.h"
+
+// The level a Proxmark3 sees of a PSK card at fc/2, every 8 ticks from the switching phase that cancels. Measured on 80
+// reads of an untrimmed card, whose phase slides through the whole cycle.
+static const double curve[17] = {0.05, 0.33, 0.72, 1.00, 0.97, 0.92, 0.87, 0.84, 0.80,
+                                 0.77, 0.73, 0.69, 0.64, 0.59, 0.50, 0.34, 0.05};
+// That phase at the Proxmark3, in ticks after the crest that lf_carrier_find_crest() gives
+#define PROXMARK_NULL (7)
+// Reads with less than this failed
+#define READABLE (0.25)
+
+static double level(double ticks) {
+    const double at = (ticks / 128 - floor(ticks / 128)) * 16;
+    const int i = (int)at;
+    return curve[i] + (at - i) * (curve[i + 1] - curve[i]);
+}
+
+static double gauss(void) {
+    const double u = (rand() + 1.0) / (RAND_MAX + 2.0), v = rand() / (double)RAND_MAX;
+    return sqrt(-2 * log(u)) * cos(2 * M_PI * v);
+}
+
+bool fds_read_sync(uint16_t id, uint16_t key, uint16_t *length, uint8_t *buffer) {
+    (void)id; (void)key; (void)length; (void)buffer;
+    return false;
+}
+bool fds_write_sync(uint16_t id, uint16_t key, uint16_t length, void *buffer) {
+    (void)id; (void)key; (void)length; (void)buffer;
+    return true;
+}
+bool lf_carrier_look(lf_carrier_result_t *r) { (void)r; return false; }
+bool lf_carrier_check(int32_t learned_ppm10, bool *differs) { (void)learned_ppm10; (void)differs; return false; }
+
+// The reader's carrier crests at the unit's tick 0 and every `period` ticks. The unit finds a crest to about a tick.
+static double now, period;
+static int32_t reader_ppm10;
+static lf_carrier_crest_t crest;
+bool lf_carrier_find_crest(int32_t ppm10) {
+    now += 16000;
+    crest.at = (uint32_t)llround(round(now / period) * period + gauss());
+    crest.period_q16 = (uint32_t)lround(128 / (1 + ppm10 / 1e7) * 65536);
+    return true;
+}
+
+// Plays bursts at a reader. Fills in the level it sees in each part of each burst, for each phase that could be its null.
+// aligned: start as the firmware does, else at any time.
+enum { BURSTS = 20, PARTS = 17 };
+static float levels[128][BURSTS][PARTS];
+static void play(bool aligned) {
+    const uint32_t burst = (8000000 + played.ticks - 1) / played.ticks * played.ticks;
+    for (int b = 0; b < BURSTS; b++) {
+        now += 32000 + rand() % 4096;  // the field check
+        uint8_t offset;
+        assert(lf_emu_trim_on_burst(&offset));
+        now += 2000 + rand() % 512;  // the arithmetic
+        // As lf_carrier_start_burst()
+        const double start = aligned ? (double)lf_carrier_next(&crest, offset - lf_carrier_drift(&crest, burst) / 2,
+                                                               (uint32_t)now + 1024)
+                                     : now + rand() % 128;
+        for (int p = 0; p < PARTS; p++) {
+            // The part's phase, from the whole frames before it
+            const double cycles_on = floor((double)p / (PARTS - 1) * burst / played.ticks * cycles);
+            const double at = start + cycles_on * played.ticks / cycles;
+            for (int null = 0; null < 128; null++) {
+                levels[null][b][p] = (float)level(at - floor(at / period) * period - null);
+            }
+        }
+        now = start + burst;
+        if (now > 2e9) {
+            now -= floor(now / period) * period;  // the count starts again
+        }
+    }
+}
+
+static double lowest_in(const float *part) {
+    double lowest = 1;
+    for (int p = 0; p < PARTS; p++) {
+        lowest = fmin(lowest, part[p]);
+    }
+    return lowest;
+}
+// Whether a read of half a burst, about 250 ms, has an unreadable level in its middle. first: the part it starts at.
+static bool bad_read(const float *part, int first) { return part[first + PARTS / 4] < READABLE; }
+static bool dead(const float *part) {
+    bool all = true;
+    for (int first = 0; first <= PARTS / 2; first++) {
+        all = all && bad_read(part, first);
+    }
+    return all;
+}
+
+int main(int argc, char **argv) {
+    (void)argv;
+    // The trim's, three times its rms error in a strong field
+    const int error_ppm = 3;
+    lf_emu_options_load();
+    srand(1);
+    if (argc > 1) {
+        printf("type,lowest level at a Proxmark3,bad reads there,bad reads if bursts start at any time,"
+               "over all nulls: dead bursts,two dead bursts in a row\n");
+    }
+    while (next_card()) {
+        if (card_mod.modulation != LF_MODULATION_PSK || (card_mod.flags & LF_MODF_CARRIER_134)) {
+            continue;
+        }
+        load();
+        double lowest = 1;
+        int reads = 0, bad = 0, bad_random = 0, bursts = 0, dead_bursts = 0, pairs = 0;
+        for (int32_t ppm = -150; ppm <= 150; ppm += 25) {
+            for (int error = -error_ppm; error <= error_ppm; error += error_ppm) {
+                // The 0.7 ppm gives each reader another remainder of the ticks in a frame
+                reader_ppm10 = 10 * ppm + 7;
+                period = 128 / (1 + reader_ppm10 / 1e7);
+                assert(lf_emu_options_set(0, (lf_emu_slot_options_t) {LF_EMU_MODE_TRIM, LF_EMU_LEARNED_VALID,
+                                                                    (int16_t)(ppm + error)}));
+                lf_emu_plan_t plan;
+                assert(lf_emu_trim_on_load(0, 0, &card_mod, &plan));
+                trim(plan.trim_ppm10);
+                now = 0;
+                play(true);
+                for (int b = 0; b < BURSTS; b++) {
+                    lowest = fmin(lowest, lowest_in(levels[PROXMARK_NULL][b]));
+                    for (int first = 0; first <= PARTS / 2; first++) {
+                        reads++;
+                        bad += bad_read(levels[PROXMARK_NULL][b], first);
+                    }
+                    for (int null = 0; null < 128; null++) {
+                        bursts++;
+                        dead_bursts += dead(levels[null][b]);
+                        pairs += b > 0 && dead(levels[null][b]) && dead(levels[null][b - 1]);
+                    }
+                }
+                now = 0;
+                play(false);
+                for (int b = 0; b < BURSTS; b++) {
+                    for (int first = 0; first <= PARTS / 2; first++) {
+                        bad_random += bad_read(levels[PROXMARK_NULL][b], first);
+                    }
+                }
+            }
+        }
+        if (argc > 1) {
+            printf("%s,%.2f,%d of %d,%.3f,%.3f,%d\n", card_name, lowest, bad, reads, (double)bad_random / reads,
+                   (double)dead_bursts / bursts, pairs);
+            continue;
+        }
+        // At the Proxmark3, no part of any burst is weak
+        assert(lowest > 1.5 * READABLE && bad == 0);
+        // Whatever phase is a reader's null, it never sees two unreadable bursts in a row
+        assert(pairs == 0);
+        // Bursts that start at any time: 21 of 360 reads were weak from start to end on the bench
+        assert(bad_random > 0.04 * reads && bad_random < 0.12 * reads);
+        printf("%s\n", card_name);
+    }
+    return 0;
+}
+"""
+
 
 # Raw records in the shapes of types whose PSK entries hold more than one period, of the longest FSK type, and of two
 # cards for 134.2 kHz readers
@@ -249,6 +412,9 @@ SHAPES = {
     "diphase_134": (1, 2, 32, 0, 0, 1 | 2 | 8, 128),
     "psk1_134": (3, 1, 32, 2, 0, 8, 64),
 }
+
+
+POLICY = ("lf_emu_trim.c", "lf_emu_options.c", "utils/lf_carrier.c", "utils/line_fit.c")
 
 
 def cards(count):
@@ -268,10 +434,12 @@ def cards(count):
     return lines + [f"thin lf_raw {raw_record(*s).hex()}" for s in SHAPES.values()]
 
 
-def run(program, lines):
+def run(program, lines, sources=(), args=()):
     return compile_and_run(
         CARDS + READER + program,
-        sources=ALL_SOURCES,
+        sources=(*ALL_SOURCES, *sources),
+        args=args,
+        headers=HEADERS,
         cflags=(*PROTOCOL_CFLAGS, "-O2", "-Wno-unused-function"),
         stdin="\n".join(lines) + "\n",
     )
@@ -284,9 +452,16 @@ class TestTrimCarrier(unittest.TestCase):
             [line.split()[1] for line in lines], run(CHECK, lines).splitlines()
         )
 
+    def test_phase(self):
+        names = run(PHASE, cards(1), POLICY).splitlines()
+        self.assertIn("indala_224" if "indala_224" in names else "lf_raw", names)
+        self.assertGreaterEqual(len(names), 3)
+
 
 if __name__ == "__main__":
-    if "--table" in sys.argv:
+    if "--phase" in sys.argv:
+        print(run(PHASE, cards(1), POLICY, ["table"]), end="")
+    elif "--table" in sys.argv:
         table = run(TABLE, cards(1)).splitlines()
         for i, name in enumerate(SHAPES, len(table) - len(SHAPES)):
             table[i] = table[i].replace("lf_raw", name, 1)

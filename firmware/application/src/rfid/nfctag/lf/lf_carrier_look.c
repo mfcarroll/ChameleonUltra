@@ -168,14 +168,15 @@ bool lf_carrier_find_crest(int32_t ppm10) {
     return found;
 }
 
-void lf_carrier_start_burst(uint32_t start_task, uint8_t offset) {
+void lf_carrier_start_burst(uint32_t start_task, uint8_t offset, uint32_t burst_ticks) {
+    const int32_t start_offset = offset - lf_carrier_drift(&m_crest, burst_ticks) / 2;
     // The channel goes on while COUNT_START holds a count that has passed. From then on, a match always starts the PWM.
     nrf_timer_cc_write(COUNT, COUNT_START, count_now() - 1u);
     nrf_timer_event_clear(COUNT, COUNT_START_EVENT);
     nrfx_ppi_channel_assign(m_ppi_start, (uint32_t)nrf_timer_event_address_get(COUNT, COUNT_START_EVENT), start_task);
     nrfx_ppi_channel_enable(m_ppi_start);
     while (!nrf_timer_event_check(COUNT, COUNT_START_EVENT)) {
-        const uint32_t at = lf_carrier_next(&m_crest, offset, count_now() + START_AHEAD_TICKS);
+        const uint32_t at = lf_carrier_next(&m_crest, start_offset, count_now() + START_AHEAD_TICKS);
         nrf_timer_cc_write(COUNT, COUNT_START, at);
         // If an interrupt made the write come too late, the count passes without a match, and the loop picks a later crest
         while ((int32_t)(count_now() - at) <= 0) {
