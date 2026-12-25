@@ -56,7 +56,7 @@ typedef enum {
     // Presco
     // TAG_TYPE_PRESCO = 160,
     // Visa2000
-    // TAG_TYPE_VISA2000 = 165,
+    TAG_TYPE_VISA2000 = 165,
     // Viking
     TAG_TYPE_VIKING = 170,
     // Noralsy

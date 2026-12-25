@@ -343,6 +343,7 @@ class TagSpecificType(enum.IntEnum):
     PAC = 150
     # Presco
     # Visa2000
+    Visa2000 = 165
     Viking = 170
     # Noralsy
     Jablotron = 180
@@ -446,6 +447,8 @@ class TagSpecificType(enum.IntEnum):
             return "Farpointe/Pyramid"
         elif self == TagSpecificType.PAC:
             return "PAC/Stanley"
+        elif self == TagSpecificType.Visa2000:
+            return "Visa2000"
         elif self == TagSpecificType.Viking:
             return "Viking"
         elif self == TagSpecificType.Jablotron:

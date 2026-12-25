@@ -24,7 +24,7 @@ LF_PROTOCOL(em410x_electra)
 // 160, Presco
 // LF_PROTOCOL(presco)
 // 165, Visa2000
-// LF_PROTOCOL(visa2000)
+LF_PROTOCOL(visa2000)
 // 175, Noralsy
 // LF_PROTOCOL(noralsy)
 // 185, Nedap
