@@ -187,6 +187,97 @@ int main(void) {
 }
 """
 
+LOAD_PRELUDE = r"""
+#include <assert.h>
+#include <string.h>
+
+#include "nrf_log.h"
+#include "protocols/protocols.h"
+
+typedef enum { NRF_PWM_CLK_16MHz, NRF_PWM_CLK_1MHz, NRF_PWM_CLK_125kHz } nrf_pwm_clk_t;
+typedef struct {
+    uint16_t length;
+    uint8_t *buffer;
+} tag_data_buffer_t;
+#define LF_TAG_BURST_TARGET_MS 500
+#define LF_TAG_BURST_MIN_FRAMES 2
+#define LF_TAG_BURST_MAX_FRAMES 255
+static const nrf_pwm_sequence_t *m_pwm_seq;
+static nrf_pwm_clk_t m_pwm_clk;
+static uint16_t m_frames_per_burst;
+static tag_specific_type_t m_tag_type;
+static enum { LF_SENSE_STATE_NONE, LF_SENSE_STATE_ENABLE } m_lf_sense_state = LF_SENSE_STATE_ENABLE;
+
+// The clock that the PWM gets when it starts again after a load
+static nrf_pwm_clk_t started_clk;
+static bool lf_emulation_stop(void) { return true; }
+static void lf_emulation_resume(bool was_emulating) {
+    assert(was_emulating);
+    started_clk = m_pwm_clk;
+}
+
+// The types with a modulator of their own all play one frame of 128 ms here, at 125 kHz
+static void *old_alloc(void) { return NULL; }
+static void old_free(void *codec) { (void)codec; }
+static nrf_pwm_sequence_t *old_modulator(void *codec, uint8_t *data) {
+    (void)codec;
+    (void)data;
+    static nrf_pwm_values_wave_form_t v = {.counter_top = 16000};
+    static nrf_pwm_sequence_t seq = {.values.p_wave_form = &v, .length = 4};
+    return &seq;
+}
+#define OLD_TYPE {.alloc = old_alloc, .free = old_free, .modulator = old_modulator}
+const protocol hidprox = OLD_TYPE, ioprox = OLD_TYPE, paradox = OLD_TYPE, viking = OLD_TYPE, pac = OLD_TYPE;
+const protocol jablotron = OLD_TYPE, idteck = OLD_TYPE, pyramid = OLD_TYPE, indala = OLD_TYPE;
+
+// Type 105 is a thin codec, and its air format changes from case to case
+static lf_modulation_t mod;
+static bool describe(const uint8_t *data, lf_modulation_t *m) {
+    (void)data;
+    *m = mod;
+    return true;
+}
+static bool encode(const uint8_t *data, uint8_t *frame) {
+    memcpy(frame, data, 8);
+    return true;
+}
+#define THIN_TYPE ((tag_specific_type_t)105)
+const protocol *lf_protocol_find(tag_specific_type_t type) {
+    static const protocol thin = {.data_size = 8, .describe = describe, .encode = encode};
+    return type == THIN_TYPE ? &thin : NULL;
+}
+"""
+
+LOAD_TEST = r"""
+static void load(tag_specific_type_t type, nrf_pwm_clk_t clock, uint16_t frames) {
+    uint8_t data[LF_PROTOCOL_DATA_MAX] = {1, 2, 3, 4, 5, 6, 7, 8};
+    tag_data_buffer_t buffer = {sizeof(data), data};
+    assert(lf_tag_data_loadcb(type, &buffer) > 0);
+    assert(m_tag_type == type && started_clk == clock && m_frames_per_burst == frames);
+}
+
+int main(void) {
+    const lf_modulation_t ask = {
+        .modulation = LF_MODULATION_ASK, .coding = LF_ASK_MANCHESTER, .bit_cycles = 32, .frame_bits = 64,
+    };
+    const lf_modulation_t psk = {
+        .modulation = LF_MODULATION_PSK, .coding = LF_PSK_1, .bit_cycles = 32, .sub_div_0 = 2, .frame_bits = 64,
+    };
+    mod = ask;
+    load(THIN_TYPE, NRF_PWM_CLK_125kHz, 31);
+    mod.flags = LF_MODF_CARRIER_134;
+    load(THIN_TYPE, NRF_PWM_CLK_16MHz, 33);
+    // A type with its own modulator doesn't keep the clock of the slot before it
+    load(TAG_TYPE_HID_PROX, NRF_PWM_CLK_125kHz, 4);
+    mod = psk;
+    load(THIN_TYPE, NRF_PWM_CLK_1MHz, 31);
+    load(TAG_TYPE_HID_PROX, NRF_PWM_CLK_125kHz, 4);
+    mod.flags = LF_MODF_CARRIER_134;
+    load(THIN_TYPE, NRF_PWM_CLK_16MHz, 33);
+    return 0;
+}
+"""
+
 
 class TestBurst(unittest.TestCase):
     def test_every_frame_of_a_burst_is_whole(self):
@@ -216,6 +307,28 @@ class TestBurst(unittest.TestCase):
             "/** @brief lf card data loader",
         )
         compile_and_run(CLOCK_PRELUDE + clock + frames + CLOCK_TEST)
+
+    def test_load_sets_the_clock(self):
+        path = "rfid/nfctag/lf/lf_tag_em.c"
+        sizes = source_text(
+            "rfid/nfctag/lf/lf_tag_em.h",
+            "#define LF_EM410X_TAG_ID_SIZE",
+            "void lf_tag_125khz_sense_switch(",
+        )
+        clock = source_text(
+            path, "static nrf_pwm_clk_t pwm_clk_for_type(", "static void pwm_init("
+        )
+        load = source_text(
+            path, "static int lf_tag_data_load(", "/** @brief Id card deposit"
+        )
+        compile_and_run(
+            LOAD_PRELUDE + sizes + clock + load + LOAD_TEST,
+            sources=(
+                "protocols/lf_protocol.c",
+                "utils/lf_modulation.c",
+                "utils/lf_wave.c",
+            ),
+        )
 
 
 if __name__ == "__main__":
