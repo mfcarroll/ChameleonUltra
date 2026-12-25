@@ -33,10 +33,10 @@
 // The phase of a PSK burst, in 16 MHz ticks after a crest of the carrier on LF_RSSI. A carrier cycle is 128 ticks.
 // A reader sees a subcarrier of half the carrier through one sample or crest per carrier cycle. If the card switches its
 // load at the wrong phase, that signal cancels, and a trimmed card would stay there for the whole burst.
-// On one Ultra at a Proxmark3, that phase is at 56 and the signal is best at 80. PHASE_OFFSET is halfway between the
-// two sides on which half of the best level is left.
+// On one Ultra at a Proxmark3, that phase is at 56 and the signal is best at 80. At PHASE_OFFSET, the
+// largest drift leaves the most signal (test_lf_trim_carrier.py --phase).
 // Every other burst plays 2 * PHASE_STEP later, so that a reader whose weak phase is elsewhere misses one burst at most.
-#define PHASE_OFFSET (117u)
+#define PHASE_OFFSET (113u)
 #define PHASE_STEP (16u)
 
 typedef struct {
