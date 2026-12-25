@@ -12,6 +12,8 @@
 #define T5577_BITRATE_MASK (0x001C0000)
 #define T5577_BITRATE_SHIFT (18)
 #define T5577_PSKCF_MASK (0x00000C00)
+#define T5577_X_BITRATE_MASK (0x00FC0000)
+#define T5577_MASTER_KEY_SHIFT (28)
 
 // Carrier cycles per bit for each bit rate value in block 0
 static const uint8_t t5577_bit_cycles[] = {8, 16, 32, 40, 50, 64, 100, 128};
@@ -32,6 +34,9 @@ static const struct {
     uint8_t coding;
     uint8_t flags;
 } t5577_ask[] = {
+    // PAC's description has no LF_MODF_INVERT, although a T5577 damps the antenna for a 1. Only the first line is for
+    // reading block 0.
+    {T5577_MODULATION_DIRECT, LF_ASK_NRZ, LF_MODF_INVERT},
     {T5577_MODULATION_DIRECT, LF_ASK_NRZ, 0},
     {T5577_MODULATION_MANCHESTER, LF_ASK_MANCHESTER, 0},
     {T5577_MODULATION_BIPHASE, LF_ASK_BIPHASE, 0},
@@ -100,19 +105,26 @@ uint32_t lf_modulation_to_t55xx(const lf_modulation_t *m) {
 
 bool lf_modulation_from_t55xx(uint32_t block0, lf_modulation_t *m) {
     const uint32_t bits = block0 & T5577_MODULATION_MASK;
+    const uint8_t master_key = block0 >> T5577_MASTER_KEY_SHIFT;
+    const bool extended = (block0 & T5577_X_MODE) && (master_key == 6 || master_key == 9);
+    const uint8_t max_block = (block0 >> T5577_MAXBLOCK_SHIFT) & T5577_MAXBLOCK_MASK;
     lf_modulation_t mod = {
         .bit_cycles = t5577_bit_cycles[(block0 & T5577_BITRATE_MASK) >> T5577_BITRATE_SHIFT],
-        .frame_bits = ((block0 >> T5577_MAXBLOCK_SHIFT) & T5577_MAXBLOCK_MASK) * T5577_BLOCK_BITS,
+        .frame_bits = (max_block ? max_block : 1) * T5577_BLOCK_BITS,
     };
-    // Extended mode gives the bit rate another meaning
-    if (mod.frame_bits == 0 || (block0 & T5577_X_MODE)) {
-        return false;
-    }
-    if (block0 & T5577_ST_TERMINATOR) {
+    if (extended) {
+        mod.bit_cycles = 2 * ((block0 & T5577_X_BITRATE_MASK) >> T5577_BITRATE_SHIFT) + 2;
+        if (block0 & T5577_X_SEQUENCE_START_MARKER) {
+            mod.frame_bits = 2 * (mod.frame_bits + 2);
+            if (mod.frame_bits > LF_FRAME_MAX_BITS) {
+                return false;
+            }
+        }
+    } else if (block0 & T5577_ST_TERMINATOR) {
         mod.flags |= LF_MODF_TERMINATOR;
     }
 
-    for (size_t i = 0; i < COUNT(t5577_ask); i++) {
+    for (size_t i = 0; i < COUNT(t5577_ask) && mod.modulation == 0; i++) {
         if (bits == t5577_ask[i].bits) {
             mod.modulation = LF_MODULATION_ASK;
             mod.coding = t5577_ask[i].coding;
@@ -137,6 +149,17 @@ bool lf_modulation_from_t55xx(uint32_t block0, lf_modulation_t *m) {
     }
     if (mod.modulation == 0) {
         return false;
+    }
+    if (extended && (block0 & T5577_X_INVERSE_DATA)) {
+        if (mod.modulation == LF_MODULATION_ASK && mod.coding == LF_ASK_BIPHASE) {
+            mod.flags ^= LF_MODF_INVERT;
+        } else if (mod.modulation == LF_MODULATION_FSK) {
+            const uint8_t div = mod.sub_div_0;
+            mod.sub_div_0 = mod.sub_div_1;
+            mod.sub_div_1 = div;
+        } else if (mod.modulation != LF_MODULATION_PSK || mod.coding != LF_PSK_1) {
+            return false;
+        }
     }
     // The data can be anything, so the level or the phase can end a frame on the wrong side
     if ((mod.modulation == LF_MODULATION_ASK && mod.coding == LF_ASK_BIPHASE) ||

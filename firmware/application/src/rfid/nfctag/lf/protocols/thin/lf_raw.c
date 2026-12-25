@@ -23,7 +23,8 @@ static bool only_known_values(const lf_modulation_t *m) {
             return !(m->flags & ~(LF_MODF_INVERT | LF_MODF_TWICE | LF_MODF_TERMINATOR)) && m->sub_div_0 == 0 &&
                    m->sub_div_1 == 0;
         case LF_MODULATION_FSK:
-            return !(m->flags & ~(LF_MODF_INVERT | LF_MODF_TWICE | LF_MODF_FSK_EDGE_SET(0x03))) && m->coding == 0;
+            return !(m->flags & ~(LF_MODF_INVERT | LF_MODF_TWICE | LF_MODF_TERMINATOR | LF_MODF_FSK_EDGE_SET(0x03))) &&
+                   m->coding == 0;
         case LF_MODULATION_PSK:
             return !(m->flags & ~(LF_MODF_INVERT | LF_MODF_TWICE)) && m->sub_div_1 == 0;
         default:

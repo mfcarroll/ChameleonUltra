@@ -75,8 +75,15 @@ uint8_t lf_protocol_t55xx_blocks(const protocol *p, const uint8_t *data, uint32_
 // Block 0 for this description, without the password bit. Returns 0 if a T5577 can't produce it.
 uint32_t lf_modulation_to_t55xx(const lf_modulation_t *m);
 
-// The reverse of lf_modulation_to_t55xx(). Returns false for a block 0 that lf_modulation_t can't describe. The password
-// bit has no effect. A terminator sets LF_MODF_TERMINATOR, which lf_wave_render() refuses except for Manchester.
+// How a T5577 with this block 0 sends its data in regular-read mode. Returns false if lf_modulation_t can't describe it.
+//   - With maxblock 0 the frame is block 0 itself.
+//   - With extended mode's sequence start marker the frame is the bits 10, the data blocks, the bits 01 and the data
+//     blocks again. More than three data blocks don't fit a frame.
+//   - Extended mode's inverse data returns false for NRZ, Manchester, PSK2 and PSK3. Clear that bit and invert the
+//     data blocks instead.
+//   - The bits for the password, answer-on-request, OTP, fast downlink and init delay have no effect.
+// lf_wave_render() can still refuse the description: a terminator with biphase or PSK, a rate that isn't a multiple of
+// the PSK subcarrier, a rate too fast for the PWM, or FSK that is too long for the buffer.
 bool lf_modulation_from_t55xx(uint32_t block0, lf_modulation_t *m);
 
 // Looks for one frame in a window of nbits demodulated bits, at every start position and in both polarities. The bits

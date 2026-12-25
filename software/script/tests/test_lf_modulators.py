@@ -168,9 +168,10 @@ int main(void) {
                         checked++;
                     }
 
-                    m.coding = LF_ASK_MANCHESTER;
-                    if (!invert) {
+                    // Manchester has the terminator without LF_MODF_INVERT, NRZ with it
+                    {
                         lf_modulation_t terminated = m;
+                        terminated.coding = invert ? LF_ASK_NRZ : LF_ASK_MANCHESTER;
                         terminated.flags |= LF_MODF_TERMINATOR;
                         assert(render(&terminated, frame, &w, false));
                         assert(w.n == m.frame_bits + LF_TERMINATOR_BITS);
@@ -189,7 +190,13 @@ int main(void) {
                         // The nearest rule keeps the frame within half a period of its true length
                         const int32_t off = (int32_t)lf_host_wave_ticks(&w) - m.frame_bits * m.bit_cycles;
                         assert(2 * off <= 10 && 2 * off >= -10);
-                        checked++;
+                        lf_modulation_t terminated = m;
+                        terminated.flags |= LF_MODF_TERMINATOR;
+                        const int32_t frame_ticks = (int32_t)lf_host_wave_ticks(&w);
+                        assert(render(&terminated, frame, &w, false));
+                        assert(lf_host_wave_matches(&terminated, &w, frame));
+                        assert((int32_t)lf_host_wave_ticks(&w) == frame_ticks + LF_TERMINATOR_BITS * m.bit_cycles);
+                        checked += 2;
                     }
 
                     m.modulation = LF_MODULATION_PSK;
@@ -285,7 +292,16 @@ int main(void) {
     assert(!render(m, 64));
     m.flags = LF_MODF_TERMINATOR, m.coding = LF_ASK_BIPHASE;
     assert(!render(m, 64));
+    m = ask, m.flags = LF_MODF_TERMINATOR, m.coding = LF_ASK_NRZ, m.frame_bits = 8;
+    assert(!render(m, 64));
+    m.flags |= LF_MODF_INVERT;
+    assert(render(m, 64));
     m = fsk, m.flags = LF_MODF_TERMINATOR;
+    assert(render(m, 64));
+    assert(!render(m, 11));  // one entry short of the terminator
+    m.flags |= LF_MODF_TWICE;
+    assert(!render(m, 64));
+    m = fsk, m.flags = LF_MODF_TERMINATOR, m.bit_cycles = 4, m.sub_div_0 = 4;  // no whole fc/10 period in the terminator
     assert(!render(m, 64));
     m = psk, m.flags = LF_MODF_TERMINATOR;
     assert(!render(m, 64));
