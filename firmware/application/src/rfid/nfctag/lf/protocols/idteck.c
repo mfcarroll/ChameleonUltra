@@ -34,8 +34,8 @@ static uint8_t *idteck_get_data(idteck_codec *d) {
     return d->data;
 }
 
-// Checks the preamble only. Don't refuse a wrong checksum here: a slot can hold such a card, and a new slot's default
-// card is one.
+// Checks the preamble only. Don't add the byte sum that the CLI and Proxmark3 compute: real cards fail it. Proxmark3's
+// one worked example takes the checksum over a descrambled payload, and how to descramble it isn't published.
 static bool idteck_decode(const uint8_t *frame, uint8_t *data) {
     if (lf_bits_get(frame, 0, 32) != IDTECK_PREAMBLE) {
         return false;
