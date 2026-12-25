@@ -217,6 +217,13 @@ class TestGProxII(unittest.TestCase):
         self.assertEqual(fields["Check bits"], "2 (needs --raw)")
         self.assertEqual(fields["Profile"], "0x0101 (needs --raw)")
         self.assertEqual(self.card("--raw", fields["Raw"]), card)
+        # One difference in each card: check bits, profile, a bit after the card number, and the parity of a 40-bit card
+        for data in ("8D6A01003D829CC000", "8D6801013D829CC000", "8D6801003D829CC001"):
+            fields = dict(gproxii.PROTOCOL.describe_card(bytes.fromhex(data)))
+            self.assertIn("Profile", fields, data)
+        card = bytearray(gproxii.pack(141, 40, 123, 1337))
+        card[4] ^= 0x80
+        self.assertIn("Profile", dict(gproxii.PROTOCOL.describe_card(bytes(card))))
 
     def test_client_arguments(self):
         self.assertEqual(gproxii.PROTOCOL.tag_type, 130)
@@ -264,8 +271,9 @@ class TestGProxII(unittest.TestCase):
         wrong_parity_36[4] ^= 0x80
         for data in (
             FACTORY[2:],
-            FACTORY[:-2],
-            FACTORY + "00",
+            # Only the length is wrong: the parity of a 40-bit card isn't checked
+            gproxii.pack(141, 40, 123, 1337)[:-1].hex(),
+            gproxii.pack(141, 40, 123, 1337).hex() + "00",
             "8D6C01003D829CC000",
             "8D6801003D829C8000",
             wrong_parity_36.hex(),
