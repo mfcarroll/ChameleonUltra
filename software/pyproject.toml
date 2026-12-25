@@ -13,7 +13,7 @@ dependencies = [
 [tool.pyrefly]
 project-includes = ["**/*"]
 project-excludes = ["**/.venv"]
-search-path = ["script"]
+search-path = ["script", "script/tests"]
 baseline = "pyrefly-baseline.json"
 baseline-matching-mode = "concise-description"
 # The CLI imports these optional packages inside the commands that use them

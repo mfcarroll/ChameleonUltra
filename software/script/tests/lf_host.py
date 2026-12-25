@@ -32,12 +32,13 @@ typedef struct {
     uint32_t end_delay;
 } nrf_pwm_sequence_t;
 
-#define NRF_PWM_VALUES_LENGTH(array) (sizeof(array) / sizeof(uint16_t))
+#define NRF_PWM_VALUES_LENGTH(array) (sizeof(array) / (sizeof(uint16_t)))
 """,
     "nordic_common.h": r"""
 #pragma once
 #define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
 #define IS_SET(value, bit) (((value) >> (bit)) & 1)
+#define SET_BIT(value, bit) ((value) |= (1U << (bit)))
 #define UNUSED_PARAMETER(x) ((void)(x))
 """,
     "nrf_log.h": r"""
@@ -53,7 +54,7 @@ typedef struct {
 }
 
 
-def compile_and_run(test_source, sources=(), args=(), cflags=()):
+def compile_and_run(test_source, sources=(), args=(), cflags=(), stdin=None):
     """
     Compile a C program with firmware sources, run it and return its stdout.
 
@@ -62,6 +63,7 @@ def compile_and_run(test_source, sources=(), args=(), cflags=()):
     :param sources: firmware .c files, relative to firmware/application/src/rfid/nfctag/lf
     :param args: command line arguments for the program
     :param cflags: extra compiler flags
+    :param stdin: text for the program's standard input
     Raises CalledProcessError if the compiler reports a warning or the program fails.
     """
     with tempfile.TemporaryDirectory() as temp_name:
@@ -95,6 +97,10 @@ def compile_and_run(test_source, sources=(), args=(), cflags=()):
         ]
         subprocess.run(command, check=True)
         result = subprocess.run(
-            [str(binary), *args], check=True, stdout=subprocess.PIPE, text=True
+            [str(binary), *args],
+            check=True,
+            input=stdin,
+            stdout=subprocess.PIPE,
+            text=True,
         )
         return result.stdout

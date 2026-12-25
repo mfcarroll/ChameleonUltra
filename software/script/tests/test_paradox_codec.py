@@ -1,35 +1,10 @@
 #!/usr/bin/env python3
 """Compile and exercise Paradox firmware codec through its public protocol API."""
 
-import subprocess
-import tempfile
 import unittest
-from pathlib import Path
 from unittest import main
 
-
-HOST_PWM_HEADER = r"""
-#pragma once
-#include <stdint.h>
-
-typedef struct {
-    uint16_t channel_0;
-    uint16_t channel_1;
-    uint16_t channel_2;
-    uint16_t counter_top;
-} nrf_pwm_values_wave_form_t;
-
-typedef union {
-    nrf_pwm_values_wave_form_t *p_wave_form;
-} nrf_pwm_values_t;
-
-typedef struct {
-    nrf_pwm_values_t values;
-    uint16_t length;
-    uint32_t repeats;
-    uint32_t end_delay;
-} nrf_pwm_sequence_t;
-"""
+from lf_host import compile_and_run
 
 
 HOST_TEST = r"""
@@ -298,33 +273,7 @@ int main(void) {
 
 class TestParadoxCodec(unittest.TestCase):
     def test_firmware_codec(self):
-        root = Path(__file__).resolve().parents[3]
-        source_root = root / "firmware" / "application" / "src"
-        with tempfile.TemporaryDirectory() as temp_name:
-            temp = Path(temp_name)
-            (temp / "nrf_pwm.h").write_text(HOST_PWM_HEADER)
-            harness = temp / "paradox_host_test.c"
-            harness.write_text(HOST_TEST)
-            binary = temp / "paradox_host_test"
-            command = [
-                "gcc",
-                "-std=c11",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                f"-I{temp}",
-                f"-I{source_root / 'rfid' / 'nfctag'}",
-                f"-I{source_root / 'rfid' / 'nfctag' / 'lf'}",
-                f"-I{source_root}",
-                str(harness),
-                str(source_root / "rfid" / "nfctag" / "lf" / "protocols" / "paradox.c"),
-                str(source_root / "rfid" / "nfctag" / "lf" / "utils" / "fskdemod.c"),
-                "-lm",
-                "-o",
-                str(binary),
-            ]
-            subprocess.run(command, cwd=root, check=True)
-            subprocess.run([str(binary)], cwd=root, check=True)
+        compile_and_run(HOST_TEST, sources=("protocols/paradox.c", "utils/fskdemod.c"))
 
 
 if __name__ == "__main__":
