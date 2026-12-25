@@ -213,12 +213,6 @@ static bool lf_fsk_read(const protocol *p, uint8_t *data, uint32_t timeout_ms) {
 """
 
 SCAN_TEST = r"""
-static bool any_decode(const uint8_t *card_frame, uint8_t *data) {
-    (void)card_frame;
-    (void)data;
-    return true;
-}
-
 static uint16_t scan(const uint8_t *request, uint16_t length) {
     return cmd_processor_lf_protocol_scan(0, 0, length, (uint8_t *)request)->status;
 }
@@ -378,6 +372,7 @@ class TestLfCommands(unittest.TestCase):
         compile_and_run(
             PRELUDE + SCAN_PRELUDE + code + SCAN_TEST,
             sources=(
+                "protocols/thin/lf_raw.c",
                 "protocols/lf_protocol.c",
                 "utils/lf_modulation.c",
                 "utils/lf_wave.c",
