@@ -21,6 +21,8 @@ LF_PROTOCOL(gallagher)
 LF_PROTOCOL(gproxii)
 // 140, InstaFob
 LF_PROTOCOL(instafob)
+// 150, PAC/Stanley
+LF_PROTOCOL(pac)
 // 160, Presco
 // LF_PROTOCOL(presco)
 // 165, Visa2000

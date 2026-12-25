@@ -266,6 +266,7 @@ class TestLfProtocol(unittest.TestCase):
                 *SOURCES,
                 "protocols/lf_protocol_registry.c",
                 "protocols/em410x.c",
+                "protocols/pac.c",
                 "protocols/viking.c",
                 "utils/manchester.c",
                 "../../hex_utils.c",
