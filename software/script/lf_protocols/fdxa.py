@@ -36,7 +36,7 @@ class Fdxa(LFProtocol):
             raise ArgsParserError(str(error)) from None
 
     def describe_card(self, card_data):
-        return [("ID", card_data.hex().upper())]
+        return [("ID", check(card_data).hex().upper())]
 
 
 PROTOCOL = Fdxa()
