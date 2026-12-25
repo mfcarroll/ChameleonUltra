@@ -30,6 +30,14 @@
 #define LOOK_EVERY_BURST (8u)
 #define LOOK_LATER_BURSTS (10u)
 
+// Where a PSK burst starts, in 16 MHz ticks after a crest of the carrier on LF_RSSI. A carrier cycle is 128 ticks.
+// A reader sees a subcarrier of half the carrier through one sample or crest per carrier cycle. If the card switches its
+// load at the wrong phase, that signal cancels, and a trimmed card would stay there for the whole burst.
+// PHASE_OFFSET was measured on one Ultra at a Proxmark3.
+// Every other burst starts 2 * PHASE_STEP later, so that a reader whose weak phase is elsewhere misses one burst at most.
+#define PHASE_OFFSET (64u)
+#define PHASE_STEP (16u)
+
 typedef struct {
     float ppm;
     float weight;  // 0: no estimate
@@ -39,7 +47,8 @@ typedef struct {
 static struct {
     uint8_t slot;
     bool active;
-    bool look_first;   // the first frame waits for a look, even if the reader is known
+    bool psk;
+    bool late_phase;   // where the last burst started. It alternates across fields too
     bool settled;      // no more looks in this field
     uint16_t bursts;   // in this field
     estimate_t known;  // from strong looks, in this field and before, or the stored value
@@ -140,8 +149,7 @@ bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t 
     }
     m_trim.active = true;
     m_trim.status.mode = LF_EMU_MODE_TRIM;
-    // The short check lets a reader up to 75 ppm away pass, and PSK reads already fail at half of that
-    m_trim.look_first = mod->modulation == LF_MODULATION_PSK;
+    m_trim.psk = mod->modulation == LF_MODULATION_PSK;
     m_trim.known = stored_estimate();
     set_trim(&m_trim.known);
     plan->trim_ppm10 = m_trim.status.trim_ppm10;
@@ -160,7 +168,8 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     set_trim(&m_trim.known);
 
     bool differs = false;
-    if (m_trim.look_first || !confirmed(&m_trim.known)) {
+    // The short check lets a reader up to 75 ppm away pass, and PSK reads already fail at half of that
+    if (m_trim.psk || !confirmed(&m_trim.known)) {
         look();
     } else {
         m_trim.status.checks++;
@@ -172,6 +181,16 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     }
     plan->trim_ppm10 = m_trim.status.trim_ppm10;
     return plan->trim_ppm10 != rendered;
+}
+
+bool lf_emu_trim_on_burst(uint8_t *offset) {
+    // The level of an ASK or FSK card hardly depends on the phase
+    if (!m_trim.active || !m_trim.psk || !lf_carrier_find_crest(m_trim.status.trim_ppm10)) {
+        return false;
+    }
+    m_trim.late_phase = !m_trim.late_phase;
+    *offset = m_trim.late_phase ? PHASE_OFFSET + PHASE_STEP : PHASE_OFFSET - PHASE_STEP;
+    return true;
 }
 
 bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan) {

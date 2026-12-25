@@ -15,6 +15,7 @@
 #define LF_CARRIER_SAADC_CC (158u)
 #define LF_CARRIER_LOOK_N (512u)   // samples for lf_carrier_estimate(), 5.06 ms
 #define LF_CARRIER_CHECK_N (128u)  // samples for lf_carrier_differs(), 1.26 ms
+#define LF_CARRIER_CREST_N (64u)   // samples for lf_carrier_crest(), 0.63 ms
 #define LF_CARRIER_WORK_N (256u)   // floats of scratch for lf_carrier_estimate()
 #define LF_CARRIER_MAX_PPM (32000)
 
@@ -47,3 +48,17 @@ lf_carrier_status_t lf_carrier_estimate(const int16_t *x, uint32_t nominal_hz, f
 // true for the same reader. That happens often from +10,000 to +15,000 ppm of 125 kHz, and mostly from -1000 to +13,000
 // ppm of 134.2 kHz.
 bool lf_carrier_differs(const int16_t *x, uint32_t nominal_hz, int32_t learned_ppm10, uint16_t *ripple);
+
+// The carrier's crests in the samples of LF_RSSI, on a 16 MHz count that wraps at 32 bits
+typedef struct {
+    uint32_t at;          // the count at one of the crests
+    uint32_t period_q16;  // from one crest to the next, in 1/65536 ticks
+} lf_carrier_crest_t;
+
+// Finds a crest in LF_CARRIER_CREST_N samples at x. last is the count at the last sample. ppm10 is the carrier's
+// frequency, from lf_carrier_estimate(). If the ripple is under 50, returns false.
+bool lf_carrier_crest(const int16_t *x, uint32_t nominal_hz, int32_t ppm10, uint32_t last, lf_carrier_crest_t *c);
+
+// The first count at or after earliest that is offset ticks after a crest. earliest must be less than 2^31 ticks after
+// c->at.
+uint32_t lf_carrier_next(const lf_carrier_crest_t *c, uint8_t offset, uint32_t earliest);

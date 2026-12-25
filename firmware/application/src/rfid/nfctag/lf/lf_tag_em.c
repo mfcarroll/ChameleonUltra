@@ -61,12 +61,19 @@ static void render_trim(const lf_emu_plan_t *plan);
 
 // Plays m_frames_per_burst frames and stops
 static void play_burst(void) {
+    uint8_t offset;
+    const bool phased = lf_emu_trim_on_burst(&offset);
+    const uint32_t flags = NRFX_PWM_FLAG_STOP | (phased ? NRFX_PWM_FLAG_START_VIA_TASK : 0);
+    uint32_t start_task;
     if (m_pwm_seq->repeats == 0) {
-        nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, m_frames_per_burst, NRFX_PWM_FLAG_STOP);
+        start_task = nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, m_frames_per_burst, flags);
     } else {
         // Only the shared buffer's waveforms have repeats. lf_wave.h says why they play in two parts.
-        nrfx_pwm_complex_playback(&m_broadcast, lf_wave_body(), lf_wave_last_entry(), m_frames_per_burst,
-                                  NRFX_PWM_FLAG_STOP);
+        start_task = nrfx_pwm_complex_playback(&m_broadcast, lf_wave_body(), lf_wave_last_entry(), m_frames_per_burst,
+                                               flags);
+    }
+    if (phased) {
+        lf_carrier_start_burst(start_task, offset);
     }
 }
 

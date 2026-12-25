@@ -109,3 +109,28 @@ bool lf_carrier_differs(const int16_t *x, uint32_t nominal_hz, int32_t learned_p
     const float limit = SAME_PPM_COUNTS / (float)*ripple;
     return fabsf(ppm) > (limit > SAME_PPM ? limit : SAME_PPM);
 }
+
+bool lf_carrier_crest(const int16_t *x, uint32_t nominal_hz, int32_t ppm10, uint32_t last, lf_carrier_crest_t *c) {
+    if (carrier_ripple(x, LF_CARRIER_CREST_N) < MIN_RIPPLE) {
+        return false;
+    }
+    const double carrier = nominal_hz * (1.0 + ppm10 / 1e7);
+    const double period = 16000000.0 / carrier;
+    // line_phase() gives the phase at this sample
+    const uint32_t mid = (LF_CARRIER_CREST_N - 1u) / 2u;
+    const float turns = line_phase(x, LF_CARRIER_CREST_N, (float)(carrier - (double)SAMPLE_HZ), SAMPLE_HZ) / TWO_PI_F;
+    c->at = last - (LF_CARRIER_CREST_N - 1u - mid) * LF_CARRIER_SAADC_CC - (uint32_t)lroundf(turns * (float)period);
+    c->period_q16 = (uint32_t)lround(period * 65536.0);
+    return true;
+}
+
+uint32_t lf_carrier_next(const lf_carrier_crest_t *c, uint8_t offset, uint32_t earliest) {
+    const uint32_t first = c->at + offset;
+    const int32_t ahead = (int32_t)(earliest - first);
+    if (ahead <= 0) {
+        return first;
+    }
+    const uint64_t periods = (((uint64_t)ahead << 16) + c->period_q16 - 1u) / c->period_q16;
+    // Rounded up, so that the result isn't before earliest
+    return first + (uint32_t)((periods * c->period_q16 + 0xFFFFu) >> 16);
+}

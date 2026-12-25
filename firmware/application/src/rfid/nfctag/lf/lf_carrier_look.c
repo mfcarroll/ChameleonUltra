@@ -5,7 +5,9 @@
 #include "hw_connect.h"
 #include "nrf_gpio.h"
 #include "nrf_saadc.h"
+#include "nrf_timer.h"
 #include "nrfx_lpcomp.h"
+#include "nrfx_ppi.h"
 
 // LF_MOD's time to pull LF_RSSI down to a steady level
 #define SETTLE_US (300)
@@ -18,6 +20,19 @@
 _Static_assert(SKIP_N + LF_CARRIER_LOOK_N <= LF_ADC_BUF_SIZE, "a look doesn't fit the SAADC's buffer");
 _Static_assert(LF_CARRIER_WORK_N * sizeof(float) <= LF_ADC_BUF_SIZE * sizeof(nrf_saadc_value_t),
                "the work floats don't fit the SAADC's other buffer");
+
+// The count that lines a burst up with the carrier. The LF reader has TIMER2 and TIMER3, and the SoftDevice TIMER0.
+#define COUNT NRF_TIMER1
+#define COUNT_START NRF_TIMER_CC_CHANNEL0  // starts the burst
+#define COUNT_NOW NRF_TIMER_CC_CHANNEL1
+#define COUNT_END NRF_TIMER_CC_CHANNEL2    // the end of a capture
+#define COUNT_START_EVENT nrf_timer_compare_event_get(COUNT_START)
+// From reading the count to setting COUNT_START, lf_carrier_next() has to run
+#define START_AHEAD_TICKS (1024u)
+static bool m_count_ready = false;      // the PPI channels are allocated
+static nrf_ppi_channel_t m_ppi_end;     // the SAADC's END captures COUNT_END
+static nrf_ppi_channel_t m_ppi_start;   // COUNT_START starts the PWM
+static lf_carrier_crest_t m_crest;
 
 static lf_carrier_result_t m_log[LF_CARRIER_LOG_N];
 static uint8_t m_log_next = 0;
@@ -98,6 +113,76 @@ bool lf_carrier_look(lf_carrier_result_t *r) {
     }
     lf_adc_return();
     return done;
+}
+
+static bool count_begin(void) {
+    if (!m_count_ready) {
+        if (nrfx_ppi_channel_alloc(&m_ppi_end) != NRFX_SUCCESS) {
+            return false;
+        }
+        if (nrfx_ppi_channel_alloc(&m_ppi_start) != NRFX_SUCCESS) {
+            nrfx_ppi_channel_free(m_ppi_end);
+            return false;
+        }
+        m_count_ready = true;
+    }
+    nrf_timer_task_trigger(COUNT, NRF_TIMER_TASK_STOP);
+    nrf_timer_mode_set(COUNT, NRF_TIMER_MODE_TIMER);
+    nrf_timer_bit_width_set(COUNT, NRF_TIMER_BIT_WIDTH_32);
+    nrf_timer_frequency_set(COUNT, NRF_TIMER_FREQ_16MHz);
+    nrf_timer_task_trigger(COUNT, NRF_TIMER_TASK_CLEAR);
+    nrf_timer_task_trigger(COUNT, NRF_TIMER_TASK_START);
+    nrfx_ppi_channel_assign(m_ppi_end, nrf_saadc_event_address_get(NRF_SAADC_EVENT_END),
+                            (uint32_t)nrf_timer_task_address_get(COUNT, nrf_timer_capture_task_get(COUNT_END)));
+    nrfx_ppi_channel_enable(m_ppi_end);
+    return true;
+}
+
+static void count_end(void) {
+    nrf_timer_task_trigger(COUNT, NRF_TIMER_TASK_STOP);
+    nrf_timer_task_trigger(COUNT, NRF_TIMER_TASK_SHUTDOWN);
+}
+
+static uint32_t count_now(void) {
+    nrf_timer_task_trigger(COUNT, nrf_timer_capture_task_get(COUNT_NOW));
+    return nrf_timer_cc_read(COUNT, COUNT_NOW);
+}
+
+bool lf_carrier_find_crest(int32_t ppm10) {
+    nrf_saadc_value_t *samples, *work;
+    if (!lf_adc_borrow(&samples, &work)) {
+        return false;
+    }
+    bool found = false;
+    if (count_begin()) {
+        // END comes a fixed time after the last sample. PHASE_OFFSET in lf_emu_trim.c was measured with that delay in it.
+        found = capture(samples, SKIP_N + LF_CARRIER_CREST_N) &&
+                lf_carrier_crest(samples + SKIP_N, LF_CARRIER_LOOK_HZ, ppm10, nrf_timer_cc_read(COUNT, COUNT_END),
+                                 &m_crest);
+        nrfx_ppi_channel_disable(m_ppi_end);
+        if (!found) {
+            count_end();
+        }
+    }
+    lf_adc_return();
+    return found;
+}
+
+void lf_carrier_start_burst(uint32_t start_task, uint8_t offset) {
+    // The channel goes on while COUNT_START holds a count that has passed. From then on, a match always starts the PWM.
+    nrf_timer_cc_write(COUNT, COUNT_START, count_now() - 1u);
+    nrf_timer_event_clear(COUNT, COUNT_START_EVENT);
+    nrfx_ppi_channel_assign(m_ppi_start, (uint32_t)nrf_timer_event_address_get(COUNT, COUNT_START_EVENT), start_task);
+    nrfx_ppi_channel_enable(m_ppi_start);
+    while (!nrf_timer_event_check(COUNT, COUNT_START_EVENT)) {
+        const uint32_t at = lf_carrier_next(&m_crest, offset, count_now() + START_AHEAD_TICKS);
+        nrf_timer_cc_write(COUNT, COUNT_START, at);
+        // If an interrupt made the write come too late, the count passes without a match, and the loop picks a later crest
+        while ((int32_t)(count_now() - at) <= 0) {
+        }
+    }
+    nrfx_ppi_channel_disable(m_ppi_start);
+    count_end();
 }
 
 bool lf_carrier_check(int32_t learned_ppm10, bool *differs) {
