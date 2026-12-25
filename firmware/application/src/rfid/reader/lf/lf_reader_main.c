@@ -5,6 +5,7 @@
 #include "bsp_time.h"
 #include "hex_utils.h"
 #include "lf_125khz_radio.h"
+#include "lf_frame_check.h"
 #include "lf_reader_data.h"
 #include "protocols/em410x.h"
 #include "protocols/hidprox.h"
@@ -307,6 +308,25 @@ uint8_t write_indala_to_t55xx(uint8_t *data, uint8_t *new_passwd, uint8_t *old_p
     uint8_t blk_count = indala_t55xx_writer(data, blks);
     if (blk_count == 0) return STATUS_PAR_ERR;
     return write_t55xx(blks, blk_count, new_passwd, old_passwds, old_passwd_count, use_passwd);
+}
+
+/**
+ * Search for a card of any thin codec that a shared reader can demodulate. data gets p->data_size bytes.
+ */
+uint8_t scan_lf_protocol(const protocol *p, uint8_t *data) {
+    if (p->decode == NULL) {
+        return STATUS_NOT_IMPLEMENTED;
+    }
+    const uint32_t timeout_ms = lf_frame_timeout_ms(p, g_timeout_readem_ms);
+    bool found;
+    if (p->mod.modulation == LF_MODULATION_ASK && p->mod.coding != LF_ASK_NRZ) {
+        found = lf_ask_read(p, data, timeout_ms);
+    } else if (p->mod.modulation == LF_MODULATION_FSK) {
+        found = lf_fsk_read(p, data, timeout_ms);
+    } else {
+        return STATUS_NOT_IMPLEMENTED;
+    }
+    return found ? STATUS_LF_TAG_OK : STATUS_LF_TAG_NO_FOUND;
 }
 
 /**

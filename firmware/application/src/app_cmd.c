@@ -1211,11 +1211,13 @@ static data_frame_tx_t *cmd_processor_indala_write_to_t55xx(uint16_t cmd, uint16
 }
 
 static data_frame_tx_t *cmd_processor_lf_protocol_scan(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
-    if (length != LF_PROTOCOL_TYPE_SIZE || get_lf_protocol(length, data) == NULL) {
+    const protocol *p = get_lf_protocol(length, data);
+    if (length != LF_PROTOCOL_TYPE_SIZE || p == NULL) {
         return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
     }
-    // No reader front end demodulates for lf_protocol_search() yet
-    return data_frame_make(cmd, STATUS_NOT_IMPLEMENTED, 0, NULL);
+    uint8_t card_data[LF_PROTOCOL_DATA_MAX] = {0};
+    status = scan_lf_protocol(p, card_data);
+    return data_frame_make(cmd, status, status == STATUS_LF_TAG_OK ? p->data_size : 0, card_data);
 }
 
 static data_frame_tx_t *cmd_processor_lf_protocol_write_to_t55xx(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {

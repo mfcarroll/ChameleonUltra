@@ -61,6 +61,8 @@ bool fsk_feed(fsk_t *m, uint16_t sample, bool *bit) {
     float bit0 = goertzel_power(m->goertzel_fc_8,  m->samples, m->bitrate, dc);
     float bit1 = goertzel_power(m->goertzel_fc_10, m->samples, m->bitrate, dc);
     *bit = (bit1 > bit0);
+    const float sum = bit0 + bit1;
+    m->contrast = sum > 0.0f ? (bit1 > bit0 ? bit1 - bit0 : bit0 - bit1) / sum : 0.0f;
 
     // Reset counter and clear sample buffer for the next bit
     m->c = 0;
@@ -85,7 +87,13 @@ fsk_t *fsk_alloc(uint8_t bitrate) {
     m->dc_block = false;
     m->dc_seen = false;
     m->dc_run = 0.0f;
+    m->contrast = 0.0f;
     m->goertzel_fc_8 = GOERTZEL(15625.0f, 125000.0f);
     m->goertzel_fc_10 = GOERTZEL(12500.0f, 125000.0f);
     return m;
+}
+
+void fsk_set_divisors(fsk_t *m, uint8_t div_0, uint8_t div_1) {
+    m->goertzel_fc_8 = GOERTZEL(125000.0f / div_0, 125000.0f);
+    m->goertzel_fc_10 = GOERTZEL(125000.0f / div_1, 125000.0f);
 }
