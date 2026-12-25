@@ -14,15 +14,20 @@ PRELUDE = r"""
 #include <stdlib.h>
 #include <string.h>
 
+#include "lf_carrier_look.h"
 #include "lf_emu_options.h"
+#include "lf_emu_trim.h"
 #include "protocols/protocols.h"
 
 #define STATUS_PAR_ERR 0x60
+#define STATUS_DEVICE_MODE_ERROR 0x66
+#define STATUS_NOT_IMPLEMENTED 0x69
 #define STATUS_SUCCESS 0x68
 #define TAG_MAX_SLOT_NUM 8
 #define PACKED __attribute__((packed))
 #define U16HTONS(x) ((uint16_t)(((x) & 0xFFu) << 8 | ((x) >> 8 & 0xFFu)))
 #define U16NTOHS(x) U16HTONS(x)
+#define U32HTONL(x) __builtin_bswap32(x)
 
 typedef struct {
     uint16_t length;
@@ -106,6 +111,26 @@ bool lf_emu_options_set(uint8_t slot, lf_emu_slot_options_t value) {
     options[slot] = value;
     return true;
 }
+bool lf_emu_mode_supported(uint8_t mode) { return mode <= LF_EMU_MODE_TRIM; }
+void lf_emu_trim_status(lf_emu_trim_status_t *s) {
+    *s = (lf_emu_trim_status_t) {
+        .mode = LF_EMU_MODE_TRIM, .trim_ppm10 = -1086, .fields = 0x102, .looks = 3, .refused = 4, .checks = 5, .differed = 6,
+    };
+}
+static void lf_tag_data_reload(tag_specific_type_t type) { loads += type == slot_type; }
+static uint8_t log_count;
+static bool look_works;
+uint8_t lf_carrier_log(lf_carrier_result_t looks[LF_CARRIER_LOG_N]) {
+    for (uint8_t i = 0; i < log_count; i++) {
+        looks[i] = (lf_carrier_result_t) {.ppm10 = -1086 - i, .ripple = 0x6A4, .snr_db = 40, .status = LF_CARRIER_OK};
+    }
+    return log_count;
+}
+static bool lf_tag_carrier_look(lf_carrier_result_t *r) {
+    memset(r, 0, sizeof(*r));
+    log_count += look_works;
+    return look_works;
+}
 """
 
 TEST = r"""
@@ -127,6 +152,7 @@ static uint16_t run(handler_t handler, const uint8_t *request, uint16_t length) 
 #define GET cmd_processor_lf_protocol_get_emu_data
 #define OPTIONS cmd_processor_lf_emu_options
 #define IDENTIFY cmd_processor_lf_raw_identify
+#define EMU_STATUS cmd_processor_lf_emu_status
 
 int main(void) {
     slot_data = calloc(1, SLOT_SIZE);
@@ -208,6 +234,24 @@ int main(void) {
     assert(run(IDENTIFY, record, 40) == STATUS_SUCCESS && frame.length == 0);
     record[0] = 2;
     assert(run(IDENTIFY, record, 40) == STATUS_PAR_ERR);
+    // Modes that aren't built are refused, and the slot keeps its options. The active slot loads its card again.
+    assert((RUN(OPTIONS, 7, LF_EMU_MODE_DRIVE, 0, 0, 0) == STATUS_NOT_IMPLEMENTED));
+    assert((RUN(OPTIONS, 7, LF_EMU_MODE_AUTO, 0, 0, 0) == STATUS_NOT_IMPLEMENTED));
+    assert(options[7].mode == LF_EMU_MODE_TRIM && loads == 1);
+    assert((RUN(OPTIONS, 0) == STATUS_SUCCESS && loads == 1));
+    assert((RUN(OPTIONS, 0, LF_EMU_MODE_TRIM, 0, 0, 0) == STATUS_SUCCESS && loads == 2));
+
+    static const uint8_t header[] = {2, 0xFF, 0xFF, 0xFB, 0xC2, 1, 2, 0, 3, 0, 4, 0, 5, 0, 6};
+    static const uint8_t look[] = {0xFF, 0xFF, 0xFB, 0xC2, 6, 0xA4, 40, 0};
+    assert(run(EMU_STATUS, NULL, 0) == STATUS_SUCCESS);
+    assert(frame.length == sizeof(header) && memcmp(frame.data, header, sizeof(header)) == 0);
+    assert((RUN(EMU_STATUS, 1) == STATUS_DEVICE_MODE_ERROR));
+    look_works = true;
+    assert((RUN(EMU_STATUS, 1) == STATUS_SUCCESS && frame.length == sizeof(header) + 8));
+    assert(memcmp(frame.data + sizeof(header), look, sizeof(look)) == 0);
+    log_count = LF_CARRIER_LOG_N;
+    assert((RUN(EMU_STATUS, 0) == STATUS_SUCCESS && frame.length == sizeof(header) + 8 * LF_CARRIER_LOG_N));
+    assert((RUN(EMU_STATUS, 2) == STATUS_PAR_ERR && RUN(EMU_STATUS, 1, 1) == STATUS_PAR_ERR));
     free(slot_data);
     return 0;
 }

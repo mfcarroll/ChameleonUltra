@@ -35,12 +35,16 @@ SRC_FILES += \
   $(PROJ_DIR)/rfid/nfctag/hf/nfc_seos.c \
   $(PROJ_DIR)/rfid/nfctag/lf/lf_tag_em.c \
   $(PROJ_DIR)/rfid/nfctag/lf/lf_emu_options.c \
+  $(PROJ_DIR)/rfid/nfctag/lf/lf_carrier_look.c \
+  $(PROJ_DIR)/rfid/nfctag/lf/lf_emu_trim.c \
   $(PROJ_DIR)/rfid/nfctag/lf/utils/fskdemod.c \
   $(PROJ_DIR)/rfid/nfctag/lf/utils/circular_buffer.c \
   $(PROJ_DIR)/rfid/nfctag/lf/utils/manchester.c \
   $(PROJ_DIR)/rfid/nfctag/lf/utils/lf_modulation.c \
   $(PROJ_DIR)/rfid/nfctag/lf/utils/lf_bits.c \
   $(PROJ_DIR)/rfid/nfctag/lf/utils/lf_wave.c \
+  $(PROJ_DIR)/rfid/nfctag/lf/utils/line_fit.c \
+  $(PROJ_DIR)/rfid/nfctag/lf/utils/lf_carrier.c \
   $(PROJ_DIR)/rfid/nfctag/lf/protocols/em410x.c \
   $(PROJ_DIR)/rfid/nfctag/lf/protocols/hidprox.c \
   $(PROJ_DIR)/rfid/nfctag/lf/protocols/pac.c \

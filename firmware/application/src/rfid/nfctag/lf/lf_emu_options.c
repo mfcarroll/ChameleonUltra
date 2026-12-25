@@ -19,7 +19,7 @@ _Static_assert(sizeof(lf_emu_options_t) == 36, "the flash record's layout change
 
 // FDS needs word-aligned data
 static lf_emu_options_t m_options __attribute__((aligned(4)));
-static bool m_changed = false;
+static volatile bool m_changed = false;
 
 static bool options_valid(const lf_emu_slot_options_t *options) {
 #if defined(PROJECT_CHAMELEON_LITE)
@@ -45,8 +45,15 @@ void lf_emu_options_load(void) {
 }
 
 void lf_emu_options_save(void) {
-    if (m_changed && fds_write_sync(FDS_LF_EMU_OPTIONS_FILE_ID, FDS_LF_EMU_OPTIONS_RECORD_KEY, sizeof(m_options), &m_options)) {
-        m_changed = false;
+    if (!m_changed) {
+        return;
+    }
+    // A field that ends during the write can change the options. The copy stays whole for FDS, and the change is still
+    // there for the next save, because the flag goes first.
+    m_changed = false;
+    lf_emu_options_t copy __attribute__((aligned(4))) = m_options;
+    if (!fds_write_sync(FDS_LF_EMU_OPTIONS_FILE_ID, FDS_LF_EMU_OPTIONS_RECORD_KEY, sizeof(copy), &copy)) {
+        m_changed = true;
     }
 }
 

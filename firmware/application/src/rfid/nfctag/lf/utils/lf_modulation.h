@@ -50,6 +50,8 @@ typedef enum {
 // Each carrier cycle then plays as LF_TICKS_PER_CYCLE_134 ticks of 16 MHz. That is 134.45 kHz, 0.19 % fast.
 #define LF_MODF_CARRIER_134 (0x08)
 #define LF_TICKS_PER_CYCLE_134 (119)
+// A trimmed waveform at 125 kHz: ticks of 16 MHz per carrier cycle
+#define LF_TICKS_PER_CYCLE_TRIM (128)
 // The FSK edge rule, in bits 4 and 5
 #define LF_MODF_FSK_EDGE_SHIFT (4)
 #define LF_MODF_FSK_EDGE(flags) ((lf_fsk_edge_t)(((flags) >> LF_MODF_FSK_EDGE_SHIFT) & 0x03))
@@ -72,9 +74,14 @@ typedef struct {
     nrf_pwm_values_wave_form_t *v;  // in: where the entries go. NULL to only count them
     uint16_t cap;                   // in: entries that fit in v
     uint8_t ticks_per_cycle;        // in: PWM ticks per carrier cycle, from lf_wave_ticks_per_cycle()
-    bool allow_repeats;             // in: a PSK bit may be one entry that the PWM repeats
+    uint8_t psk_periods;            // in: subcarrier periods per PSK entry, from lf_wave_psk_periods(). 0: a whole bit
+    int32_t trim_ticks;             // in: ticks to take out of the waveform, from lf_wave_trim_ticks(). < 0: to add
+    uint32_t nominal_ticks;         // in: `ticks` of the same waveform without a trim. Only a trim needs it
     uint16_t n;                     // out: entries written
     uint16_t repeats;               // out: extra plays of each entry
+    uint16_t longest;               // out: the largest counter_top
+    uint32_t ticks;                 // out: the waveform's length in PWM ticks, with the repeats
+    uint32_t remainder;             // only the modulators use it: the trim's rounding, carried from entry to entry
 } lf_wave_t;
 
 // Each function writes one frame's waveform. The frame holds frame_bits bits, starting at the most significant bit of
@@ -87,5 +94,20 @@ bool lf_mod_psk(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w);
 bool lf_wave_render(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w);
 
 // The ticks_per_cycle for this description, which also decides the PWM's base clock: LF_TICKS_PER_CYCLE_134 at 16 MHz with
-// LF_MODF_CARRIER_134, else 8 at 1 MHz for PSK and 1 at 125 kHz for ASK and FSK
-uint8_t lf_wave_ticks_per_cycle(const lf_modulation_t *m);
+// LF_MODF_CARRIER_134, else 8 at 1 MHz for PSK and 1 at 125 kHz for ASK and FSK. A trimmed waveform always plays at
+// 16 MHz, with LF_TICKS_PER_CYCLE_TRIM unless the description has LF_MODF_CARRIER_134.
+uint8_t lf_wave_ticks_per_cycle(const lf_modulation_t *m, bool trimmed);
+
+// The fewest subcarrier periods per PSK entry that fit `cap` entries, for lf_wave_t's psk_periods. A trim is finer with
+// fewer periods. The result leaves room for the copies that lf_wave_sequence() writes behind the waveform. Returns 0 for
+// ASK and FSK, and if the periods don't divide a bit.
+uint8_t lf_wave_psk_periods(const lf_modulation_t *m, uint16_t cap);
+
+// The furthest a trim goes, in tenths of a ppm
+#define LF_TRIM_MAX_PPM10 (320000)
+
+// The trim_ticks that match a reader's carrier. ppm10 is that carrier against 125 kHz, or against 134.2 kHz with
+// LF_MODF_CARRIER_134, by this unit's clock and in tenths of a ppm. `nominal` is the waveform rendered without a trim, and
+// needs no buffer. The result is a multiple of the plays per entry. It falls short of ppm10 if counter_top or the 32-bit
+// remainder can't hold more. Only entries of more than 247 cycles or very long raw frames get there.
+int32_t lf_wave_trim_ticks(const lf_modulation_t *m, const lf_wave_t *nominal, int32_t ppm10);

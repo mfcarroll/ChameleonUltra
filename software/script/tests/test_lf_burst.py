@@ -23,10 +23,29 @@ PLAYER = r"""
 
 typedef int nrfx_pwm_t;
 #define NRFX_PWM_FLAG_STOP 1
+#define NRFX_PWM_FLAG_LOOP 2
+#define NRFX_PWM_FLAG_NO_EVT_FINISHED 0x20
+#define NRFX_PWM_FLAG_START_VIA_TASK 0x80
 
 // What the PWM played, one byte per tick
 static uint8_t played[1 << 22];
 static uint32_t played_ticks;
+
+// Whether the burst starts at a phase of the carrier. The PWM then waits for its start task.
+static bool phased, started;
+static bool looping;  // the PWM starts over after `count` playbacks. The model plays them once.
+static uint32_t start_flags(void) {
+    return looping ? NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED
+                   : NRFX_PWM_FLAG_STOP | (phased ? NRFX_PWM_FLAG_START_VIA_TASK : 0);
+}
+static bool lf_emu_trim_on_burst(uint8_t *offset) {
+    *offset = 77;
+    return phased;
+}
+static void lf_carrier_start_burst(uint32_t start_task, uint8_t offset, uint32_t frame_ticks, uint16_t frames) {
+    assert(phased && !started && start_task == 0x4001C008 && offset == 77 && frame_ticks * frames == played_ticks);
+    started = true;
+}
 
 static void play_sequence(const nrf_pwm_sequence_t *seq, bool loops_done) {
     const uint16_t entries = seq->length / 4;
@@ -55,20 +74,21 @@ static void play_loops(const nrf_pwm_sequence_t *seq0, const nrf_pwm_sequence_t 
 }
 static uint32_t nrfx_pwm_simple_playback(const nrfx_pwm_t *pwm, const nrf_pwm_sequence_t *seq, uint16_t count,
                                          uint32_t flags) {
-    assert(pwm != NULL && flags == NRFX_PWM_FLAG_STOP);
+    assert(pwm != NULL && flags == start_flags());
     play_loops(seq, seq, count / 2 + count % 2, count % 2);
-    return 0;
+    return phased && !looping ? 0x4001C008 : 0;
 }
 static uint32_t nrfx_pwm_complex_playback(const nrfx_pwm_t *pwm, const nrf_pwm_sequence_t *seq0,
                                           const nrf_pwm_sequence_t *seq1, uint16_t count, uint32_t flags) {
-    assert(pwm != NULL && flags == NRFX_PWM_FLAG_STOP);
+    assert(pwm != NULL && flags == start_flags());
     play_loops(seq0, seq1, count, false);
-    return 0;
+    return phased && !looping ? 0x4001C008 : 0;
 }
 
 static const nrfx_pwm_t m_broadcast = 0;
 static const nrf_pwm_sequence_t *m_pwm_seq;
 static uint16_t m_frames_per_burst;
+static uint32_t m_frame_ticks;
 """
 
 TEST = r"""
@@ -87,21 +107,30 @@ static const protocol any = {.data_size = LF_FRAME_MAX_BYTES, .describe = descri
 static void check(const uint8_t *frame) {
     // The frame's waveform, one entry per period
     static nrf_pwm_values_wave_form_t v[2 * LF_FRAME_MAX_BITS * 64];
-    lf_wave_t w = {.v = v, .cap = sizeof(v) / sizeof(v[0]), .ticks_per_cycle = lf_wave_ticks_per_cycle(&mod)};
+    lf_wave_t w = {.v = v, .cap = sizeof(v) / sizeof(v[0]), .ticks_per_cycle = lf_wave_ticks_per_cycle(&mod, false), .psk_periods = 1};
     assert(lf_wave_render(&mod, frame, &w) && w.repeats == 0);
     uint8_t *expected = lf_host_wave_levels(&w);
     const uint32_t ticks = lf_host_wave_ticks(&w);
 
     uint8_t ticks_per_cycle;
+    phased = !phased;
     m_pwm_seq = lf_protocol_load(&any, frame, &ticks_per_cycle);
     assert(m_pwm_seq != NULL && ticks_per_cycle == w.ticks_per_cycle);
+    m_frame_ticks = ticks;
     for (m_frames_per_burst = 2; m_frames_per_burst <= 5; m_frames_per_burst++) {
+        started = false;
         play_burst();
+        assert(started == phased);
         assert(played_ticks == ticks * m_frames_per_burst);
         for (uint16_t i = 0; i < m_frames_per_burst; i++) {
             assert(memcmp(&played[i * ticks], expected, ticks) == 0);
         }
     }
+    // Without bursts, each loop is two whole frames
+    looping = true;
+    play_loop();
+    looping = false;
+    assert(played_ticks == 2 * ticks && memcmp(played, expected, ticks) == 0 && memcmp(&played[ticks], expected, ticks) == 0);
     free(expected);
 }
 
@@ -136,6 +165,7 @@ int main(void) {
         .modulation = LF_MODULATION_PSK, .coding = LF_PSK_1, .bit_cycles = 32, .sub_div_0 = 2, .frame_bits = 64,
     };
     check(frame);
+    phased = false;
     nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, 2, NRFX_PWM_FLAG_STOP);
     assert(played_ticks == 2 * 64 * 256 - 15 * 16);
     return 0;
@@ -157,6 +187,7 @@ typedef enum { NRF_PWM_CLK_16MHz, NRF_PWM_CLK_1MHz, NRF_PWM_CLK_125kHz } nrf_pwm
 static const nrf_pwm_sequence_t *m_pwm_seq;
 static nrf_pwm_clk_t m_pwm_clk;
 static uint16_t m_frames_per_burst;
+static uint32_t m_frame_ticks;
 """
 
 CLOCK_TEST = r"""
@@ -172,6 +203,7 @@ int main(void) {
         {1, NRF_PWM_CLK_125kHz, 16},  // 32.8 ms
         {8, NRF_PWM_CLK_1MHz, 16},    // 32.8 ms
         {LF_TICKS_PER_CYCLE_134, NRF_PWM_CLK_16MHz, 17},  // 30.5 ms
+        {LF_TICKS_PER_CYCLE_TRIM, NRF_PWM_CLK_16MHz, 16},  // 32.8 ms
     };
     m_pwm_seq = &seq;
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
@@ -181,7 +213,7 @@ int main(void) {
         m_pwm_clk = pwm_clk_for_ticks(cases[c].ticks_per_cycle);
         assert(m_pwm_clk == cases[c].clock);
         update_frames_per_burst();
-        assert(m_frames_per_burst == cases[c].frames);
+        assert(m_frames_per_burst == cases[c].frames && m_frame_ticks == 128u * 32 * cases[c].ticks_per_cycle);
     }
     return 0;
 }
@@ -191,6 +223,7 @@ LOAD_PRELUDE = r"""
 #include <assert.h>
 #include <string.h>
 
+#include "lf_emu_trim.h"
 #include "nrf_log.h"
 #include "protocols/protocols.h"
 
@@ -205,6 +238,7 @@ typedef struct {
 static const nrf_pwm_sequence_t *m_pwm_seq;
 static nrf_pwm_clk_t m_pwm_clk;
 static uint16_t m_frames_per_burst;
+static uint32_t m_frame_ticks;
 static tag_specific_type_t m_tag_type;
 static enum { LF_SENSE_STATE_NONE, LF_SENSE_STATE_ENABLE } m_lf_sense_state = LF_SENSE_STATE_ENABLE;
 
@@ -214,6 +248,23 @@ static bool lf_emulation_stop(void) { return true; }
 static void lf_emulation_resume(bool was_emulating) {
     assert(was_emulating);
     started_clk = m_pwm_clk;
+}
+
+static void render_trim(const lf_emu_plan_t *plan);
+
+// The policy, which trims by -108.6 ppm if the test says so
+static bool trim;
+static uint8_t tag_emulation_get_slot(void) { return 5; }
+static tag_data_buffer_t *get_buffer_by_tag_type(tag_specific_type_t type);
+void lf_tag_data_reload(tag_specific_type_t type);
+int lf_tag_data_loadcb(tag_specific_type_t type, tag_data_buffer_t *buffer);
+bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t *m, lf_emu_plan_t *plan) {
+    assert(slot == 5 && (emu_flags == LF_EMU_TRIM) == (m != NULL));
+    if (!trim || m == NULL) {
+        return false;
+    }
+    plan->trim_ppm10 = -1086;
+    return true;
 }
 
 // Type 105 is a thin codec, and its air format changes from case to case
@@ -229,12 +280,21 @@ static bool encode(const uint8_t *data, uint8_t *frame) {
 }
 #define THIN_TYPE ((tag_specific_type_t)105)
 const protocol *lf_protocol_find(tag_specific_type_t type) {
-    static const protocol thin = {.data_size = 8, .describe = describe, .encode = encode};
+    static const protocol thin = {
+        .data_size = 8, .describe = describe, .encode = encode, .emu_flags = LF_EMU_TRIM,
+    };
     return type == THIN_TYPE ? &thin : NULL;
 }
 """
 
 LOAD_TEST = r"""
+static uint8_t slot_data[LF_PROTOCOL_DATA_MAX] = {1, 2, 3, 4, 5, 6, 7, 8};
+static tag_data_buffer_t slot_buffer = {sizeof(slot_data), slot_data};
+static tag_data_buffer_t *get_buffer_by_tag_type(tag_specific_type_t type) {
+    (void)type;
+    return &slot_buffer;
+}
+
 static void load(tag_specific_type_t type, nrf_pwm_clk_t clock, uint16_t frames) {
     uint8_t data[LF_PROTOCOL_DATA_MAX] = {1, 2, 3, 4, 5, 6, 7, 8};
     tag_data_buffer_t buffer = {sizeof(data), data};
@@ -261,6 +321,31 @@ int main(void) {
     mod = psk;
     mod.flags = LF_MODF_CARRIER_134;
     load(THIN_TYPE, NRF_PWM_CLK_16MHz, 33);
+
+    // A trimmed card plays at 16 MHz, and its frame is 108.6 ppm longer: 28 ticks of 2048 * 128. The next stock load
+    // gets its own clock back.
+    trim = true;
+    mod = psk;
+    load(THIN_TYPE, NRF_PWM_CLK_16MHz, 31);
+    uint32_t ticks = 0;
+    for (size_t i = 0; i < m_pwm_seq->length / 4u; i++) {
+        ticks += m_pwm_seq->values.p_wave_form[i].counter_top;
+    }
+    assert(ticks * (m_pwm_seq->repeats + 1) == 2048 * 128 + 28);
+    trim = false;
+    load(THIN_TYPE, NRF_PWM_CLK_1MHz, 31);
+
+    // A change of the slot's options loads the card again, but only the card that is loaded
+    trim = true;
+    lf_tag_data_reload(TAG_TYPE_HID_PROX);
+    assert(m_pwm_clk == NRF_PWM_CLK_1MHz);
+    lf_tag_data_reload(THIN_TYPE);
+    assert(m_pwm_clk == NRF_PWM_CLK_16MHz && started_clk == NRF_PWM_CLK_16MHz);
+    m_tag_type = TAG_TYPE_UNDEFINED;
+    started_clk = NRF_PWM_CLK_125kHz;
+    lf_tag_data_reload(TAG_TYPE_UNDEFINED);
+    lf_tag_data_reload(THIN_TYPE);
+    assert(started_clk == NRF_PWM_CLK_125kHz);
     return 0;
 }
 """
@@ -271,7 +356,7 @@ class TestBurst(unittest.TestCase):
         play_burst = source_text(
             "rfid/nfctag/lf/lf_tag_em.c",
             "static void play_burst(",
-            "static void lf_field_lost(",
+            "// The field watch samples",
         )
         compile_and_run(
             PLAYER + play_burst + TEST,
@@ -306,9 +391,8 @@ class TestBurst(unittest.TestCase):
             path, "static nrf_pwm_clk_t pwm_clk_for_ticks(", "static void pwm_init("
         )
         load = source_text(
-            path, "static int lf_tag_data_load(", "/** @brief lf card data loader"
+            path, "static int lf_tag_data_load(", "bool lf_tag_data_factory("
         )
-        load += source_text(path, "int lf_tag_data_loadcb(", "}\n") + "}\n"
         compile_and_run(
             LOAD_PRELUDE + sizes + clock + load + LOAD_TEST,
             sources=(

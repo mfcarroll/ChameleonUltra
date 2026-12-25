@@ -11,9 +11,9 @@ NFCTAG = SOURCE / "rfid" / "nfctag"
 
 # The nRF5 SDK headers that the firmware files include. Each one becomes a file that includes HOST_HEADER.
 SDK_HEADERS = """
-    app_util.h bsp_delay.h fds.h nordic_common.h nrf_clock.h nrf_drv_pwm.h nrf_gpio.h nrf_log.h nrf_log_ctrl.h
-    nrf_log_default_backends.h nrf_pwm.h nrf_sdh.h nrf_soc.h nrfx_lpcomp.h nrfx_nfct.h nrfx_pwm.h hal/nrf_nfct.h
-    utils.h
+    app_timer.h app_util.h ble_main.h bsp_delay.h fds.h nordic_common.h nrf_clock.h nrf_drv_pwm.h nrf_gpio.h nrf_log.h nrf_log_ctrl.h
+    nrf_log_default_backends.h nrf_pwm.h nrf_sdh.h nrf_soc.h nrfx_lpcomp.h nrfx_nfct.h nrfx_pwm.h nrfx_saadc.h
+    hal/nrf_nfct.h utils.h
 """.split()
 
 HOST_HEADER = r"""
@@ -71,6 +71,7 @@ static inline bool nrf_clock_hf_is_running(int source) { (void)source; return tr
 
 // LF field comparator
 typedef enum { NRF_LPCOMP_EVENT_UP } nrf_lpcomp_event_t;
+#define nrf_lpcomp_event_clear(event) ((void)0)
 typedef void (*nrfx_lpcomp_event_handler_t)(nrf_lpcomp_event_t event);
 typedef struct { struct { int reference, detection, hyst; } hal; int input; } nrfx_lpcomp_config_t;
 #define NRFX_LPCOMP_DEFAULT_CONFIG {0}
@@ -95,7 +96,8 @@ typedef struct {
 #define NRF_PWM_VALUES_LENGTH(a) (sizeof(a) / sizeof(uint16_t))
 typedef enum { NRF_PWM_CLK_1MHz, NRF_PWM_CLK_125kHz, NRF_PWM_CLK_16MHz } nrf_pwm_clk_t;
 enum { NRF_PWM_CHANNEL_COUNT = 4, NRF_PWM_MODE_UP = 0, NRF_PWM_LOAD_WAVE_FORM = 0, NRF_PWM_STEP_AUTO = 0 };
-enum { NRFX_PWM_PIN_NOT_USED = 0xFF, NRFX_PWM_FLAG_STOP = 1, APP_IRQ_PRIORITY_LOW = 6 };
+enum { NRFX_PWM_PIN_NOT_USED = 0xFF, NRFX_PWM_FLAG_STOP = 1, NRFX_PWM_FLAG_LOOP, NRFX_PWM_FLAG_NO_EVT_FINISHED = 4,
+       NRFX_PWM_FLAG_START_VIA_TASK = 8, APP_IRQ_PRIORITY_LOW = 6 };
 typedef enum { NRFX_PWM_EVT_STOPPED } nrfx_pwm_evt_type_t;
 typedef void (*nrfx_pwm_handler_t)(nrfx_pwm_evt_type_t event_type);
 typedef struct { void *p_registers; } nrfx_pwm_t;
@@ -103,6 +105,7 @@ typedef struct { void *p_registers; } nrfx_pwm_t;
 enum { LPCOMP_IRQn };
 #define NRFX_IRQ_ENABLE(irq) ((void)(irq))
 #define NRFX_IRQ_DISABLE(irq) ((void)(irq))
+#define NRFX_IRQ_PENDING_CLEAR(irq) ((void)(irq))
 #define nrfx_get_irq_number(registers) 0
 #define nrfx_pwm_stop(pwm, wait) true
 typedef struct {
@@ -115,6 +118,43 @@ void nrfx_pwm_uninit(const nrfx_pwm_t *pwm);
 uint32_t nrfx_pwm_simple_playback(const nrfx_pwm_t *pwm, const nrf_pwm_sequence_t *seq, uint16_t count, uint32_t flags);
 // The second sequence only lengthens the first one's last entry
 #define nrfx_pwm_complex_playback(pwm, first, second, count, flags) nrfx_pwm_simple_playback(pwm, first, count, flags)
+
+// The field watch. Only a slot with `lf emu options -m trim` uses it, and no slot here has that.
+#define NRF_PWM_SHORT_LOOPSDONE_STOP_MASK 1
+#define nrf_pwm_shorts_set(registers, shorts) ((void)0)
+#define APP_TIMER_DEF(name) static int name
+#define APP_TIMER_TICKS(ms) (ms)
+#define APP_TIMER_MODE_REPEATED 1
+#define NRF_SUCCESS 0
+#define app_timer_create(timer, mode, handler) ((void)(handler), 0)
+static inline int app_timer_start(int timer, uint32_t ticks, void *context) { abort(); }
+#define app_timer_stop(timer) ((void)(timer))
+typedef int16_t nrf_saadc_value_t;
+static inline bool lf_adc_borrow(nrf_saadc_value_t **a, nrf_saadc_value_t **b) { abort(); }
+static inline void lf_adc_return(void) {}
+typedef struct {
+    uint32_t ENABLE, INTEN, RESOLUTION, OVERSAMPLE, SAMPLERATE, INTENSET;
+    struct { uint32_t PSELP, PSELN, CONFIG; } CH[1];
+} host_saadc_t;
+extern host_saadc_t *NRF_SAADC;
+typedef int nrf_saadc_input_t;
+typedef struct { int acq_time; } nrf_saadc_channel_config_t;
+#define NRFX_SAADC_DEFAULT_CHANNEL_CONFIG_SE(pin) {0}
+enum { NRF_SAADC_EVENT_STARTED, NRF_SAADC_EVENT_END, NRF_SAADC_EVENT_STOPPED, NRF_SAADC_TASK_START,
+       NRF_SAADC_TASK_SAMPLE, NRF_SAADC_TASK_STOP, NRF_SAADC_INPUT_AIN0, NRF_SAADC_INT_ALL, NRF_SAADC_RESOLUTION_14BIT,
+       NRF_SAADC_OVERSAMPLE_DISABLED, NRF_SAADC_ACQTIME_5US };
+#define nrf_saadc_buffer_init(buffer, n) ((void)0)
+#define nrf_saadc_event_clear(event) ((void)0)
+#define nrf_saadc_event_check(event) true
+#define nrf_saadc_task_trigger(task) ((void)0)
+#define nrf_saadc_continuous_mode_enable(cc) ((void)0)
+#define nrf_saadc_continuous_mode_disable() ((void)0)
+#define nrf_saadc_int_disable(mask) ((void)0)
+#define nrf_saadc_enable() ((void)0)
+#define nrf_saadc_disable() ((void)0)
+#define nrf_saadc_resolution_set(resolution) ((void)0)
+#define nrf_saadc_oversample_set(oversample) ((void)0)
+#define nrf_saadc_channel_init(channel, config) ((void)(config))
 
 // NFCT
 typedef struct {
@@ -167,6 +207,7 @@ HOST_TEST = r"""
 #include "crc_utils.h"
 #include "fds_ids.h"
 #include "fds_util.h"
+#include "lf_carrier_look.h"
 #include "nfc_14a_4.h"
 #include "syssleep.h"
 
@@ -273,6 +314,13 @@ static uint32_t read_lf(void) {
     lf_field_off();
     return card;
 }
+
+// The measurements of a trimmed slot
+host_saadc_t *NRF_SAADC;
+bool lf_carrier_look(lf_carrier_result_t *r) { abort(); }
+bool lf_carrier_check(int32_t learned_ppm10, bool *differs) { abort(); }
+bool lf_carrier_find_crest(int32_t ppm10) { abort(); }
+void lf_carrier_start_burst(uint32_t task, uint8_t offset, uint32_t frame_ticks, uint16_t frames) { abort(); }
 
 // HF hardware
 static host_nfct_t nfct_registers;
@@ -619,7 +667,7 @@ class TestSlotLoad(unittest.TestCase):
         includes += [SOURCE, SOURCE / "rfid", SOURCE / "utils"]
         command = ["gcc", "-std=gnu11", "-w", "-fshort-enums", "-DNRF52840_XXAA"]
         command += [*(f"-I{folder}" for folder in includes), str(folder / "test.c")]
-        command += [str(NFCTAG / name) for name in ("tag_emulation.c", "tag_persistence.c", "lf/lf_tag_em.c", "lf/lf_emu_options.c")]
+        command += [str(NFCTAG / name) for name in ("tag_emulation.c", "tag_persistence.c", "lf/lf_tag_em.c", "lf/lf_emu_options.c", "lf/lf_emu_trim.c")]
         command += [str(NFCTAG / "hf" / name) for name in ("nfc_14a.c", "nfc_14a_4.c")]
         command += [str(path) for part in ("protocols", "protocols/thin", "utils") for path in sorted((NFCTAG / "lf" / part).glob("*.c"))]
         command += [str(SOURCE / "rfid" / name) for name in ("byte_mirror.c", "crc_utils.c", "hex_utils.c", "parity.c")]

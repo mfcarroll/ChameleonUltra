@@ -35,7 +35,7 @@ int main(void) {
 
         // The waveform carries the frame, also where it wraps
         lf_wave_t w = {
-            .v = v, .cap = LF_WAVE_MAX_ENTRIES, .ticks_per_cycle = lf_wave_ticks_per_cycle(&pyramid.mod), .allow_repeats = true,
+            .v = v, .cap = LF_WAVE_MAX_ENTRIES, .ticks_per_cycle = lf_wave_ticks_per_cycle(&pyramid.mod, false),
         };
         assert(lf_wave_render(&pyramid.mod, frame, &w));
         assert(lf_host_wave_matches(&pyramid.mod, &w, frame));

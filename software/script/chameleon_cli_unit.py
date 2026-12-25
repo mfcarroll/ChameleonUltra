@@ -1080,6 +1080,7 @@ lf_viking = lf.subgroup("viking", "Viking commands")
 lf_jablotron = lf.subgroup("jablotron", "Jablotron commands")
 lf_indala = lf.subgroup("indala", "Indala commands")
 lf_generic = lf.subgroup("generic", "Generic commands")
+lf_emu = lf.subgroup("emu", "How slots play their LF cards")
 lf_idteck = lf.subgroup("idteck", "IDTECK commands")
 lf_pyramid = lf.subgroup("pyramid", "Farpointe/Pyramid commands")
 
@@ -12672,6 +12673,96 @@ class HFSeosKeys(SlotIndexArgsAndGoUnit, DeviceRequiredUnit):
             return
 
         self.cmd.seos_write_emu_keys(auth=auth, privenc=privenc, privmac=privmac)
+
+
+@lf_emu.command("options")
+class LFEmuOptions(SlotIndexArgsUnit):
+    MODES: ClassVar[list[str]] = ["default", "stock", "trim", "drive", "auto"]
+
+    def args_parser(self) -> ArgumentParserNoExit:
+        parser = ArgumentParserNoExit()
+        parser.description = (
+            "Show or set how a slot plays its LF card. The trim matches the card to the frequency of the reader's field. "
+            "Try it if a reader reads a PSK card only now and then. Not every card type can use it: `lf emu status` shows "
+            "how the active slot plays."
+        )
+        self.add_slot_args(parser)
+        parser.add_argument(
+            "-m",
+            "--mode",
+            choices=self.MODES[:3],
+            help="default: what the card type uses. stock: no trim. trim: match the reader",
+        )
+        parser.add_argument(
+            "--forget",
+            action="store_true",
+            help="Forget the reader's frequency that the slot has learned",
+        )
+        return parser
+
+    def on_exec(self, args: argparse.Namespace):
+        slot = SlotNumber(
+            args.slot
+            if args.slot is not None
+            else SlotNumber.from_fw(self.cmd.get_active_slot())
+        )
+        mode, flags, learned_ppm = self.cmd.lf_emu_options(slot)
+        if args.mode is not None or args.forget:
+            if args.mode is not None:
+                mode = self.MODES.index(args.mode)
+            if args.forget:
+                flags = learned_ppm = 0
+            mode, flags, learned_ppm = self.cmd.lf_emu_options(
+                slot, mode, flags, learned_ppm
+            )
+        learned = f"{learned_ppm:+d} ppm from 125 kHz" if flags & 1 else "none yet"
+        print(f" - Slot {slot.value}, LF")
+        print(f"   {'Mode:':16}{color_string((CG, self.MODES[mode]))}")
+        print(f"   {'Learned reader:':16}{learned}")
+
+
+@lf_emu.command("status")
+class LFEmuStatus(DeviceRequiredUnit):
+    LOOK_STATUS: ClassVar[list[str]] = [
+        "ok",
+        "weak field",
+        "no carrier found",
+        "unsteady",
+        "out of range",
+    ]
+
+    def args_parser(self) -> ArgumentParserNoExit:
+        parser = ArgumentParserNoExit()
+        parser.description = "Show how the active slot plays its LF card, and the last measurements of the reader's field"
+        parser.add_argument(
+            "--look",
+            action="store_true",
+            help="Measure the field now. The card stops for about 11 ms",
+        )
+        return parser
+
+    def on_exec(self, args: argparse.Namespace):
+        status = self.cmd.lf_emu_status(args.look)
+        print(f" - Mode: {LFEmuOptions.MODES[status['mode']]}")
+        if status["mode"] == 2:
+            print(f"   Trim in use: {status['trim'] / 10:+.1f} ppm")
+        print(
+            f"   Since the card was loaded: {status['fields']} fields, {status['looks']} measurements "
+            f"({status['refused']} without an answer), {status['checks']} short checks "
+            f"({status['differed']} found another reader)"
+        )
+        if not status["log"]:
+            return
+        print("   Last measurements, newest first:")
+        for offset, ripple, snr_db, result in status["log"]:
+            text = (
+                f"{offset / 10:+9.1f} ppm"
+                if result == 0
+                else self.LOOK_STATUS[result]
+                if result < len(self.LOOK_STATUS)
+                else f"status {result}"
+            )
+            print(f"   {text:>20}   ripple {ripple:5}   SNR {snr_db:3} dB")
 
 
 def add_lf_protocol_commands(protocol: LFProtocol):

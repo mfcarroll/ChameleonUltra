@@ -25,4 +25,13 @@ void set_ble_connect_key(uint8_t *key);
 void register_lf_adc_callback(lf_adc_callback_t cb);
 void unregister_lf_adc_callback(void);
 
+// Lends the SAADC and its two buffers of LF_ADC_BUF_SIZE samples each, for a measurement in tag mode. Between
+// lf_adc_borrow() and lf_adc_return() the battery reading is skipped, so the borrower may set the SAADC's registers and
+// must put them back. The buffers' contents are only valid until lf_adc_return(). LF readers have the SAADC from
+// register_lf_adc_callback() to unregister_lf_adc_callback(). lf_adc_borrow() returns false then, and while the SAADC is
+// lent already. They run in reader mode only, so they never start while it is lent.
+#define LF_ADC_BUF_SIZE 2048
+bool lf_adc_borrow(nrf_saadc_value_t **a, nrf_saadc_value_t **b);
+void lf_adc_return(void);
+
 #endif

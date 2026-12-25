@@ -4,7 +4,8 @@
 #include <stdint.h>
 
 // How a slot plays its LF waveform. The options belong to the slot, not to its card: they stay if the card or its type
-// changes, and go back to the defaults if the slot's LF data is deleted. The options are stored and nothing reads them yet: every mode plays as STOCK.
+// changes, and go back to the defaults if the slot's LF data is deleted. lf_emu_trim.c reads them. DRIVE and AUTO aren't
+// built yet and play as STOCK.
 typedef enum {
     LF_EMU_MODE_DEFAULT = 0,  // what the protocol entry's emu_flags say
     LF_EMU_MODE_STOCK = 1,    // load modulation, no trim
@@ -28,5 +29,5 @@ void lf_emu_options_load(void);
 void lf_emu_options_save(void);
 
 lf_emu_slot_options_t lf_emu_options_get(uint8_t slot);
-// Changes them in RAM. Returns false if the slot, the mode or the flags aren't valid on this device.
+// Changes them in RAM. The LPCOMP and PWM handlers may call it too, for learned_ppm. Returns false if the slot, the mode or the flags aren't valid on this device.
 bool lf_emu_options_set(uint8_t slot, lf_emu_slot_options_t options);

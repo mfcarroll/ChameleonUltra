@@ -36,7 +36,7 @@ static antenna_t antenna_from_levels(const uint8_t *level_steps, uint32_t count)
 static antenna_t antenna_from_frame(const lf_modulation_t *mod, const uint8_t *frame) {
     // One entry per PSK bit, as the firmware plays it
     static nrf_pwm_values_wave_form_t entries[6144];
-    lf_wave_t w = {.v = entries, .cap = 6144, .ticks_per_cycle = STEPS, .allow_repeats = true};
+    lf_wave_t w = {.v = entries, .cap = 6144, .ticks_per_cycle = STEPS};
     assert(lf_wave_render(mod, frame, &w));
     uint8_t *levels = lf_host_wave_levels(&w);
     const antenna_t a = antenna_from_levels(levels, lf_host_wave_ticks(&w));

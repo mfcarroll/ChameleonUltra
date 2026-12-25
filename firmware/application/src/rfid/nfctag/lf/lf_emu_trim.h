@@ -1,0 +1,48 @@
+#pragma once
+
+// Decides how a slot matches its waveform to the reader's carrier frequency (LF_EMU_MODE_TRIM). lf_tag_em.c plays the
+// card and calls the hooks below. The hooks measure the carrier, so they need the PWM stopped, as lf_carrier_look.h says.
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "utils/lf_modulation.h"
+
+typedef struct {
+    int32_t trim_ppm10;  // for lf_protocol_render()
+} lf_emu_plan_t;
+
+typedef struct {
+    uint8_t mode;         // LF_EMU_MODE_STOCK or LF_EMU_MODE_TRIM: what the loaded card plays as
+    int32_t trim_ppm10;   // the trim that plays now
+    uint16_t fields;      // fields since the card was loaded
+    uint16_t looks;       // long looks in them
+    uint16_t refused;     // long looks without a usable answer
+    uint16_t checks;      // short checks of a learned reader
+    uint16_t differed;    // checks that found another reader
+} lf_emu_trim_status_t;
+
+// Whether this firmware can play a mode of lf_emu_mode_t
+bool lf_emu_mode_supported(uint8_t mode);
+
+// The loader calls this after every load. mod is the loaded card's description, or NULL for a type without one, which
+// can't be trimmed. Returns true if the card plays trimmed. The loader must then render *plan before anything plays.
+bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t *mod, lf_emu_plan_t *plan);
+// Whether the loaded card plays trimmed
+bool lf_emu_trim_active(void);
+// Whether its bursts start at a phase of the carrier
+bool lf_emu_trim_phased(void);
+// Before a field's first burst. Returns true if the player must render *plan first.
+bool lf_emu_trim_on_field(lf_emu_plan_t *plan);
+// Before every burst, after the render. If it returns true, the player must start the burst with
+// lf_carrier_start_burst() and *offset.
+bool lf_emu_trim_on_burst(uint8_t *offset);
+// Between two bursts, once the field check has passed. Returns true if the player must render *plan first.
+bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan);
+// For a player that doesn't stop between bursts. It calls this once per burst time. If this returns true, the player must
+// stop, check the field and call lf_emu_trim_on_burst_end().
+bool lf_emu_trim_burst_passed(void);
+// After the last burst. Keeps what the field taught in the slot's options, in RAM.
+void lf_emu_trim_on_field_lost(void);
+
+void lf_emu_trim_status(lf_emu_trim_status_t *s);

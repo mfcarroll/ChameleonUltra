@@ -69,7 +69,7 @@ NRF_LOG_MODULE_REGISTER();
 #define ADC_RES_12BIT                  16383 //!< Maximum digital value for 14-bit ADC conversion.
 #define ADC_PRE_SCALING_COMPENSATION   12    //!< The ADC is configured to use VDD with 1/3 prescaling as input. And hence the result of conversion is to be multiplied by 3 to get the actual value of the battery voltage.
 #define ADC_CHANNEL                    0
-#define ADC_BUF_SIZE                   2048
+#define ADC_BUF_SIZE                   LF_ADC_BUF_SIZE
 #define ADC_BUF_COUNT                  2
 #define LOW_BATT_SHUTDOWN_COUNT        2     //!< Number of consecutive 0% battery readings necessary to trigger a shutdown
 
@@ -94,10 +94,11 @@ BLE_ADVERTISING_DEF(m_advertising);                                             
 uint16_t          batt_lvl_in_milli_volts = 0;
 uint8_t           percentage_batt_lvl = 0;
 static uint8_t    m_low_battery_count = 0;
-static nrf_saadc_value_t adc_buf[ADC_BUF_COUNT][ADC_BUF_SIZE];
+static nrf_saadc_value_t adc_buf[ADC_BUF_COUNT][ADC_BUF_SIZE] __attribute__((aligned(4)));  // a borrower may keep floats in it
 static uint16_t   m_conn_handle          = BLE_CONN_HANDLE_INVALID;                 /**< Handle of the current connection. */
 static uint16_t   m_ble_nus_max_data_len = BLE_GATT_ATT_MTU_DEFAULT - 3;            /**< Maximum length of data (in bytes) that can be transmitted to the peer by the Nordic UART service module. */
 lf_adc_callback_t m_lf_adc_callback      = NULL;
+static volatile bool m_lf_adc_lent       = false;
 
 static ble_uuid_t m_adv_uuids[]          =                                          /**< Universally unique service identifier. */
 {
@@ -771,6 +772,9 @@ void saadc_event_handler(nrfx_saadc_evt_t const *p_event) {
  */
 static void adc_configure(void) {
     ret_code_t err_code;
+    // The LF emulator's field watch may have the SAADC already, after a boot in a field. Its timer must not find the
+    // set-up half done.
+    CRITICAL_REGION_ENTER();
 
     nrfx_saadc_config_t cfg = NRFX_SAADC_DEFAULT_CONFIG;
     err_code = nrfx_saadc_init(&cfg, saadc_event_handler);
@@ -779,6 +783,7 @@ static void adc_configure(void) {
     nrf_saadc_channel_config_t ch = NRFX_SAADC_DEFAULT_CHANNEL_CONFIG_SE(BAT_SENSE);
     err_code = nrfx_saadc_channel_init(ADC_CHANNEL, &ch);
     APP_ERROR_CHECK(err_code);
+    CRITICAL_REGION_EXIT();
 }
 
 /**@brief Function for handling the Battery measurement timer timeout.
@@ -794,7 +799,8 @@ static void battery_level_meas_timeout_handler(void *p_context) {
 
     // When LF sample is enabled, PWM triggers ADC samples through PPI, at 125khz sample rate.
     // To avoid corrupt LF samples, here we ignore battery level measure timer for a while.
-    if (m_lf_adc_callback != NULL) {
+    // The same goes for the LF emulator, which borrows the SAADC to measure the reader's carrier and to watch the field.
+    if (m_lf_adc_callback != NULL || m_lf_adc_lent) {
         return;
     }
 
@@ -896,4 +902,18 @@ void unregister_lf_adc_callback(void) {
     nrfx_saadc_uninit();
     adc_configure();
     m_lf_adc_callback = NULL;
+}
+
+bool lf_adc_borrow(nrf_saadc_value_t **a, nrf_saadc_value_t **b) {
+    if (m_lf_adc_callback != NULL || m_lf_adc_lent) {
+        return false;
+    }
+    m_lf_adc_lent = true;
+    *a = adc_buf[0];
+    *b = adc_buf[1];
+    return true;
+}
+
+void lf_adc_return(void) {
+    m_lf_adc_lent = false;
 }

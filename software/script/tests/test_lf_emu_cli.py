@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Tests for `lf emu options` and `lf emu status`, with no device."""
+
+import contextlib
+import io
+import struct
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import chameleon_cli_unit
+from chameleon_com import Response
+from chameleon_enum import Command, Status
+from chameleon_utils import UnexpectedResponseError
+
+
+class FakeDevice:
+    """Keeps one slot's options as the firmware does, and answers with a fixed status"""
+
+    commands = ()
+
+    def __init__(self, options=(0, 0, 0), status=b""):
+        self.options = struct.pack("!BBh", *options)
+        self.status = status
+        self.requests = []
+
+    def send_cmd_sync(self, command, data=b"", status=0, timeout=3):
+        data = bytes(data or b"")
+        self.requests.append((command, data))
+        if command == Command.GET_ACTIVE_SLOT:
+            return Response(command, Status.SUCCESS, b"\x02")
+        if command == Command.LF_EMU_STATUS:
+            return Response(command, Status.SUCCESS, self.status)
+        if len(data) > 1:
+            if data[1] > 2:
+                return Response(command, Status.NOT_IMPLEMENTED, b"")
+            self.options = data[1:]
+        return Response(command, Status.SUCCESS, self.options)
+
+
+class TestLfEmuCli(unittest.TestCase):
+    def run_unit(self, unit, argv, device):
+        args = unit.args_parser().parse_args(argv)
+        unit.device_com = device
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            unit.on_exec(args)
+        return output.getvalue()
+
+    def options(self, argv, device):
+        return self.run_unit(chameleon_cli_unit.LFEmuOptions(), argv, device)
+
+    def test_show_changes_nothing(self):
+        device = FakeDevice((2, 1, -108))
+        text = self.options(["-s", "8"], device)
+        self.assertEqual([(Command.LF_EMU_OPTIONS, b"\x07")], device.requests)
+        self.assertIn("trim", text)
+        self.assertIn("-108 ppm", text)
+        # Without a slot, the active one
+        self.options([], device)
+        self.assertEqual((Command.LF_EMU_OPTIONS, b"\x02"), device.requests[-1])
+
+    def test_mode_keeps_the_learned_reader(self):
+        device = FakeDevice((0, 1, -108))
+        self.options(["-s", "8", "-m", "trim"], device)
+        self.assertEqual(
+            (Command.LF_EMU_OPTIONS, struct.pack("!BBBh", 7, 2, 1, -108)),
+            device.requests[-1],
+        )
+
+    def test_forget_keeps_the_mode(self):
+        device = FakeDevice((2, 1, -108))
+        text = self.options(["-s", "8", "--forget"], device)
+        self.assertEqual(struct.pack("!BBh", 2, 0, 0), device.options)
+        self.assertIn("none yet", text)
+
+    def test_mode_that_is_not_built(self):
+        unit = chameleon_cli_unit.LFEmuOptions()
+        unit.device_com = FakeDevice()
+        with self.assertRaises(UnexpectedResponseError):
+            unit.cmd.lf_emu_options(8, 3)
+
+    def test_status(self):
+        header = struct.pack("!BiHHHHH", 2, -1086, 3, 4, 1, 0, 0)
+        looks = struct.pack("!iHBB", -1086, 1700, 40, 0)
+        looks += struct.pack("!iHBB", 0, 40, 0, 1) + struct.pack("!iHBB", 0, 40, 0, 9)
+        device = FakeDevice(status=header + looks)
+        text = self.run_unit(chameleon_cli_unit.LFEmuStatus(), ["--look"], device)
+        self.assertEqual([(Command.LF_EMU_STATUS, b"\x01")], device.requests)
+        self.assertIn("Trim in use: -108.6 ppm", text)
+        self.assertIn("4 measurements (1 without an answer)", text)
+        self.assertIn("weak field", text)
+        self.assertIn("status 9", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

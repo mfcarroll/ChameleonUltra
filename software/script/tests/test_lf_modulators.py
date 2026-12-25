@@ -104,7 +104,7 @@ int main(void) {
             frame[i] = (uint8_t)(blks[1 + i / 4] >> (24 - 8 * (i % 4)));
         }
         static nrf_pwm_values_wave_form_t v[1024];
-        lf_wave_t w = {.v = v, .cap = 1024, .ticks_per_cycle = lf_wave_ticks_per_cycle(m)};
+        lf_wave_t w = {.v = v, .cap = 1024, .ticks_per_cycle = lf_wave_ticks_per_cycle(m, false), .psk_periods = 1};
         assert(lf_wave_render(m, frame, &w));
         printf("%u %u %d ", w.n, w.repeats, 125 * w.ticks_per_cycle);
         for (uint16_t i = 0; i < w.n; i++) {
@@ -133,8 +133,8 @@ static uint32_t next(void) {
     return state >> 16;
 }
 
-static bool render(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w, bool allow_repeats) {
-    *w = (lf_wave_t) {.v = v, .cap = CAP, .ticks_per_cycle = lf_wave_ticks_per_cycle(m), .allow_repeats = allow_repeats};
+static bool render(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w, uint8_t psk_periods) {
+    *w = (lf_wave_t) {.v = v, .cap = CAP, .ticks_per_cycle = lf_wave_ticks_per_cycle(m, false), .psk_periods = psk_periods};
     return lf_wave_render(m, frame, w);
 }
 
@@ -162,7 +162,7 @@ int main(void) {
                         // Biphase needs LF_MODF_TWICE
                         lf_modulation_t twice = m;
                         twice.flags |= LF_MODF_TWICE;
-                        assert(render(&twice, frame, &w, false));
+                        assert(render(&twice, frame, &w, 1));
                         assert(lf_host_wave_matches(&twice, &w, frame));
                         assert(lf_host_wave_ticks(&w) == 2u * m.frame_bits * m.bit_cycles);
                         checked++;
@@ -173,7 +173,7 @@ int main(void) {
                         lf_modulation_t terminated = m;
                         terminated.coding = invert ? LF_ASK_NRZ : LF_ASK_MANCHESTER;
                         terminated.flags |= LF_MODF_TERMINATOR;
-                        assert(render(&terminated, frame, &w, false));
+                        assert(render(&terminated, frame, &w, 1));
                         assert(w.n == m.frame_bits + LF_TERMINATOR_BITS);
                         assert(lf_host_wave_matches(&terminated, &w, frame));
                         checked++;
@@ -185,7 +185,7 @@ int main(void) {
                     for (size_t d = 0; d < 4 && rates[r] >= 32; d++) {
                         m.sub_div_0 = divs[d][0];
                         m.sub_div_1 = divs[d][1];
-                        assert(render(&m, frame, &w, false));
+                        assert(render(&m, frame, &w, 1));
                         assert(lf_host_wave_matches(&m, &w, frame));
                         // The nearest rule keeps the frame within half a period of its true length
                         const int32_t off = (int32_t)lf_host_wave_ticks(&w) - m.frame_bits * m.bit_cycles;
@@ -205,16 +205,16 @@ int main(void) {
                     for (m.coding = LF_PSK_1; m.coding <= LF_PSK_3; m.coding++) {
                         for (m.sub_div_0 = 2; m.sub_div_0 <= 8; m.sub_div_0 *= 2) {
                             if (m.bit_cycles % m.sub_div_0) {
-                                assert(!render(&m, frame, &w, true));
+                                assert(!render(&m, frame, &w, 0));
                                 continue;
                             }
-                            assert(render(&m, frame, &w, true));
+                            assert(render(&m, frame, &w, 0));
                             assert(w.n == 2 * m.frame_bits && w.repeats == m.bit_cycles / m.sub_div_0 - 1);
                             assert(lf_host_wave_ticks(&w) == 16u * m.frame_bits * m.bit_cycles);
                             assert(lf_host_wave_matches(&m, &w, frame));
                             checked++;
                             // One entry per period gives the same levels
-                            lf_wave_t full = {.v = v2, .cap = CAP, .ticks_per_cycle = 8};
+                            lf_wave_t full = {.v = v2, .cap = CAP, .ticks_per_cycle = 8, .psk_periods = 1};
                             if (lf_wave_render(&m, frame, &full)) {
                                 assert(full.repeats == 0);
                                 assert(lf_host_wave_ticks(&full) == lf_host_wave_ticks(&w));
@@ -245,7 +245,7 @@ static nrf_pwm_values_wave_form_t v[65];
 static const uint8_t frame[LF_FRAME_MAX_BYTES + 1] = {0x80};
 
 static bool render(lf_modulation_t m, uint16_t cap) {
-    lf_wave_t w = {.v = v, .cap = cap, .ticks_per_cycle = 1};
+    lf_wave_t w = {.v = v, .cap = cap, .ticks_per_cycle = 1, .psk_periods = 1};
     memset(v, 0x5A, sizeof(v));
     const bool ok = lf_wave_render(&m, frame, &w);
     assert(w.n <= cap);
@@ -364,12 +364,12 @@ int main(void) {
     };
     for (size_t i = 0; i < sizeof(mods) / sizeof(mods[0]); i++) {
         // The same card at 125 kHz, with a tick for every half carrier cycle
-        lf_wave_t slow = {.v = v, .cap = CAP, .ticks_per_cycle = 2};
+        lf_wave_t slow = {.v = v, .cap = CAP, .ticks_per_cycle = 2, .psk_periods = 1};
         assert(lf_wave_render(&mods[i], frame, &slow));
 
         lf_modulation_t fast = mods[i];
         fast.flags |= LF_MODF_CARRIER_134;
-        lf_wave_t w = {.v = v2, .cap = CAP, .ticks_per_cycle = lf_wave_ticks_per_cycle(&fast), .allow_repeats = true};
+        lf_wave_t w = {.v = v2, .cap = CAP, .ticks_per_cycle = lf_wave_ticks_per_cycle(&fast, false)};
         assert(w.ticks_per_cycle == LF_TICKS_PER_CYCLE_134);
         assert(lf_wave_render(&fast, frame, &w));
         assert(lf_host_wave_matches(&fast, &w, frame));

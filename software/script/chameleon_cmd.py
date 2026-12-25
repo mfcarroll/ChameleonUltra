@@ -1107,9 +1107,9 @@ class ChameleonCMD:
         learned_ppm: int = 0,
     ):
         """
-        Get how a slot plays its LF card, or set it if a mode is given. The firmware only stores the options so far.
+        Get how a slot plays its LF card, or set it if a mode is given.
 
-        :param mode: 0 the type's default, 1 stock, 2 trim, 3 drive (Ultra only), 4 auto
+        :param mode: 0 the type's default, 1 stock, 2 trim. The firmware refuses 3 (drive) and 4 (auto) as not implemented
         :param flags: bit 0 says that learned_ppm holds a measured value
         :param learned_ppm: the reader's carrier frequency against this unit's clock
         :return: (mode, flags, learned_ppm)
@@ -1120,6 +1120,30 @@ class ChameleonCMD:
         resp = self.device.send_cmd_sync(Command.LF_EMU_OPTIONS, data)
         if resp.status == Status.SUCCESS:
             resp.parsed = struct.unpack("!BBh", resp.data)
+        return resp
+
+    @expect_response(Status.SUCCESS)
+    def lf_emu_status(self, look: bool = False):
+        """
+        Get how the active slot plays its LF card, and the last measurements of the reader's carrier.
+
+        :param look: measure the carrier first. The emulated card stops for about 11 ms.
+        :return: a dict. "mode" is 1 for stock and 2 for trim. "trim" is the trim in use. "looks" counts the
+            measurements since the slot was loaded, "refused" those without an answer, "checks" the short checks for a
+            learned reader and "differed" those that found another one. "log" holds the last measurements, newest first,
+            as (offset, ripple, SNR in dB, status), with status 0 for a good one. Trims and offsets are in tenths of a
+            ppm from 125 kHz.
+        """
+        resp = self.device.send_cmd_sync(
+            Command.LF_EMU_STATUS, struct.pack("!B", 1) if look else None
+        )
+        if resp.status == Status.SUCCESS:
+            header = struct.Struct("!BiHHHHH")
+            names = ("mode", "trim", "fields", "looks", "refused", "checks", "differed")
+            resp.parsed = dict(zip(names, header.unpack_from(resp.data)))
+            resp.parsed["log"] = list(
+                struct.iter_unpack("!iHBB", resp.data[header.size :])
+            )
         return resp
 
     def lf_sniff(self, timeout_ms: int = 2000):

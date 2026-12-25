@@ -15,7 +15,8 @@ static nrf_pwm_sequence_t m_lf_wave_body = {
 };
 static nrf_pwm_sequence_t m_lf_wave_last;
 
-// Only PSK uses repeats: one entry per bit of a frame that may be written twice, and at most 255 periods in a bit
+// Only PSK uses repeats. With one entry per bit, a frame that may be written twice and at most 255 periods in a bit always
+// fit. lf_wave_psk_periods() checks the room for more entries per bit.
 _Static_assert(2 * LF_FRAME_MAX_BITS + 255 <= LF_WAVE_MAX_ENTRIES, "no room to write out the last bit");
 
 nrf_pwm_values_wave_form_t *lf_wave_buffer(void) {

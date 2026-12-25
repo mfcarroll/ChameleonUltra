@@ -33,7 +33,7 @@ int main(void) {
 
         // The waveform carries the frame, also where it wraps
         lf_wave_t w = {
-            .v = v, .cap = LF_WAVE_MAX_ENTRIES, .ticks_per_cycle = lf_wave_ticks_per_cycle(&indala.mod), .allow_repeats = true,
+            .v = v, .cap = LF_WAVE_MAX_ENTRIES, .ticks_per_cycle = lf_wave_ticks_per_cycle(&indala.mod, false),
         };
         assert(lf_wave_render(&indala.mod, frame, &w));
         assert(lf_host_wave_matches(&indala.mod, &w, frame));

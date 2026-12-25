@@ -281,7 +281,7 @@ CARRIER_134 = (
 static air_t air_from_134(const protocol *p, const uint8_t *card) {
     static nrf_pwm_values_wave_form_t entries[1024];
     uint8_t frame[LF_FRAME_MAX_BYTES] = {0};
-    lf_wave_t w = {.v = entries, .cap = 1024, .ticks_per_cycle = lf_wave_ticks_per_cycle(&p->mod)};
+    lf_wave_t w = {.v = entries, .cap = 1024, .ticks_per_cycle = lf_wave_ticks_per_cycle(&p->mod, false)};
     assert(p->encode(card, frame) && lf_wave_render(&p->mod, frame, &w));
     const uint32_t ticks = lf_host_wave_ticks(&w);
     assert(ticks % 128 == 0);

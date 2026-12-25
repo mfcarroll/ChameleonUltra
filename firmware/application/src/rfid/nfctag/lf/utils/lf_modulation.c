@@ -1,6 +1,7 @@
 #include "lf_modulation.h"
 
 #include <stddef.h>
+#include <stdlib.h>
 
 #include "lf_bits.h"
 
@@ -8,9 +9,15 @@
 #define POLARITY (0x8000u)
 // The smallest counter_top the PWM accepts
 #define COUNTER_TOP_MIN (3)
+// The largest counter_top that leaves room for a compare value above it
+#define COUNTER_TOP_MAX (POLARITY - 2)
 
-// The longest entry holds one level for a whole bit, and its compare value is one more than the bit's ticks
-_Static_assert(UINT8_MAX * LF_TICKS_PER_CYCLE_134 + 1 < POLARITY, "a bit doesn't fit counter_top");
+#define PWM_TRIM_HZ (16000000u)
+#define CARRIER_HZ (125000u)
+#define CARRIER_134_HZ (134200u)
+
+// The longest entry holds one level for a whole bit
+_Static_assert(UINT8_MAX * LF_TICKS_PER_CYCLE_TRIM <= COUNTER_TOP_MAX, "a bit doesn't fit counter_top");
 
 static bool terminator_ok(const lf_modulation_t *m) {
     if (!(m->flags & LF_MODF_TERMINATOR)) {
@@ -28,14 +35,47 @@ static bool terminator_ok(const lf_modulation_t *m) {
 static bool wave_start(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w) {
     w->n = 0;
     w->repeats = 0;
+    w->longest = 0;
+    w->ticks = 0;
+    // Starting at half rounds to the nearest tick, not down
+    w->remainder = w->nominal_ticks / 2;
+    if (w->trim_ticks != 0 && (uint32_t)abs(w->trim_ticks) >= w->nominal_ticks) {
+        return false;
+    }
     return frame != NULL && w->ticks_per_cycle != 0 && m->bit_cycles != 0 && m->frame_bits != 0 &&
            m->frame_bits <= LF_FRAME_MAX_BITS && terminator_ok(m);
 }
 
+// This entry's length with its share of the trim. The remainder runs on from entry to entry, so the rounding errors don't
+// add up. lf_wave_trim_ticks() keeps the sum below 32 bits.
+static uint16_t trim_entry(lf_wave_t *w, uint16_t counter_top) {
+    w->remainder += (uint32_t)counter_top * (uint32_t)abs(w->trim_ticks);
+    const uint16_t ticks = w->remainder / w->nominal_ticks;
+    w->remainder %= w->nominal_ticks;
+    return w->trim_ticks > 0 ? counter_top - ticks : counter_top + ticks;
+}
+
+// channel_0 has three kinds of compare value: 0 and any value above counter_top hold a level, and counter_top / 2 changes
+// it in the middle
 static bool put(lf_wave_t *w, uint16_t channel_0, uint16_t counter_top) {
-    if (w->n >= w->cap || counter_top < COUNTER_TOP_MIN) {
+    if (w->n >= w->cap) {
         return false;
     }
+    if (w->trim_ticks != 0) {
+        const uint16_t compare = channel_0 & ~POLARITY;
+        const bool held = compare > counter_top;
+        counter_top = trim_entry(w, counter_top);
+        if (compare != 0) {
+            channel_0 = (channel_0 & POLARITY) | (held ? counter_top + 1 : counter_top / 2);
+        }
+    }
+    if (counter_top < COUNTER_TOP_MIN || counter_top > COUNTER_TOP_MAX) {
+        return false;
+    }
+    if (counter_top > w->longest) {
+        w->longest = counter_top;
+    }
+    w->ticks += counter_top;
     if (w->v != NULL) {
         w->v[w->n] = (nrf_pwm_values_wave_form_t) {
             .channel_0 = channel_0,
@@ -189,7 +229,11 @@ bool lf_mod_psk(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w) {
     }
     const uint8_t periods = m->bit_cycles / m->sub_div_0;
     const uint16_t top = m->sub_div_0 * w->ticks_per_cycle;
-    const uint8_t entries_per_bit = w->allow_repeats ? 1 : periods;
+    const uint8_t periods_per_entry = w->psk_periods != 0 ? w->psk_periods : periods;
+    if (periods % periods_per_entry) {
+        return false;
+    }
+    const uint8_t entries_per_bit = periods / periods_per_entry;
     bool phase = m->flags & LF_MODF_INVERT;
     // The waveform loops, so the bit before the first one is the frame's last
     bool last_bit = lf_bit_get(frame, m->frame_bits - 1);
@@ -207,7 +251,8 @@ bool lf_mod_psk(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w) {
             }
         }
     }
-    w->repeats = periods / entries_per_bit - 1;
+    w->repeats = periods_per_entry - 1;
+    w->ticks *= periods_per_entry;
     return true;
 }
 
@@ -224,9 +269,60 @@ bool lf_wave_render(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w
     }
 }
 
-uint8_t lf_wave_ticks_per_cycle(const lf_modulation_t *m) {
+uint8_t lf_wave_ticks_per_cycle(const lf_modulation_t *m, bool trimmed) {
     if (m->flags & LF_MODF_CARRIER_134) {
         return LF_TICKS_PER_CYCLE_134;
     }
+    if (trimmed) {
+        return LF_TICKS_PER_CYCLE_TRIM;
+    }
     return m->modulation == LF_MODULATION_PSK ? 8 : 1;
+}
+
+uint8_t lf_wave_psk_periods(const lf_modulation_t *m, uint16_t cap) {
+    if (m->modulation != LF_MODULATION_PSK || m->sub_div_0 == 0 || m->bit_cycles % m->sub_div_0) {
+        return 0;
+    }
+    const uint16_t periods = m->bit_cycles / m->sub_div_0;
+    for (uint16_t p = 1; p < periods; p++) {
+        const uint16_t copies = p > 1 ? p : 0;
+        if (periods % p == 0 && (uint32_t)total_bits(m) * (periods / p) + copies <= cap) {
+            return (uint8_t)p;
+        }
+    }
+    return (uint8_t)periods;
+}
+
+int32_t lf_wave_trim_ticks(const lf_modulation_t *m, const lf_wave_t *nominal, int32_t ppm10) {
+    if (nominal->ticks == 0 || nominal->longest == 0) {
+        return 0;
+    }
+    if (ppm10 > LF_TRIM_MAX_PPM10) {
+        ppm10 = LF_TRIM_MAX_PPM10;
+    } else if (ppm10 < -LF_TRIM_MAX_PPM10) {
+        ppm10 = -LF_TRIM_MAX_PPM10;
+    }
+    const uint32_t plays = nominal->repeats + 1u;
+    const uint32_t hz = (m->flags & LF_MODF_CARRIER_134) ? CARRIER_134_HZ : CARRIER_HZ;
+    // The waveform's carrier cycles, timed by the reader's carrier: cycles * 16 MHz / (hz * (1 + ppm10 / 10^7)). Both
+    // sides are divided by 100 to fit 64 bits.
+    const uint64_t scaled = (uint64_t)(nominal->ticks / nominal->ticks_per_cycle) * (PWM_TRIM_HZ / 100) * 10000000u;
+    const uint64_t divisor = (uint64_t)(hz / 100) * (uint32_t)(10000000 + ppm10) * plays;
+    const uint32_t target = (uint32_t)((scaled + divisor / 2) / divisor) * plays;
+
+    // One entry's share of the trim is counter_top * trim / ticks, and the remainder can add one more tick
+    const bool longer = target > nominal->ticks;
+    uint32_t trim = longer ? target - nominal->ticks : nominal->ticks - target;
+    uint32_t limit = (UINT32_MAX - nominal->ticks) / nominal->longest;
+    if (longer) {
+        const uint64_t room = COUNTER_TOP_MAX - nominal->longest;
+        const uint64_t fits = room * nominal->ticks / nominal->longest;
+        if (fits < limit) {
+            limit = (uint32_t)fits;
+        }
+    }
+    if (trim > limit) {
+        trim = limit - limit % plays;
+    }
+    return longer ? -(int32_t)trim : (int32_t)trim;
 }

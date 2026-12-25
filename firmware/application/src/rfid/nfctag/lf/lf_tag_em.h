@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 
+#include "lf_carrier_look.h"
 #include "rfid_main.h"
 #include "tag_emulation.h"
 
@@ -19,6 +20,8 @@
 void lf_tag_125khz_sense_switch(bool enable);
 int lf_tag_data_loadcb(tag_specific_type_t type, tag_data_buffer_t *buffer);
 void lf_tag_data_clear(void);
+void lf_tag_data_reload(tag_specific_type_t type);
 int lf_tag_protocol_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer);
 bool lf_tag_protocol_data_factory(uint8_t slot, tag_specific_type_t tag_type);
 bool is_lf_field_exists(void);
+bool lf_tag_carrier_look(lf_carrier_result_t *r);

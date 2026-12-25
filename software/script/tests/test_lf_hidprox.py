@@ -33,7 +33,7 @@ static void encode(const uint8_t *data, uint8_t *frame) {
 // 6 periods of fc/8 for a 0 and 5 of fc/10 for a 1
 static void check_wave(const uint8_t *frame) {
     static nrf_pwm_values_wave_form_t v[LF_WAVE_MAX_ENTRIES];
-    lf_wave_t w = {.v = v, .cap = LF_WAVE_MAX_ENTRIES, .ticks_per_cycle = lf_wave_ticks_per_cycle(&hidprox.mod)};
+    lf_wave_t w = {.v = v, .cap = LF_WAVE_MAX_ENTRIES, .ticks_per_cycle = lf_wave_ticks_per_cycle(&hidprox.mod, false)};
     assert(w.ticks_per_cycle == 1 && lf_wave_render(&hidprox.mod, frame, &w));
     uint16_t entry = 0;
     for (uint16_t bit = 0; bit < 96; bit++) {
