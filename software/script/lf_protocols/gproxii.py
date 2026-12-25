@@ -144,11 +144,11 @@ class GProxII(LFProtocol):
             ("XOR key", str(card_data[0])),
         ]
         if card_data != pack(card_data[0], length, fc, cn):
+            # The other options can't set these, or the bits after the card number
             profile = int.from_bytes(card_data[2:4], "big")
             fields += [
-                ("Check bits", str(card_data[1] & 3)),
-                ("Profile", f"0x{profile:04X}"),
-                ("To copy it", "use --raw, the other options can't set every bit"),
+                ("Check bits", f"{card_data[1] & 3} (needs --raw)"),
+                ("Profile", f"0x{profile:04X} (needs --raw)"),
             ]
         return [*fields, ("Raw", to_frame(card_data).hex().upper())]
 

@@ -214,8 +214,8 @@ class TestGProxII(unittest.TestCase):
         # Check bits 2 and profile 0x0101, which --fc and the options beside it can't set
         card = bytes.fromhex("8D6A01013D829CC000")
         fields = dict(gproxii.PROTOCOL.describe_card(card))
-        self.assertEqual((fields["Check bits"], fields["Profile"]), ("2", "0x0101"))
-        self.assertIn("--raw", fields["To copy it"])
+        self.assertEqual(fields["Check bits"], "2 (needs --raw)")
+        self.assertEqual(fields["Profile"], "0x0101 (needs --raw)")
         self.assertEqual(self.card("--raw", fields["Raw"]), card)
 
     def test_client_arguments(self):
