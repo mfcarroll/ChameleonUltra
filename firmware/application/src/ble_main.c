@@ -746,6 +746,9 @@ void saadc_event_handler(nrfx_saadc_evt_t const *p_event) {
  */
 static void adc_configure(void) {
     ret_code_t err_code;
+    // The LF emulator's field watch may have the SAADC already, after a boot in a field. Its timer must not find the
+    // set-up half done.
+    CRITICAL_REGION_ENTER();
 
     nrfx_saadc_config_t cfg = NRFX_SAADC_DEFAULT_CONFIG;
     err_code = nrfx_saadc_init(&cfg, saadc_event_handler);
@@ -754,6 +757,7 @@ static void adc_configure(void) {
     nrf_saadc_channel_config_t ch = NRFX_SAADC_DEFAULT_CHANNEL_CONFIG_SE(BAT_SENSE);
     err_code = nrfx_saadc_channel_init(ADC_CHANNEL, &ch);
     APP_ERROR_CHECK(err_code);
+    CRITICAL_REGION_EXIT();
 }
 
 /**@brief Function for handling the Battery measurement timer timeout.

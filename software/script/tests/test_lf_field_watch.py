@@ -158,11 +158,13 @@ typedef enum { NRF_SAADC_TASK_START, NRF_SAADC_TASK_SAMPLE, NRF_SAADC_TASK_STOP 
 #define NRF_SAADC_OVERSAMPLE_DISABLED 0
 #define NRF_SAADC_ACQTIME_5US 1
 #define NRFX_SAADC_DEFAULT_CHANNEL_CONFIG_SE(pin) {.pin_p = (pin)}
-static bool lent, measuring;
+static bool lent, measuring, meter_ready = true;
 static nrf_saadc_value_t adc_buf[2][2048], *window;
 static uint32_t window_n;
 static int64_t window_at = -1;  // -1: no capture runs
 static int windows, borrows, adc_events;
+static int noise_floor;        // not 0: each window has a level of its own, from this one to twice this
+static int noise;
 static bool adc_taken;          // something else has the SAADC, so lf_adc_borrow() fails
 static bool lf_adc_borrow(nrf_saadc_value_t **a, nrf_saadc_value_t **b) {
     if (adc_taken) return false;
@@ -175,9 +177,9 @@ static bool lf_adc_borrow(nrf_saadc_value_t **a, nrf_saadc_value_t **b) {
 }
 static void lf_adc_return(void) {
     assert(lent && window_at < 0);
-    // The battery reading's settings are back
-    assert(saadc.INTENSET == 0x3F && saadc.ENABLE == 1 && saadc.RESOLUTION == 2 && saadc.CH[0].PSELP == 5 &&
-           saadc.CH[0].CONFIG == 77 && saadc.SAMPLERATE == 0);
+    // The battery reading's settings are back. It may have set them up since the watch took the SAADC.
+    assert(!meter_ready || (saadc.INTENSET == 0x3F && saadc.ENABLE == 1 && saadc.RESOLUTION == 2 &&
+                            saadc.CH[0].PSELP == 5 && saadc.CH[0].CONFIG == 77 && saadc.SAMPLERATE == 0));
     saadc.INTEN = saadc.INTENSET;
     lent = false;
 }
@@ -203,7 +205,8 @@ static bool nrf_saadc_event_check(nrf_saadc_event_t e) {
     if (e != NRF_SAADC_EVENT_END) return true;
     if (window_at < 0 || now < window_at + (int64_t)window_n * 20) return false;
     for (uint32_t i = 0; i < window_n; i++) {
-        const int level = level_at(window_at + i * 20);
+        int level = level_at(window_at + i * 20);
+        if (level > 0 && noise_floor > 0) level = noise;
         window[i] = level == 0 ? 200 : (int16_t)(i % 2 ? level : level / 4);
     }
     return true;
@@ -214,6 +217,7 @@ static void nrf_saadc_task_trigger(nrf_saadc_task_t t) {
     if (t == NRF_SAADC_TASK_SAMPLE) {
         assert(saadc.ENABLE && saadc.INTEN == 0);
         window_at = now;
+        noise = noise_floor + (noise_floor > 0 ? rand() % noise_floor : 0);
         windows++;
     } else if (t == NRF_SAADC_TASK_STOP) {
         window_at = -1;
@@ -226,6 +230,8 @@ typedef struct { void (*handler)(void *); int64_t next, period; bool on; } app_t
 #define APP_TIMER_MODE_REPEATED 1
 #define APP_TIMER_TICKS(ms) ((ms) * 1000)
 #define APP_ERROR_CHECK(x) assert((x) == 0)
+#define NRF_SUCCESS 0
+static bool timer_queue_full;
 static app_timer_t *timer;
 static int app_timer_create(app_timer_t *const *t, int mode, void (*handler)(void *)) {
     (void)mode;
@@ -236,6 +242,7 @@ static int app_timer_create(app_timer_t *const *t, int mode, void (*handler)(voi
 static int app_timer_start(app_timer_t *t, uint32_t us, void *ctx) {
     (void)ctx;
     assert(t == timer);
+    if (timer_queue_full) return 4;
     if (!t->on) {
         t->on = true;
         t->period = us;
@@ -243,7 +250,20 @@ static int app_timer_start(app_timer_t *t, uint32_t us, void *ctx) {
     }
     return 0;
 }
-static int app_timer_stop(app_timer_t *t) { t->on = false; return 0; }
+static bool irqs_masked[2], stop_needs_mask;
+static int app_timer_stop(app_timer_t *t) {
+    assert(!stop_needs_mask || (irqs_masked[0] && irqs_masked[1]));
+    t->on = false;
+    return 0;
+}
+
+// lf_sense_disable()
+#define LPCOMP_IRQn 0
+#define nrfx_get_irq_number(registers) 1
+#define NRFX_IRQ_DISABLE(irq) irqs_masked[irq] = true
+static void nrfx_pwm_uninit(const nrfx_pwm_t *p) { assert(p == &m_broadcast); pwm_on = false; pwm_stop = 0; }
+static void nrfx_lpcomp_uninit(void) { lpcomp_on = false; }
+static void hfclk_release(void) {}
 
 // The rest of the unit
 #define RGB_BLUE 0
@@ -298,7 +318,6 @@ void lf_carrier_start_burst(uint32_t task, uint8_t offset, uint32_t frame_ticks,
 """
 
 RUN = r"""
-static uint32_t m_unused_frame_ticks;
 static void render_trim(const lf_emu_plan_t *plan) {
     (void)plan;
     assert(!pwm_on);
@@ -341,7 +360,8 @@ static void begin(void) {
     pwm_stop = 0;
     window_at = -1;
     lpcomp_on = true;
-    lent = adc_taken = false;
+    lent = adc_taken = timer_queue_full = false;
+    noise_floor = 0;
     saadc.INTEN = saadc.INTENSET = 0x3F;
     saadc.ENABLE = 1;
     saadc.RESOLUTION = 2;
@@ -466,11 +486,23 @@ static void weak(void) {
     // A field that the watch can't see. LPCOMP does, so the card falls back to plain bursts and doesn't lose the field.
     load(LF_EMU_MODE_TRIM, LF_MODULATION_PSK, 16384, 0);
     begin();
-    reader(1000, 400);
+    reader(1000, 320);
     reader(5000000, 0);
     run(6000000);
     assert(count('s', 0, 6000000) == 3 && count('x', 0, 5000000) == 0 && count('x', 0, 6000000) == 1);
     assert(count('P', 0, 5000000) >= 11 && !m_watch.on && !lent);
+
+    // Windows that vary around both levels must not restart a PSK card all the time
+    for (int seed = 0; seed < 200; seed++) {
+        srand((unsigned)seed);
+        load(LF_EMU_MODE_TRIM, LF_MODULATION_PSK, 16384, 0);
+        begin();
+        noise_floor = 300 + seed;
+        reader(1000, 700);
+        reader(5000000, 0);
+        run(6000000);
+        assert(count('s', 0, 5000000) <= 3 && count('x', 0, 6000000) == 1);
+    }
 
     // Neither sure nor absent: a PSK card plays its bursts, and an FSK card gets the check every 500 ms
     load(LF_EMU_MODE_TRIM, LF_MODULATION_PSK, 16384, 0);
@@ -485,6 +517,16 @@ static void weak(void) {
     reader(5000000, 0);
     run(6000000);
     assert(count('s', 0, 5000000) == 9 && count('x', 0, 6000000) == 1);
+}
+
+// What nrfx_saadc_init() and nrfx_saadc_channel_init() do for the battery meter
+static void meter(void) {
+    saadc.INTEN = saadc.INTENSET = 0x3F;
+    saadc.ENABLE = 1;
+    saadc.RESOLUTION = 2;
+    saadc.CH[0].PSELP = 5;
+    saadc.CH[0].PSELN = 0;
+    saadc.CH[0].CONFIG = 77;
 }
 
 static void busy(void) {
@@ -506,13 +548,50 @@ static void busy(void) {
     reader(1000, 12000);
     reader(300000, 0);
     run(100000);
-    saadc.INTEN = 0x3F;
-    saadc.RESOLUTION = 2;
-    saadc.SAMPLERATE = 0;
-    saadc.CH[0].PSELP = 5;
-    saadc.CH[0].CONFIG = 77;
+    meter();
     run(1000000);
     assert(first('x', 300000) < 313000 && !lent);
+
+    // After a boot in a field, the SAADC has its reset values, and the battery meter sets it up at any time. The meter's
+    // settings must be there in the end: lf_adc_return() checks them.
+    for (int i = 0; i < 2; i++) {
+        for (int64_t boot = 20000; boot < 640000; boot += 700) {
+            load(LF_EMU_MODE_TRIM, modulations[i], 38400, 0);
+            begin();
+            saadc.INTEN = saadc.INTENSET = saadc.ENABLE = saadc.RESOLUTION = saadc.CH[0].PSELP = saadc.CH[0].CONFIG = 0;
+            reader(1000, 12000);
+            reader(700000, 0);
+            meter_ready = false;
+            run(boot);
+            meter();
+            meter_ready = true;
+            run(1000000);
+            assert(!lent && saadc.ENABLE == 1 && saadc.CH[0].PSELP == 5);
+        }
+    }
+
+    // Without a timer there is no watch, so nothing may loop
+    load(LF_EMU_MODE_TRIM, LF_MODULATION_FSK, 38400, 0);
+    begin();
+    timer_queue_full = true;
+    reader(1000, 12000);
+    reader(2000000, 0);
+    run(3000000);
+    assert(count('L', 0, 3000000) == 0 && count('x', 0, 3000000) == 1 && !lent && !m_watch.on);
+}
+
+static void sense_off(void) {
+    // Both interrupts are masked before the watch stops. One that came later could start it again.
+    load(LF_EMU_MODE_TRIM, LF_MODULATION_PSK, 16384, 0);
+    begin();
+    reader(1000, 12000);
+    run(100000);
+    assert(m_watch.on && lent);
+    irqs_masked[0] = irqs_masked[1] = false;
+    stop_needs_mask = true;
+    lf_sense_disable();
+    stop_needs_mask = false;
+    assert(!m_watch.on && !lent && !timer->on && !m_is_lf_emulating);
 }
 
 static void stock(void) {
@@ -554,6 +633,7 @@ int main(void) {
     fsk();
     weak();
     busy();
+    sense_off();
     stock();
     return 0;
 }
@@ -568,10 +648,14 @@ def player():
     )
 
 
+def sense_off():
+    return source_text(PLAYER_FILE, "static void lf_sense_disable(", "static enum {")
+
+
 class TestLfFieldWatch(unittest.TestCase):
     def test_reader_that_drops_its_field(self):
         out = compile_and_run(
-            MODEL + player() + RUN + TEST,
+            MODEL + player() + sense_off() + RUN + TEST,
             sources=("lf_emu_trim.c", "lf_emu_options.c"),
             headers=HEADERS,
             cflags=(

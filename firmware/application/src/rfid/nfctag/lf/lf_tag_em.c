@@ -105,11 +105,15 @@ static void play_loop(void) {
 #define LF_WATCH_SAADC_CC 320        // 16 MHz / 320: 50 kHz
 #define LF_WATCH_ABSENT_WINDOWS 2    // windows in a row with no field before the emulator pauses to confirm
 // A trimmed PSK burst belongs to one field. If the reader restarts its carrier, the burst plays on at a phase that the
-// reader may not see, so its watch has to notice a gap of a few ms. It takes as many samples per second as the one
-// above. Its window is long enough for PSK only, whose load is off in every subcarrier period.
+// reader may not see, so its watch has to notice a gap of a few ms. It takes about as many samples per second as the
+// watch above. Its window is long enough for PSK only, whose load is off in every subcarrier period.
 #define LF_WATCH_PSK_TICK_MS 5
 #define LF_WATCH_PSK_SAMPLES 16      // 0.32 ms
 #define LF_WATCH_PSK_ABSENT_WINDOWS 1
+#define LF_WATCH_PSK_ABSENT 350      // lower than LF_WATCH_ABSENT, because a single window decides
+// One window at this level doesn't clear the misses, as it does above. In a weak field, the windows can vary around both
+// levels, and the emulator would restart all the time.
+#define LF_WATCH_PSK_SURE_WINDOWS 10
 #define LF_WATCH_ABSENT 500          // a window whose largest sample is below this saw no field
 #define LF_WATCH_PRESENT 600         // a window that reaches this saw the field for sure
 // If the check finds the field after the watch saw none this many times, with no sure window in between, the emulator
@@ -142,6 +146,7 @@ static struct {
     uint8_t misses;          // times the check found a field after the watch saw none, since the last sure window
     bool stop_was_absent;    // the watch stopped the PWM because of windows with no field
     uint8_t absent;          // windows in a row with no field
+    uint8_t sure;            // windows in a row that saw the field for sure, up to LF_WATCH_PSK_SURE_WINDOWS
     uint16_t since_sure_ms;  // time since the last window that saw the field for sure
     uint16_t since_check_ms; // time since the emulator last paused to check the field
     struct {
@@ -189,6 +194,16 @@ static int32_t watch_capture_max(void) {
     return max;
 }
 
+// LPCOMP input n and SAADC input AINn are the same pin
+#define LF_WATCH_INPUT ((nrf_saadc_input_t)(NRF_SAADC_INPUT_AIN0 + LF_RSSI))
+
+// True if something else has set up the SAADC since the watch took it: the battery meter's nrfx_saadc_init(), when
+// emulation starts before Bluetooth (a field at boot), takes every END event and reads the battery on channel 0.
+static bool watch_saadc_lost(void) {
+    return NRF_SAADC->INTEN != 0 || NRF_SAADC->CH[0].PSELP != (uint32_t)LF_WATCH_INPUT ||
+           NRF_SAADC->RESOLUTION != NRF_SAADC_RESOLUTION_14BIT;
+}
+
 // Gives the SAADC back. The timer runs on, and its ticks have no effect until watch_run().
 static void watch_release(void) {
     m_watch.paused = true;
@@ -196,7 +211,12 @@ static void watch_release(void) {
         return;
     }
     watch_capture_stop();
+    m_watch.buf = NULL;
     nrf_saadc_continuous_mode_disable();
+    if (watch_saadc_lost()) {
+        lf_adc_return();  // the battery meter has just set up all the other registers
+        return;
+    }
     nrf_saadc_disable();
     NRF_SAADC->CH[0].PSELP = m_watch.saved.pselp;
     NRF_SAADC->CH[0].PSELN = m_watch.saved.pseln;
@@ -209,7 +229,6 @@ static void watch_release(void) {
     nrf_saadc_event_clear(NRF_SAADC_EVENT_STOPPED);
     NRF_SAADC->INTENSET = m_watch.saved.inten;
     NRF_SAADC->ENABLE = m_watch.saved.enable;
-    m_watch.buf = NULL;
     lf_adc_return();
 }
 
@@ -221,9 +240,6 @@ static void watch_stop(void) {
     app_timer_stop(m_watch_timer);
     watch_release();
 }
-
-// LPCOMP input n and SAADC input AINn are the same pin
-#define LF_WATCH_INPUT ((nrf_saadc_input_t)(NRF_SAADC_INPUT_AIN0 + LF_RSSI))
 
 // Keeps the SAADC's settings for watch_release() to put back, and sets it up for the watch
 static void watch_setup_saadc(void) {
@@ -246,18 +262,21 @@ static void watch_setup_saadc(void) {
     nrf_saadc_enable();
 }
 
-// True if something else has set up the SAADC since the watch took it: the battery meter's nrfx_saadc_init(), when
-// emulation starts before Bluetooth (a field at boot), takes every END event and reads the battery on channel 0.
-static bool watch_saadc_lost(void) {
-    return NRF_SAADC->INTEN != 0 || NRF_SAADC->CH[0].PSELP != (uint32_t)LF_WATCH_INPUT ||
-           NRF_SAADC->RESOLUTION != NRF_SAADC_RESOLUTION_14BIT;
-}
-
-// Borrows the SAADC and its buffer for the watch. Returns false if something else has them.
+// Borrows the SAADC and its buffer for the watch and starts the timer. Returns false if it can't watch.
 static bool watch_take(void) {
     nrf_saadc_value_t *buf, *unused;
     if (!m_watch_timer_created || !lf_adc_borrow(&buf, &unused)) {
         return false;
+    }
+    m_watch.paused = true;
+    if (!m_watch.on) {
+        const uint32_t ticks =
+            m_watch.burst ? APP_TIMER_TICKS(LF_WATCH_PSK_TICK_MS) : APP_TIMER_TICKS(LF_WATCH_TICK_MS);
+        if (app_timer_start(m_watch_timer, ticks, NULL) != NRF_SUCCESS) {
+            lf_adc_return();
+            return false;
+        }
+        m_watch.on = true;
     }
     m_watch.buf = buf;
     watch_setup_saadc();
@@ -267,16 +286,11 @@ static bool watch_take(void) {
 // Starts the watch once the PWM plays. watch_take() must have succeeded.
 static void watch_run(void) {
     m_watch.absent = 0;
+    m_watch.sure = 0;
     m_watch.since_sure_ms = 0;
     m_watch.since_check_ms = 0;
     watch_capture_start();
     m_watch.paused = false;  // last: a tick that interrupts a call from thread context must not see a stale window
-    if (!m_watch.on) {
-        m_watch.on = true;
-        app_timer_start(m_watch_timer,
-                        m_watch.burst ? APP_TIMER_TICKS(LF_WATCH_PSK_TICK_MS) : APP_TIMER_TICKS(LF_WATCH_TICK_MS),
-                        NULL);
-    }
 }
 
 // The app timer runs this at the same interrupt priority as pwm_handler() and lpcomp_event_handler(). None of the three
@@ -293,6 +307,7 @@ static void watch_tick(void *ctx) {
     if (watch_saadc_lost()) {
         // Take it back. The new settings are the ones watch_release() puts back, so the battery meter keeps its own.
         watch_capture_stop();
+        nrf_saadc_continuous_mode_disable();  // the meter's set-up leaves this as it is
         watch_setup_saadc();
     } else {
         max = watch_capture_max();  // -1: the window isn't complete
@@ -300,11 +315,18 @@ static void watch_tick(void *ctx) {
     if (max >= LF_WATCH_PRESENT) {
         m_watch.absent = 0;
         m_watch.since_sure_ms = 0;
-        m_watch.misses = 0;
+        if (m_watch.sure < LF_WATCH_PSK_SURE_WINDOWS) {
+            m_watch.sure++;
+        }
+        if (!m_watch.burst || m_watch.sure == LF_WATCH_PSK_SURE_WINDOWS) {
+            m_watch.misses = 0;
+        }
     } else {
+        m_watch.sure = 0;
         m_watch.since_sure_ms += tick_ms;
         // Only a complete window can say the field is gone
-        m_watch.absent = (max >= 0 && max < LF_WATCH_ABSENT) ? m_watch.absent + 1 : 0;
+        const int32_t absent_below = m_watch.burst ? LF_WATCH_PSK_ABSENT : LF_WATCH_ABSENT;
+        m_watch.absent = (max >= 0 && max < absent_below) ? m_watch.absent + 1 : 0;
     }
     const bool absent = m_watch.absent >= (m_watch.burst ? LF_WATCH_PSK_ABSENT_WINDOWS : LF_WATCH_ABSENT_WINDOWS);
     // A burst ends by itself, so only a loop needs these two
@@ -596,6 +618,9 @@ static void lf_sense_enable(void) {
 }
 
 static void lf_sense_disable(void) {
+    // An interrupt that comes after watch_stop() could start the card and the watch again. lf_sense_enable() unmasks both.
+    NRFX_IRQ_DISABLE(LPCOMP_IRQn);
+    NRFX_IRQ_DISABLE(nrfx_get_irq_number(m_broadcast.p_registers));
     watch_stop();
     nrfx_pwm_uninit(&m_broadcast);
     nrfx_lpcomp_uninit();
