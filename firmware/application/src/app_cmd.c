@@ -31,6 +31,7 @@ extern void nfc_tag_14a_set_tx_sniff_cb(void (*cb)(const uint8_t *, uint16_t));
 extern void nfc_tag_14a_clear_tx_sniff_cb(void);
 extern void nfc_tag_14a_set_sniff_passive(bool passive);
 #include "nfc_14a_4.h"
+#include "lf_emu_options.h"
 #include "protocols/protocols.h"
 
 #define NRF_LOG_MODULE_NAME app_cmd
@@ -1749,6 +1750,36 @@ static data_frame_tx_t *cmd_processor_lf_protocol_get_emu_data(uint16_t cmd, uin
         return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
     }
     return data_frame_make(cmd, STATUS_SUCCESS, p->data_size, get_buffer_by_tag_type(p->tag_type)->buffer);
+}
+
+static data_frame_tx_t *cmd_processor_lf_emu_options(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    typedef struct {
+        uint8_t mode;
+        uint8_t flags;
+        uint16_t learned_ppm;
+    } PACKED options_t;
+
+    if ((length != 1 && length != 1 + sizeof(options_t)) || data[0] >= TAG_MAX_SLOT_NUM) {
+        return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+    }
+    if (length > 1) {
+        const options_t *request = (const options_t *)(data + 1);
+        const lf_emu_slot_options_t options = {
+            .mode = request->mode,
+            .flags = request->flags,
+            .learned_ppm = (int16_t)U16NTOHS(request->learned_ppm),
+        };
+        if (!lf_emu_options_set(data[0], options)) {
+            return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+        }
+    }
+    const lf_emu_slot_options_t options = lf_emu_options_get(data[0]);
+    options_t response = {
+        .mode = options.mode,
+        .flags = options.flags,
+        .learned_ppm = U16HTONS((uint16_t)options.learned_ppm),
+    };
+    return data_frame_make(cmd, STATUS_SUCCESS, sizeof(response), (uint8_t *)&response);
 }
 
 static nfc_tag_14a_coll_res_reference_t *get_coll_res_data(bool write) {
@@ -3665,6 +3696,7 @@ static cmd_data_map_t m_data_cmd_map[] = {
     {    DATA_CMD_INDALA_GET_EMU_ID,              NULL,                      cmd_processor_indala_get_emu_id,             NULL                   },
     {    DATA_CMD_LF_PROTOCOL_SET_EMU_DATA,       NULL,                      cmd_processor_lf_protocol_set_emu_data,      NULL                   },
     {    DATA_CMD_LF_PROTOCOL_GET_EMU_DATA,       NULL,                      cmd_processor_lf_protocol_get_emu_data,      NULL                   },
+    {    DATA_CMD_LF_EMU_OPTIONS,                 NULL,                      cmd_processor_lf_emu_options,                NULL                   },
 
     /* ISO14443-4 T=CL emulation */
 #if defined(PROJECT_CHAMELEON_ULTRA)

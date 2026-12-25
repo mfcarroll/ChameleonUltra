@@ -34,6 +34,11 @@ typedef bool (*lf_decode_t)(const uint8_t *frame, uint8_t *data);
 // Fills in the air description from the slot data, for a type whose air format depends on its data
 typedef bool (*lf_describe_t)(const uint8_t *data, lf_modulation_t *mod);
 
+// emu_flags: what a type's emulation does unless the slot's options say otherwise. No type sets one yet.
+#define LF_EMU_TRIM (0x01)   // match the reader's carrier frequency
+#define LF_EMU_DRIVE (0x02)  // drive the antenna. Ultra only
+#define LF_EMU_AUTO (0x04)   // pick by what the reader does
+
 typedef struct {
     tag_specific_type_t tag_type;
     const size_t data_size;
@@ -50,7 +55,7 @@ typedef struct {
     lf_describe_t describe;       // NULL if `mod` always applies
     const uint8_t *factory_data;  // data_size bytes for a new slot
     uint32_t t55xx_block0;        // 0: derived from `mod`. Never includes the password bit
-    uint8_t emu_flags;            // LF_EMU_*. 0 for now
+    uint8_t emu_flags;            // LF_EMU_*
 } protocol;
 
 // The thin codec in lf_protocol_list.h with this type, or NULL

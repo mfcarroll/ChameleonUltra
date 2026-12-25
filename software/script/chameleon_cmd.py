@@ -1076,6 +1076,30 @@ class ChameleonCMD:
             resp.parsed = resp.data
         return resp
 
+    @expect_response(Status.SUCCESS)
+    def lf_emu_options(
+        self,
+        slot_index: SlotNumber,
+        mode: Union[int, None] = None,
+        flags: int = 0,
+        learned_ppm: int = 0,
+    ):
+        """
+        Get how a slot plays its LF card, or set it if a mode is given. The firmware only stores the options so far.
+
+        :param mode: 0 the type's default, 1 stock, 2 trim, 3 drive (Ultra only), 4 auto
+        :param flags: bit 0 says that learned_ppm holds a measured value
+        :param learned_ppm: the reader's carrier frequency against this unit's clock
+        :return: (mode, flags, learned_ppm)
+        """
+        data = struct.pack("!B", SlotNumber.to_fw(slot_index))
+        if mode is not None:
+            data += struct.pack("!BBh", mode, flags, learned_ppm)
+        resp = self.device.send_cmd_sync(Command.LF_EMU_OPTIONS, data)
+        if resp.status == Status.SUCCESS:
+            resp.parsed = struct.unpack("!BBh", resp.data)
+        return resp
+
     def lf_sniff(self, timeout_ms: int = 2000):
         """
         Capture raw LF field ADC samples.

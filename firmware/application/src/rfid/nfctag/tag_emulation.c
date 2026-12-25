@@ -3,6 +3,7 @@
 #include "crc_utils.h"
 #include "fds_ids.h"
 #include "fds_util.h"
+#include "lf_emu_options.h"
 #include "lf_tag_em.h"
 #include "nfc_14a.h"
 #include "nfc_mf0_ntag.h"
@@ -368,6 +369,7 @@ void tag_emulation_delete_data(uint8_t slot, tag_sense_type_t sense_type) {
         case TAG_SENSE_LF: {
             slotConfig.slots[slot].tag_lf = TAG_TYPE_UNDEFINED;
             slotConfig.slots[slot].enabled_lf = false;
+            lf_emu_options_set(slot, (lf_emu_slot_options_t) {0});
         }
         break;
         default:
@@ -565,6 +567,7 @@ void tag_emulation_sense_end(void) {
  */
 void tag_emulation_init(void) {
     tag_emulation_load_config();  // Configuration of loading the card slot of the emulation card
+    lf_emu_options_load();
     tag_emulation_load_data();    // Load the data of the emulated card
 }
 
@@ -573,6 +576,7 @@ void tag_emulation_init(void) {
  */
 void tag_emulation_save(void) {
     tag_emulation_save_config();  // Save the card slot configuration
+    lf_emu_options_save();
     tag_emulation_save_data();    // Save card slot data
 }
 
