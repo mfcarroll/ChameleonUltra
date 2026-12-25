@@ -44,7 +44,7 @@ LF_PROTOCOL(lf_raw)
 // 301, Indala 224-bit
 // LF_PROTOCOL(indala_224)
 // 302, Keri
-// LF_PROTOCOL(keri)
+LF_PROTOCOL(keri)
 // 303, NexWatch
 // LF_PROTOCOL(nexwatch)
 // 320, Motorola Flexpass

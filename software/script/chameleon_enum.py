@@ -358,7 +358,7 @@ class TagSpecificType(enum.IntEnum):
 
     # PSK Tag-Talk-First      300
     Indala = 300
-    # Keri
+    Keri = 302
     # NexWatch
     IDTECK = 310
 
@@ -456,6 +456,8 @@ class TagSpecificType(enum.IntEnum):
             return "IDTECK"
         elif self == TagSpecificType.Indala:
             return "Indala"
+        elif self == TagSpecificType.Keri:
+            return "Keri"
         elif self == TagSpecificType.MIFARE_Mini:
             return "Mifare Mini"
         elif self == TagSpecificType.MIFARE_1024:
