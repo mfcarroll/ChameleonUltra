@@ -17,6 +17,9 @@
 #define GOOD_WEIGHT (0.25f)
 // Two estimates are the same reader's if they differ by at most this many times their combined rms error
 #define SAME_READER_ERRORS (3.0f)
+// An estimate from fewer looks than this can be wrong altogether: a field that comes or goes during a look can give a
+// wrong answer
+#define CONFIRMED_LOOKS (2u)
 // Looks at less ripple than this only count in their own field
 #define STRONG_RIPPLE (400u)
 // The stored value changes if the reader is further from it than this
@@ -30,7 +33,7 @@
 typedef struct {
     float ppm;
     float weight;  // 0: no estimate
-    uint8_t n;     // looks in it. The stored value counts as one
+    uint8_t n;     // looks in it. The stored value counts as CONFIRMED_LOOKS
 } estimate_t;
 
 static struct {
@@ -43,6 +46,10 @@ static struct {
     estimate_t weak;   // from this field's weak looks
     lf_emu_trim_status_t status;
 } m_trim;
+
+static bool confirmed(const estimate_t *e) {
+    return e->n >= CONFIRMED_LOOKS && e->weight >= GOOD_WEIGHT;
+}
 
 static bool same_reader(const estimate_t *a, const estimate_t *b) {
     if (a->weight == 0.0f || b->weight == 0.0f) {
@@ -66,7 +73,7 @@ static estimate_t stored_estimate(void) {
     if (!(options.flags & LF_EMU_LEARNED_VALID)) {
         return (estimate_t) {0};
     }
-    return (estimate_t) {.ppm = options.learned_ppm, .weight = GOOD_WEIGHT, .n = 1};
+    return (estimate_t) {.ppm = options.learned_ppm, .weight = GOOD_WEIGHT, .n = CONFIRMED_LOOKS};
 }
 
 static void set_trim(const estimate_t *e) {
@@ -98,7 +105,7 @@ static void look(void) {
         }
         average_in(&m_trim.known, &now);
         set_trim(&m_trim.known);
-        m_trim.settled = m_trim.known.n >= 2 && m_trim.known.weight >= GOOD_WEIGHT;
+        m_trim.settled = confirmed(&m_trim.known);
     } else {
         if (!same_reader(&m_trim.weak, &now)) {
             m_trim.weak = (estimate_t) {0};
@@ -110,7 +117,7 @@ static void look(void) {
         }
         set_trim(&best);
         // Without the known reader's weight: weak looks can't tell another reader close by from the known one
-        m_trim.settled = m_trim.weak.n >= 2 && m_trim.weak.weight >= GOOD_WEIGHT;
+        m_trim.settled = confirmed(&m_trim.weak);
     }
 }
 
@@ -153,7 +160,7 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     set_trim(&m_trim.known);
 
     bool differs = false;
-    if (m_trim.look_first || m_trim.known.weight < GOOD_WEIGHT) {
+    if (m_trim.look_first || !confirmed(&m_trim.known)) {
         look();
     } else {
         m_trim.status.checks++;
@@ -182,8 +189,7 @@ bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan) {
 }
 
 void lf_emu_trim_on_field_lost(void) {
-    // One look isn't safe to store: a field that comes or goes during a look can give a wrong answer
-    if (!m_trim.active || m_trim.known.n < 2 || m_trim.known.weight < GOOD_WEIGHT) {
+    if (!m_trim.active || !confirmed(&m_trim.known)) {
         return;
     }
     lf_emu_slot_options_t options = lf_emu_options_get(m_trim.slot);

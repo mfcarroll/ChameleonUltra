@@ -230,11 +230,13 @@ int main(void) {
     assert(looks == 0 && checks == 20 && playing == 360);
     field(10400, 87);
     assert(looks == 1 && checks == 21 && playing == 104000);
+    // One look doesn't make a reader known. The next field looks again and confirms it, and the one after that checks.
+    assert(learned(&ppm) && ppm == 36);
     field(10400, 87);
     lf_emu_trim_status(&s);
-    assert(looks == 1 && s.differed == 1 && playing == 104000);
-    field(10400, 500);
-    assert(looks == 2 && learned(&ppm) && ppm == 10400);
+    assert(looks == 2 && checks == 21 && s.differed == 1 && learned(&ppm) && ppm == 10400);
+    field(10400, 87);
+    assert(looks == 2 && checks == 22 && playing == 104000);
     // The check can't run: the learned reader
     adc_free = false;
     field(36, 87);
