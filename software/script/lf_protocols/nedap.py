@@ -8,15 +8,15 @@ from chameleon_enum import TagSpecificType
 from chameleon_utils import ArgsParserError
 from lf_protocols import LFProtocol
 
-DATA_SIZE = 14
-SECOND_PART_SIZE = 7
+DATA_SIZE = 12
+SECOND_PART_SIZE = 5
 SHORT_BITS, LONG_BITS = 64, 128
 SUBTYPE_MAX = 15
-CUSTOMER_MAX = 4095
-CN_MAX = 99999
 DEFAULT_SUBTYPE = 5
-# The last four bytes of a long card, as Proxmark writes them. Its two sample cards differ in the last two.
-LONG_END = bytes([0x71, 0x40, 0x00, 0x00])
+# These subtypes have a card number of six digits and a shorter customer code
+SIX_DIGIT_SUBTYPES = range(8, 12)
+# What follows the card number in a long card's second part. Both valid sample cards in Proxmark's source have these bytes.
+LONG_END = bytes([0x71, 0x40])
 
 DIGIT_CODES = (8, 2, 1, 12, 4, 5, 10, 13, 0, 9)
 
@@ -30,24 +30,34 @@ def crc16_xmodem(data: bytes) -> int:
     return crc
 
 
+def limits(subtype: int) -> tuple[int, int]:
+    """The largest customer code and card number"""
+    return (255, 999999) if subtype in SIX_DIGIT_SUBTYPES else (4095, 99999)
+
+
+def format_cn(subtype: int, cn: int) -> str:
+    return f"{cn:0{len(str(limits(subtype)[1]))}d}"
+
+
 def second_part(cn: int, end: bytes = LONG_END) -> bytes:
-    """The second part of a long card: the card number with its last digits first, then four more bytes"""
+    """The second part of a long card: the card number with its last digits first, then two more bytes"""
     return bytes.fromhex(f"{cn:06d}")[::-1] + end
 
 
 def second_number(part: bytes) -> str:
-    """The card number in the second part, as digits"""
-    return part[2::-1].hex()[1:]
+    """The card number in the second part, as six digits"""
+    return part[2::-1].hex()
 
 
 def pack(subtype: int, customer: int, cn: int, second: bytes = b"") -> bytes:
     """Return the slot data of a card. A long card gives its second part in `second`."""
     if not 0 <= subtype <= SUBTYPE_MAX:
         raise ArgsParserError(f"--st must be 0-{SUBTYPE_MAX}")
-    if not 0 <= customer <= CUSTOMER_MAX:
-        raise ArgsParserError(f"--cc must be 0-{CUSTOMER_MAX}")
-    if not 0 <= cn <= CN_MAX:
-        raise ArgsParserError(f"--cn must be 0-{CN_MAX}")
+    customer_max, cn_max = limits(subtype)
+    if not 0 <= customer <= customer_max:
+        raise ArgsParserError(f"--cc must be 0-{customer_max} for subtype {subtype}")
+    if not 0 <= cn <= cn_max:
+        raise ArgsParserError(f"--cn must be 0-{cn_max} for subtype {subtype}")
     return (
         bytes([LONG_BITS if second else SHORT_BITS, subtype])
         + customer.to_bytes(2, "big")
@@ -73,32 +83,36 @@ def unpack(card_data: bytes) -> tuple[int, int, int, bytes]:
         raise ValueError(str(e)) from e
     if not valid:
         raise ValueError("The card length or the second part is wrong")
-    if second and not re.fullmatch(r"0\d{5}", second[2::-1].hex()):
+    first_digit = r"\d" if fields[0] in SIX_DIGIT_SUBTYPES else "0"
+    if second and not re.fullmatch(first_digit + r"\d{5}", second_number(second)):
         raise ValueError("The second card number has a wrong digit")
     return fields
-
-
-def add_parity(bits: str) -> str:
-    return bits + str(bits.count("1") % 2)
 
 
 def to_frame(card_data: bytes) -> bytes:
     """Return the frame of valid slot data"""
     subtype, customer, cn, second = unpack(card_data)
-    digits = [int(digit) for digit in f"{cn:05d}"]
-    # Each digit moves its code on from the one before
-    position = -1
+    # Each digit moves its code on from the one before. The customer code sets the start.
+    position = customer % 8 + 6
     codes = []
-    for digit in digits:
-        position = (position + 1 + digit) % 10
+    for digit in format_cn(subtype, cn):
+        position = (position + 1 + int(digit)) % 10
         codes.append(f"{DIGIT_CODES[position]:04b}")
-    head = f"{subtype:04b}{customer:012b}"
+    if subtype in SIX_DIGIT_SUBTYPES:
+        # The first digit's code sits inside the customer code
+        customer_bits = f"{customer >> 4:04b}{codes.pop(0)}{customer & 15:04b}"
+    else:
+        customer_bits = f"{customer:012b}"
+    head = f"{subtype:04b}{customer_bits}"
     checksum = crc16_xmodem(int("1100" + head + "".join(codes), 2).to_bytes(5, "big"))
     checks = [f"{int(nibble, 16):04b}" for nibble in f"{checksum:04X}"]
     pairs = "".join(check + code for check, code in zip(checks, codes[1:]))
-    bits = add_parity("11111111100" + head + codes[0] + pairs)
+    bits = "11111111100" + head + codes[0] + pairs
+    bits += str(bits.count("1") % 2)
     if second:
-        bits += add_parity("".join(f"0{byte:08b}" for byte in second))
+        check = f"{crc16_xmodem(second):016b}"
+        bits += "".join(f"0{byte:08b}" for byte in second)
+        bits += f"00{check[:7]}0{check[7:]}"
     return int(bits, 2).to_bytes(len(bits) // 8, "big")
 
 
@@ -113,26 +127,35 @@ def from_raw(raw: str) -> bytes:
     if frame[:8] == frame[8:]:
         frame = frame[:8]
     bits = "".join(f"{byte:08b}" for byte in frame)
+    subtype = int(bits[11:15], 2)
+    customer = int(bits[15:27], 2)
+    digit_places = [*range(27, 63, 8)]
+    if subtype in SIX_DIGIT_SUBTYPES:
+        customer = customer >> 4 & 0xF0 | customer & 0x0F
+        digit_places.insert(0, 19)
     try:
         positions = [
-            DIGIT_CODES.index(int(bits[pos : pos + 4], 2)) for pos in range(27, 63, 8)
+            DIGIT_CODES.index(int(bits[pos : pos + 4], 2)) for pos in digit_places
         ]
     except ValueError:
         raise ArgsParserError("--raw has a wrong digit in its card number") from None
     cn = 0
-    previous = -1
+    previous = customer % 8 + 6
     for position in positions:
         cn = cn * 10 + (position - previous - 1) % 10
         previous = position
-    second = bytes(int(bits[pos : pos + 8], 2) for pos in range(65, len(bits), 9))
-    card_data = pack(int(bits[11:15], 2), int(bits[15:27], 2), cn, second)
+    second = b""
+    if len(bits) == LONG_BITS:
+        places = range(65, 65 + 9 * SECOND_PART_SIZE, 9)
+        second = bytes(int(bits[pos : pos + 8], 2) for pos in places)
+    card_data = pack(subtype, customer, cn, second)
     try:
         valid = to_frame(card_data) == frame
     except ValueError as e:
         raise ArgsParserError(f"--raw: {e}") from e
     if not valid:
         raise ArgsParserError(
-            "--raw isn't a Nedap frame: a fixed bit, a parity bit or the checksum is wrong"
+            "--raw isn't a Nedap frame: a fixed bit, the parity bit or a checksum is wrong"
         )
     return card_data
 
@@ -150,10 +173,16 @@ class Nedap(LFProtocol):
             help=f"Subtype, 0-{SUBTYPE_MAX}. Default: {DEFAULT_SUBTYPE}",
         )
         parser.add_argument(
-            "--cc", type=int, metavar="<dec>", help=f"Customer code, 0-{CUSTOMER_MAX}"
+            "--cc",
+            type=int,
+            metavar="<dec>",
+            help="Customer code, 0-4095, or 0-255 for subtypes 8-11",
         )
         parser.add_argument(
-            "--cn", type=int, metavar="<dec>", help=f"Card number, 0-{CN_MAX}"
+            "--cn",
+            type=int,
+            metavar="<dec>",
+            help="Card number, 0-99999, or 0-999999 for subtypes 8-11",
         )
         parser.add_argument(
             "--long",
@@ -163,7 +192,7 @@ class Nedap(LFProtocol):
         parser.add_argument(
             "--raw",
             metavar="<hex>",
-            help="The whole 8 or 16-byte frame, instead of the other options. Only this copies a long card exactly",
+            help="The whole 8 or 16-byte frame, instead of the other options",
         )
 
     def card_from_args(self, args: argparse.Namespace) -> Union[bytes, None]:
@@ -185,15 +214,18 @@ class Nedap(LFProtocol):
     def describe_card(self, card_data: bytes) -> list[tuple[str, str]]:
         subtype, customer, cn, second = unpack(card_data)
         fields = [
-            ("Card", f"{cn:05d}"),
+            ("Card", format_cn(subtype, cn)),
             ("Customer code", str(customer)),
             ("Subtype", str(subtype)),
             ("Length", f"{card_data[0]} bits"),
         ]
         # The other options can't set these two
-        if second and second_number(second) != f"{cn:05d}":
+        if second and int(second_number(second)) != cn:
             fields.append(
-                ("Second card number", f"{second_number(second)} (needs --raw)")
+                (
+                    "Second card number",
+                    f"{format_cn(subtype, int(second_number(second)))} (needs --raw)",
+                )
             )
         if second and second[3:] != LONG_END:
             fields.append(("Last bytes", f"{second[3:].hex().upper()} (needs --raw)"))
