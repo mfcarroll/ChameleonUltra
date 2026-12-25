@@ -60,7 +60,7 @@ typedef enum {
     // Viking
     TAG_TYPE_VIKING = 170,
     // Noralsy
-    // TAG_TYPE_NORALSY = 175,
+    TAG_TYPE_NORALSY = 175,
     // Jablotron
     TAG_TYPE_JABLOTRON = 180,
     // Nedap

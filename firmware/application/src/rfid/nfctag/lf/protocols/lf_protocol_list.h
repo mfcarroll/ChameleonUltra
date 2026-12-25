@@ -26,7 +26,7 @@ LF_PROTOCOL(em410x_electra)
 // 165, Visa2000
 // LF_PROTOCOL(visa2000)
 // 175, Noralsy
-// LF_PROTOCOL(noralsy)
+LF_PROTOCOL(noralsy)
 // 185, Nedap
 // LF_PROTOCOL(nedap)
 // 191, the general raw type
