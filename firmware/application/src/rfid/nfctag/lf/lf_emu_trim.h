@@ -30,6 +30,8 @@ bool lf_emu_mode_supported(uint8_t mode);
 bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t *mod, lf_emu_plan_t *plan);
 // Whether the loaded card plays trimmed
 bool lf_emu_trim_active(void);
+// Whether its bursts start at a phase of the carrier
+bool lf_emu_trim_phased(void);
 // Before a field's first burst. Returns true if the player must render *plan first.
 bool lf_emu_trim_on_field(lf_emu_plan_t *plan);
 // Before every burst, after the render. If it returns true, the player must start the burst with
@@ -37,6 +39,9 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan);
 bool lf_emu_trim_on_burst(uint8_t *offset);
 // Between two bursts, once the field check has passed. Returns true if the player must render *plan first.
 bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan);
+// For a player that doesn't stop between bursts. It calls this once per burst time. If this returns true, the player must
+// stop, check the field and call lf_emu_trim_on_burst_end().
+bool lf_emu_trim_burst_passed(void);
 // After the last burst. Keeps what the field taught in the slot's options, in RAM.
 void lf_emu_trim_on_field_lost(void);
 

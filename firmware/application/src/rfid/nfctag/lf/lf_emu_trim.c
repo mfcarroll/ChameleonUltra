@@ -161,6 +161,11 @@ bool lf_emu_trim_active(void) {
     return m_trim.active;
 }
 
+bool lf_emu_trim_phased(void) {
+    // The level of an ASK or FSK card hardly depends on the phase
+    return m_trim.active && m_trim.psk;
+}
+
 bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     if (!m_trim.active) {
         return false;
@@ -189,8 +194,7 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
 }
 
 bool lf_emu_trim_on_burst(uint8_t *offset) {
-    // The level of an ASK or FSK card hardly depends on the phase
-    if (!m_trim.active || !m_trim.psk || !lf_carrier_find_crest(m_trim.status.trim_ppm10)) {
+    if (!lf_emu_trim_phased() || !lf_carrier_find_crest(m_trim.status.trim_ppm10)) {
         return false;
     }
     m_trim.late_phase = !m_trim.late_phase;
@@ -198,12 +202,22 @@ bool lf_emu_trim_on_burst(uint8_t *offset) {
     return true;
 }
 
-bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan) {
-    if (!m_trim.active || m_trim.settled) {
-        return false;
+// Whether a look follows this burst of the field
+static bool look_due(uint16_t burst) {
+    return m_trim.active && !m_trim.settled && (burst <= LOOK_EVERY_BURST || burst % LOOK_LATER_BURSTS == 0);
+}
+
+bool lf_emu_trim_burst_passed(void) {
+    if (look_due(m_trim.bursts + 1)) {
+        return true;  // lf_emu_trim_on_burst_end() counts this burst
     }
     m_trim.bursts++;
-    if (m_trim.bursts > LOOK_EVERY_BURST && m_trim.bursts % LOOK_LATER_BURSTS != 0) {
+    return false;
+}
+
+bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan) {
+    m_trim.bursts++;
+    if (!look_due(m_trim.bursts)) {
         return false;
     }
     const int32_t rendered = m_trim.status.trim_ppm10;

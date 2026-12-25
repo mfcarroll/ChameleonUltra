@@ -41,9 +41,17 @@ static void set_slot_light_color(int color) { (void)color; }
 static void nrfx_lpcomp_disable(void) { note("lpcomp_off"); }
 static void bsp_delay_ms(int ms) { assert(ms == 2); note("drain"); }
 static bool is_lf_field_exists(void) { note("check"); return field; }
-static void play_burst(void) { assert(!pwm_on); pwm_on = true; note("play"); }
+// The field watch, which test_lf_field_watch.py tests
+#define LF_WATCH_MISSES 3
+typedef enum { WATCH_NONE, WATCH_LOOP, WATCH_BURST } watch_mode_t;
+static watch_mode_t mode;
+static struct { bool on, trusted, stop_was_absent; uint8_t misses; } m_watch;
+static watch_mode_t watch_mode(void) { return mode; }
+static void watch_release(void) { note("release"); }
+static void lf_play(void) { assert(!pwm_on); pwm_on = true; note("play"); }
 static void lf_field_lost(void) { m_is_lf_emulating = false; note("lost"); }
 
+void lf_emu_trim_on_field_lost(void) { note("on_field_lost"); }
 // Neither the measurement nor the render may run while the PWM plays
 bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     assert(!pwm_on && m_is_lf_emulating);
@@ -100,13 +108,28 @@ int main(void) {
         lpcomp_event_handler(NRF_LPCOMP_EVENT_UP);
         expect("");
         burst_ends();
-        expect(trimmed ? "no_mod drain check on_burst_end render2 play " : "no_mod drain check on_burst_end play ");
+        expect(trimmed ? "no_mod release drain check on_burst_end render2 play " : "no_mod release drain check on_burst_end play ");
         // No measurement without a field
         field = false;
         burst_ends();
-        expect("no_mod drain check lost ");
+        expect("no_mod release drain check lost ");
         field = true;
     }
+    // With the watch, LPCOMP goes off again after the check. If the watch saw no field and the check finds one, the
+    // reader has started again. The third time in a row, the watch isn't trusted any more.
+    mode = WATCH_BURST;
+    lpcomp_event_handler(NRF_LPCOMP_EVENT_UP);
+    assert(m_watch.trusted && m_watch.misses == 0);
+    done[0] = 0;
+    burst_ends();
+    expect("no_mod release drain check on_burst_end render2 lpcomp_off play ");
+    m_watch.on = m_watch.stop_was_absent = true;
+    for (int i = 1; i <= 3; i++) {
+        burst_ends();
+        expect("no_mod release drain check on_field_lost on_field render1 lpcomp_off play ");
+        assert(m_watch.misses == i && m_watch.trusted == (i < 3));
+    }
+    m_watch.on = m_is_lf_emulating = pwm_on = false;
     // No card is loaded
     m_pwm_seq = NULL;
     lpcomp_event_handler(NRF_LPCOMP_EVENT_UP);

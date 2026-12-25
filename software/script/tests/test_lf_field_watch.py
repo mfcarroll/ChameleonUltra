@@ -1,0 +1,588 @@
+#!/usr/bin/env python3
+"""
+Host test for the field watch in lf_tag_em.c, with the real trim policy.
+
+It runs the player's own code against a model of the PWM, the SAADC, LPCOMP and the app timer. A scripted reader turns its
+field off for a while, and the test checks when the card stops and how it starts again.
+"""
+
+import unittest
+
+from lf_host import compile_and_run
+from test_lf_commands import source_text
+
+PLAYER_FILE = "rfid/nfctag/lf/lf_tag_em.c"
+
+HEADERS = {
+    "fds_util.h": r"""
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+bool fds_read_sync(uint16_t id, uint16_t key, uint16_t *length, uint8_t *buffer);
+bool fds_write_sync(uint16_t id, uint16_t key, uint16_t length, void *buffer);
+""",
+    "tag_emulation.h": "#pragma once\n#define TAG_MAX_SLOT_NUM 8\n",
+}
+
+# Everything the player uses. Times are in us. Interrupts run one after another, because all of them have the same
+# priority. A handler's delays move the time, and the interrupts of that time run once the handler returns.
+MODEL = r"""
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "fds_util.h"
+#include "lf_carrier_look.h"
+#include "lf_emu_options.h"
+#include "lf_emu_trim.h"
+#include "nrf_log.h"
+#include "nrf_pwm.h"
+#include "protocols/protocols.h"
+
+#define SLOT 7
+bool fds_read_sync(uint16_t id, uint16_t key, uint16_t *length, uint8_t *buffer) {
+    (void)id; (void)key; (void)length; (void)buffer;
+    return false;
+}
+bool fds_write_sync(uint16_t id, uint16_t key, uint16_t length, void *buffer) {
+    (void)id; (void)key; (void)length; (void)buffer;
+    return true;
+}
+
+static int64_t now;
+
+// The reader. Level i holds from at[i] to at[i + 1], and changes the field number if the field goes.
+#define MAX_STEPS 64
+static struct { int64_t at; int level; } steps[MAX_STEPS];
+static int step_count;
+static int level_at(int64_t t) {
+    int level = 0;
+    for (int i = 0; i < step_count && steps[i].at <= t; i++) level = steps[i].level;
+    return level;
+}
+static int field_number(int64_t t) {
+    int n = 0;
+    for (int i = 0; i < step_count && steps[i].at <= t; i++) {
+        if (steps[i].level > 0 && (i == 0 || steps[i - 1].level == 0)) n++;
+    }
+    return n;
+}
+
+// What happened
+typedef struct { int64_t at; char what; int field; } note_t;
+#define MAX_NOTES 100000
+static note_t notes[MAX_NOTES];
+static int note_count;
+static void note(char what, int field) {
+    assert(note_count < MAX_NOTES);
+    notes[note_count++] = (note_t) {now, what, field};
+}
+
+// The PWM
+typedef struct { int *p_registers; } nrfx_pwm_t;
+typedef enum { NRFX_PWM_EVT_STOPPED, NRFX_PWM_EVT_FINISHED } nrfx_pwm_evt_type_t;
+#define NRFX_PWM_FLAG_STOP 1
+#define NRFX_PWM_FLAG_LOOP 2
+#define NRFX_PWM_FLAG_NO_EVT_FINISHED 4
+#define NRFX_PWM_FLAG_START_VIA_TASK 8
+#define NRF_PWM_SHORT_LOOPSDONE_STOP_MASK 1
+static const nrfx_pwm_t m_broadcast;
+static nrf_pwm_sequence_t sequence, parts[2];
+static const nrf_pwm_sequence_t *m_pwm_seq = &sequence;
+static int64_t frame_us = 16384;
+static bool pwm_on;
+static int64_t pwm_start, pwm_stop, loop_us;  // pwm_stop: 0 while it loops
+const nrf_pwm_sequence_t *lf_wave_body(void) { return &parts[0]; }
+const nrf_pwm_sequence_t *lf_wave_last_entry(void) { return &parts[1]; }
+static uint32_t playback(uint16_t frames, uint32_t flags) {
+    assert(!pwm_on);
+    pwm_on = true;
+    pwm_start = now;
+    loop_us = frames * frame_us;
+    const bool loops = flags & NRFX_PWM_FLAG_LOOP;
+    assert(loops != !!(flags & NRFX_PWM_FLAG_STOP));
+    pwm_stop = loops ? 0 : now + loop_us;
+    note(loops ? 'L' : 'B', field_number(now));
+    return 1;
+}
+static uint32_t nrfx_pwm_simple_playback(const nrfx_pwm_t *p, const nrf_pwm_sequence_t *s, uint16_t n, uint32_t flags) {
+    assert(p == &m_broadcast && s == &sequence && s->repeats == 0);
+    return playback(n, flags);
+}
+static uint32_t nrfx_pwm_complex_playback(const nrfx_pwm_t *p, const nrf_pwm_sequence_t *a, const nrf_pwm_sequence_t *b,
+                                          uint16_t n, uint32_t flags) {
+    assert(p == &m_broadcast && a == &parts[0] && b == &parts[1] && sequence.repeats > 0);
+    return playback(n, flags);
+}
+static bool nrfx_pwm_stop(const nrfx_pwm_t *p, bool wait) {
+    assert(p == &m_broadcast && !wait && pwm_on);
+    note('s', field_number(now));
+    if (pwm_stop == 0 || pwm_stop > now + 16) pwm_stop = now + 16;
+    return false;
+}
+static void nrf_pwm_shorts_set(int *registers, uint32_t shorts) {
+    assert(registers == m_broadcast.p_registers && shorts == NRF_PWM_SHORT_LOOPSDONE_STOP_MASK && pwm_on && pwm_stop == 0);
+    note('e', field_number(now));
+    pwm_stop = pwm_start + ((now - pwm_start) / loop_us + 1) * loop_us;
+}
+
+// LPCOMP
+typedef enum { NRF_LPCOMP_EVENT_UP, NRF_LPCOMP_EVENT_DOWN } nrf_lpcomp_event_t;
+#define NRF_LPCOMP_TASK_SAMPLE 1
+#define LPCOMP_INTENSET_UP_Msk 1
+static struct { uint32_t INTENSET; } lpcomp_registers;
+#define NRF_LPCOMP (&lpcomp_registers)
+static bool lpcomp_on = true;
+static void nrfx_lpcomp_enable(void) { lpcomp_on = true; }
+static void nrfx_lpcomp_disable(void) { lpcomp_on = false; }
+static void nrf_lpcomp_task_trigger(int task) { (void)task; }
+static int nrf_lpcomp_result_get(void) { assert(lpcomp_on); return level_at(now) >= 300 || pwm_on; }
+
+// The SAADC. A sample is 200 without a field.
+typedef int16_t nrf_saadc_value_t;
+static struct {
+    uint32_t ENABLE, INTEN, RESOLUTION, OVERSAMPLE, SAMPLERATE, INTENSET;
+    struct { uint32_t PSELP, PSELN, CONFIG; } CH[1];
+} saadc = {.ENABLE = 1, .INTEN = 0x3F, .RESOLUTION = 2, .CH[0] = {5, 0, 77}};
+#define NRF_SAADC (&saadc)
+#define LF_RSSI 2
+typedef uint32_t nrf_saadc_input_t;
+typedef struct { uint32_t pin_p, acq_time; } nrf_saadc_channel_config_t;
+typedef enum { NRF_SAADC_EVENT_STARTED, NRF_SAADC_EVENT_END, NRF_SAADC_EVENT_STOPPED } nrf_saadc_event_t;
+typedef enum { NRF_SAADC_TASK_START, NRF_SAADC_TASK_SAMPLE, NRF_SAADC_TASK_STOP } nrf_saadc_task_t;
+#define NRF_SAADC_INPUT_AIN0 1
+#define NRF_SAADC_INT_ALL 0xFFFFFFFFu
+#define NRF_SAADC_RESOLUTION_14BIT 3
+#define NRF_SAADC_OVERSAMPLE_DISABLED 0
+#define NRF_SAADC_ACQTIME_5US 1
+#define NRFX_SAADC_DEFAULT_CHANNEL_CONFIG_SE(pin) {.pin_p = (pin)}
+static bool lent, measuring;
+static nrf_saadc_value_t adc_buf[2][2048], *window;
+static uint32_t window_n;
+static int64_t window_at = -1;  // -1: no capture runs
+static int windows, borrows, adc_events;
+static bool adc_taken;          // something else has the SAADC, so lf_adc_borrow() fails
+static bool lf_adc_borrow(nrf_saadc_value_t **a, nrf_saadc_value_t **b) {
+    if (adc_taken) return false;
+    assert(!lent && !measuring);
+    lent = true;
+    borrows++;
+    *a = adc_buf[0];
+    *b = adc_buf[1];
+    return true;
+}
+static void lf_adc_return(void) {
+    assert(lent && window_at < 0);
+    // The battery reading's settings are back
+    assert(saadc.INTENSET == 0x3F && saadc.ENABLE == 1 && saadc.RESOLUTION == 2 && saadc.CH[0].PSELP == 5 &&
+           saadc.CH[0].CONFIG == 77 && saadc.SAMPLERATE == 0);
+    saadc.INTEN = saadc.INTENSET;
+    lent = false;
+}
+static void nrf_saadc_int_disable(uint32_t mask) { saadc.INTEN &= ~mask; }
+static void nrf_saadc_disable(void) { saadc.ENABLE = 0; }
+static void nrf_saadc_enable(void) { saadc.ENABLE = 1; }
+static void nrf_saadc_resolution_set(uint32_t r) { saadc.RESOLUTION = r; }
+static void nrf_saadc_oversample_set(uint32_t o) { saadc.OVERSAMPLE = o; }
+static void nrf_saadc_continuous_mode_enable(uint32_t cc) { assert(cc == 320); saadc.SAMPLERATE = 0x1000 | cc; }
+static void nrf_saadc_continuous_mode_disable(void) { saadc.SAMPLERATE = 0; }
+static void nrf_saadc_channel_init(uint8_t channel, const nrf_saadc_channel_config_t *c) {
+    saadc.CH[channel].PSELP = c->pin_p;
+    saadc.CH[channel].PSELN = 0;
+    saadc.CH[channel].CONFIG = c->acq_time << 16;
+}
+static void nrf_saadc_buffer_init(nrf_saadc_value_t *b, uint32_t n) {
+    assert(b == adc_buf[0]);
+    window = b;
+    window_n = n;
+}
+static void nrf_saadc_event_clear(nrf_saadc_event_t e) { (void)e; }
+static bool nrf_saadc_event_check(nrf_saadc_event_t e) {
+    if (e != NRF_SAADC_EVENT_END) return true;
+    if (window_at < 0 || now < window_at + (int64_t)window_n * 20) return false;
+    for (uint32_t i = 0; i < window_n; i++) {
+        const int level = level_at(window_at + i * 20);
+        window[i] = level == 0 ? 200 : (int16_t)(i % 2 ? level : level / 4);
+    }
+    return true;
+}
+static void nrf_saadc_task_trigger(nrf_saadc_task_t t) {
+    // A look and the watch never use the SAADC at the same time
+    assert(lent && !measuring);
+    if (t == NRF_SAADC_TASK_SAMPLE) {
+        assert(saadc.ENABLE && saadc.INTEN == 0);
+        window_at = now;
+        windows++;
+    } else if (t == NRF_SAADC_TASK_STOP) {
+        window_at = -1;
+    }
+}
+
+// The app timer. A repeated timer keeps its rhythm, so late ticks come one after another.
+typedef struct { void (*handler)(void *); int64_t next, period; bool on; } app_timer_t;
+#define APP_TIMER_DEF(name) static app_timer_t name##_data, *const name = &name##_data
+#define APP_TIMER_MODE_REPEATED 1
+#define APP_TIMER_TICKS(ms) ((ms) * 1000)
+#define APP_ERROR_CHECK(x) assert((x) == 0)
+static app_timer_t *timer;
+static int app_timer_create(app_timer_t *const *t, int mode, void (*handler)(void *)) {
+    (void)mode;
+    timer = *t;
+    timer->handler = handler;
+    return 0;
+}
+static int app_timer_start(app_timer_t *t, uint32_t us, void *ctx) {
+    (void)ctx;
+    assert(t == timer);
+    if (!t->on) {
+        t->on = true;
+        t->period = us;
+        t->next = now + us;
+    }
+    return 0;
+}
+static int app_timer_stop(app_timer_t *t) { t->on = false; return 0; }
+
+// The rest of the unit
+#define RGB_BLUE 0
+#define SLEEP_DELAY_MS_FIELD_125KHZ_LOST 4000
+#define TAG_FIELD_LED_ON()
+#define TAG_FIELD_LED_OFF()
+#define ANT_NO_MOD() assert(!pwm_on)
+static volatile bool m_is_lf_emulating, g_is_tag_emulating;
+static bool g_usb_led_marquee_enable;
+static void sleep_timer_stop(void) {}
+static void sleep_timer_start(int ms) { (void)ms; note('x', field_number(now)); }
+static void set_slot_light_color(int color) { (void)color; }
+static void bsp_delay_us(int us) { now += us; }
+static void bsp_delay_ms(int ms) { now += ms * 1000; }
+
+// The measurements. A look fits the carrier that is there. A crest belongs to the field it was taken in.
+static void measure(int64_t us) {
+    assert(!pwm_on && !lent && !measuring);
+    measuring = true;
+    now += us;
+    measuring = false;
+}
+bool lf_carrier_look(lf_carrier_result_t *r) {
+    const int from = field_number(now);
+    if (adc_taken) return false;
+    measure(8400);
+    const bool ok = from == field_number(now) && level_at(now) > 0;
+    *r = (lf_carrier_result_t) {.ppm10 = -1086, .ripple = ok ? 2000 : 10, .status = ok ? LF_CARRIER_OK : LF_CARRIER_WEAK};
+    note('m', field_number(now));
+    return true;
+}
+bool lf_carrier_check(int32_t learned_ppm10, bool *differs) {
+    if (adc_taken) return false;
+    measure(1600);
+    *differs = abs(learned_ppm10 + 1086) > 750;
+    note('c', field_number(now));
+    return true;
+}
+static int crest_field;
+bool lf_carrier_find_crest(int32_t ppm10) {
+    (void)ppm10;
+    if (adc_taken) return false;
+    measure(1000);
+    crest_field = level_at(now) > 0 ? field_number(now) : 0;
+    return crest_field > 0;
+}
+void lf_carrier_start_burst(uint32_t task, uint8_t offset, uint32_t frame_ticks, uint16_t frames) {
+    (void)offset; (void)frame_ticks; (void)frames;
+    assert(task == 1 && pwm_on);
+    note('P', crest_field);  // this burst is aligned with this field's carrier
+}
+"""
+
+RUN = r"""
+static uint32_t m_unused_frame_ticks;
+static void render_trim(const lf_emu_plan_t *plan) {
+    (void)plan;
+    assert(!pwm_on);
+    now += 2900;
+}
+
+// Runs the interrupts up to `until`
+static void run(int64_t until) {
+    for (;;) {
+        int64_t next = until;
+        int what = 0;
+        if (pwm_on && pwm_stop > 0 && pwm_stop < next) next = pwm_stop, what = 1;
+        if (timer->on && timer->next < next) next = timer->next, what = 2;
+        if (lpcomp_on && !m_is_lf_emulating) {
+            for (int i = 0; i < step_count; i++) {
+                const int64_t at = steps[i].at > now ? steps[i].at : now;
+                if (level_at(at) >= 300 && at < next) next = at, what = 3;
+            }
+        }
+        if (next > now) now = next;
+        if (what == 0) return;
+        if (what == 1) {
+            pwm_on = false;
+            pwm_stop = 0;
+            pwm_handler(NRFX_PWM_EVT_STOPPED);
+        } else if (what == 2) {
+            timer->next += timer->period;
+            timer->handler(NULL);
+        } else {
+            lpcomp_event_handler(NRF_LPCOMP_EVENT_UP);
+        }
+    }
+}
+
+static void begin(void) {
+    now = 0;
+    note_count = step_count = 0;
+    windows = borrows = 0;
+    pwm_on = m_is_lf_emulating = false;
+    pwm_stop = 0;
+    window_at = -1;
+    lpcomp_on = true;
+    lent = adc_taken = false;
+    saadc.INTEN = saadc.INTENSET = 0x3F;
+    saadc.ENABLE = 1;
+    saadc.RESOLUTION = 2;
+    saadc.SAMPLERATE = 0;
+    saadc.CH[0].PSELP = 5;
+    saadc.CH[0].PSELN = 0;
+    saadc.CH[0].CONFIG = 77;
+    memset(&m_watch, 0, sizeof(m_watch));
+    if (timer != NULL) timer->on = false;
+    watch_init();
+}
+static void reader(int64_t at_us, int level) {
+    steps[step_count].at = at_us;
+    steps[step_count++].level = level;
+}
+"""
+
+TEST = r"""
+static void load(uint8_t mode, uint8_t modulation, int64_t us, uint32_t repeats) {
+    static lf_modulation_t mod;
+    lf_emu_plan_t plan;
+    mod = (lf_modulation_t) {.modulation = modulation};
+    frame_us = us;
+    sequence.repeats = repeats;
+    m_frames_per_burst = (uint16_t)((500000 + us - 1) / us);
+    if (m_frames_per_burst < 2) m_frames_per_burst = 2;
+    assert(lf_emu_options_set(SLOT, (lf_emu_slot_options_t) {mode, 0, 0}));
+    assert(lf_emu_trim_on_load(SLOT, 0, &mod, &plan) == (mode == LF_EMU_MODE_TRIM));
+}
+static int count(char what, int64_t from, int64_t to) {
+    int n = 0;
+    for (int i = 0; i < note_count; i++) n += notes[i].what == what && notes[i].at >= from && notes[i].at < to;
+    return n;
+}
+static int64_t first(char what, int64_t from) {
+    for (int i = 0; i < note_count; i++) {
+        if (notes[i].what == what && notes[i].at >= from) return notes[i].at;
+    }
+    return INT64_MAX;
+}
+// When a burst first plays in time with field `field`
+static int64_t aligned(int field) {
+    for (int i = 0; i < note_count; i++) {
+        if (notes[i].what == 'P' && notes[i].field == field) return notes[i].at;
+    }
+    return INT64_MAX;
+}
+
+// A PSK card in a field that goes for `gap` at `off`. Reports how the card took it.
+static void psk_gap(int64_t gap, int *caught, int64_t *stop_after, int64_t *back_after) {
+    *caught = 0;
+    *stop_after = *back_after = 0;
+    int runs = 0;
+    for (uint32_t repeats = 0; repeats < 2; repeats++) {
+        for (int64_t off = 150000; off < 170000; off += 97) {
+            load(LF_EMU_MODE_TRIM, LF_MODULATION_PSK, 16384, repeats);
+            begin();
+            const int64_t back = off + gap;
+            reader(1000, 12000);
+            reader(off, 0);
+            reader(back, 12000);
+            reader(3000000, 0);
+            run(4000000);
+            runs++;
+            assert(aligned(1) < 16000);
+            const int64_t stop = first('s', off);
+            assert(count('s', 0, off) == 0);
+            if (stop < back + 6000) {
+                (*caught)++;
+                if (stop - off > *stop_after) *stop_after = stop - off;
+                if (aligned(2) - back > *back_after) *back_after = aligned(2) - back;
+            } else {
+                // Not noticed. The next burst starts at a crest of the new carrier all the same.
+                assert(aligned(2) < 540000);
+            }
+            // The card plays on to the reader's end, and the watch never gave up
+            assert(count('P', 2400000, 3000000) >= 1 && m_watch.on == false && !m_is_lf_emulating);
+            // It notices the end of the field much sooner than after a burst
+            assert(first('x', 3000000) < 3013000);
+            assert(!lent && windows > 500);
+        }
+    }
+    printf("PSK gap %.1f ms: caught %d of %d, stops within %.1f ms, plays in time %.1f ms after the field is back\n",
+           gap / 1000.0, *caught, runs, *stop_after / 1000.0, *back_after / 1000.0);
+    *caught = *caught * 1000 / runs;
+}
+
+static void fsk(void) {
+    // An FSK card plays without a pause. Its looks come after 0.5 s until the reader is known, at the end of a frame.
+    load(LF_EMU_MODE_TRIM, LF_MODULATION_FSK, 38400, 0);
+    begin();
+    reader(1000, 12000);
+    reader(9000000, 0);
+    run(10000000);
+    assert(count('L', 0, 10000000) == 3 && count('B', 0, 10000000) == 0);  // the start, a look, the check after 5 s
+    assert(count('m', 0, 10000000) == 2 && count('e', 0, 10000000) == 1);
+    const int64_t start = first('L', 0), look = first('m', 20000);
+    assert(first('e', 0) - start == 500000 && look - start < 500000 + 2 * 38400 + 12000);
+    assert(first('x', 9000000) < 9000000 + 155000);
+
+    // The same reader again: the short check is enough at the start, and one look confirms it
+    for (int64_t gap = 1000; gap <= 200000; gap = gap * 5 / 4 + 100) {
+        for (int64_t off = 0; off < 50000; off += 1300) {
+            begin();
+            const int64_t back = 200000 + off + gap;
+            reader(1000, 12000);
+            reader(200000 + off, 0);
+            reader(back, 12000);
+            reader(2000000, 0);
+            run(3000000);
+            assert(count('m', 0, 3000000) == 1 && count('e', 0, 3000000) == 1);
+            const int plays = count('L', 0, 3000000) - 1;
+            assert(plays == 1 || (plays == 2 && first('s', 0) - (200000 + off) <= 153000));
+            // Two windows in a row have to fall in the gap
+            assert(gap > 52000 || plays == 1);
+            assert(gap < 103000 || plays == 2);
+        }
+    }
+}
+
+static void weak(void) {
+    // A field that the watch can't see. LPCOMP does, so the card falls back to plain bursts and doesn't lose the field.
+    load(LF_EMU_MODE_TRIM, LF_MODULATION_PSK, 16384, 0);
+    begin();
+    reader(1000, 400);
+    reader(5000000, 0);
+    run(6000000);
+    assert(count('s', 0, 6000000) == 3 && count('x', 0, 5000000) == 0 && count('x', 0, 6000000) == 1);
+    assert(count('P', 0, 5000000) >= 11 && !m_watch.on && !lent);
+
+    // Neither sure nor absent: a PSK card plays its bursts, and an FSK card gets the check every 500 ms
+    load(LF_EMU_MODE_TRIM, LF_MODULATION_PSK, 16384, 0);
+    begin();
+    reader(1000, 550);
+    reader(5000000, 0);
+    run(6000000);
+    assert(count('s', 0, 5000000) == 0 && count('x', 0, 6000000) == 1);
+    load(LF_EMU_MODE_TRIM, LF_MODULATION_FSK, 38400, 0);
+    begin();
+    reader(1000, 550);
+    reader(5000000, 0);
+    run(6000000);
+    assert(count('s', 0, 5000000) == 9 && count('x', 0, 6000000) == 1);
+}
+
+static void busy(void) {
+    // Something else has the SAADC: the card plays plain bursts, and doesn't loop without a watch
+    static const uint8_t modulations[] = {LF_MODULATION_PSK, LF_MODULATION_FSK};
+    for (int i = 0; i < 2; i++) {
+        load(LF_EMU_MODE_TRIM, modulations[i], 16384, 0);
+        begin();
+        adc_taken = true;
+        reader(1000, 12000);
+        reader(2000000, 0);
+        run(3000000);
+        assert(count('B', 0, 2000000) == 4 && count('L', 0, 3000000) == 0 && count('x', 0, 3000000) == 1);
+        assert(windows == 0 && borrows == 0);
+    }
+    // The battery meter's set-up takes the SAADC away in the middle of a burst. The watch takes it back.
+    load(LF_EMU_MODE_TRIM, LF_MODULATION_PSK, 16384, 0);
+    begin();
+    reader(1000, 12000);
+    reader(300000, 0);
+    run(100000);
+    saadc.INTEN = 0x3F;
+    saadc.RESOLUTION = 2;
+    saadc.SAMPLERATE = 0;
+    saadc.CH[0].PSELP = 5;
+    saadc.CH[0].CONFIG = 77;
+    run(1000000);
+    assert(first('x', 300000) < 313000 && !lent);
+}
+
+static void stock(void) {
+    // A stock slot plays as without a watch: bursts, a check after each, no timer and no SAADC
+    for (int modulation = LF_MODULATION_ASK; modulation <= LF_MODULATION_PSK; modulation++) {
+        load(LF_EMU_MODE_STOCK, (uint8_t)modulation, 16384, 0);
+        begin();
+        reader(1000, 12000);
+        reader(100000, 0);
+        reader(130000, 12000);
+        reader(3000000, 0);
+        run(4000000);
+        assert(windows == 0 && borrows == 0 && !timer->on && count('L', 0, 4000000) == 0);
+        assert(count('s', 0, 4000000) == 0 && count('m', 0, 4000000) == 0);
+        const int bursts = count('B', 0, 4000000);
+        assert(bursts == 6);
+        for (int i = 0; i < bursts; i++) {
+            assert(notes[i].what == 'B' && notes[i].at == 1000 + i * (31 * 16384 + 2030));
+        }
+    }
+}
+
+int main(void) {
+    lf_emu_options_load();
+    int caught;
+    int64_t stop, back;
+    // Shorter than a window: never seen. Up to 5.3 ms: sometimes. Longer: always, within two ticks and a window.
+    psk_gap(250, &caught, &stop, &back);
+    assert(caught == 0);
+    psk_gap(1000, &caught, &stop, &back);
+    assert(caught > 50 && caught < 250);
+    psk_gap(5000, &caught, &stop, &back);
+    assert(caught > 850 && stop <= 10500 && back < 25000);
+    static const int64_t sure[] = {5400, 10000, 20000, 30000, 100000};
+    for (int i = 0; i < 5; i++) {
+        psk_gap(sure[i], &caught, &stop, &back);
+        assert(caught == 1000 && stop <= 10500 && back < 25000);
+    }
+    fsk();
+    weak();
+    busy();
+    stock();
+    return 0;
+}
+"""
+
+
+def player():
+    return source_text(
+        PLAYER_FILE, "#define LF_TAG_BURST_TARGET_MS", "static void lpcomp_init("
+    ) + source_text(
+        PLAYER_FILE, "static void pwm_handler(", "static nrf_pwm_clk_t pwm_clk_for"
+    )
+
+
+class TestLfFieldWatch(unittest.TestCase):
+    def test_reader_that_drops_its_field(self):
+        out = compile_and_run(
+            MODEL + player() + RUN + TEST,
+            sources=("lf_emu_trim.c", "lf_emu_options.c"),
+            headers=HEADERS,
+            cflags=(
+                "-Wno-unused-variable",
+                "-Wno-unused-function",
+                "-fsanitize=address,undefined",
+                "-fno-sanitize-recover=all",
+            ),
+        )
+        print(out)
+
+
+if __name__ == "__main__":
+    unittest.main()

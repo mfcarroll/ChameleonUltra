@@ -23,6 +23,8 @@ PLAYER = r"""
 
 typedef int nrfx_pwm_t;
 #define NRFX_PWM_FLAG_STOP 1
+#define NRFX_PWM_FLAG_LOOP 2
+#define NRFX_PWM_FLAG_NO_EVT_FINISHED 0x20
 #define NRFX_PWM_FLAG_START_VIA_TASK 0x80
 
 // What the PWM played, one byte per tick
@@ -31,7 +33,11 @@ static uint32_t played_ticks;
 
 // Whether the burst starts at a phase of the carrier. The PWM then waits for its start task.
 static bool phased, started;
-static uint32_t start_flags(void) { return NRFX_PWM_FLAG_STOP | (phased ? NRFX_PWM_FLAG_START_VIA_TASK : 0); }
+static bool looping;  // the PWM starts over after `count` playbacks. The model plays them once.
+static uint32_t start_flags(void) {
+    return looping ? NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED
+                   : NRFX_PWM_FLAG_STOP | (phased ? NRFX_PWM_FLAG_START_VIA_TASK : 0);
+}
 static bool lf_emu_trim_on_burst(uint8_t *offset) {
     *offset = 77;
     return phased;
@@ -70,13 +76,13 @@ static uint32_t nrfx_pwm_simple_playback(const nrfx_pwm_t *pwm, const nrf_pwm_se
                                          uint32_t flags) {
     assert(pwm != NULL && flags == start_flags());
     play_loops(seq, seq, count / 2 + count % 2, count % 2);
-    return phased ? 0x4001C008 : 0;
+    return phased && !looping ? 0x4001C008 : 0;
 }
 static uint32_t nrfx_pwm_complex_playback(const nrfx_pwm_t *pwm, const nrf_pwm_sequence_t *seq0,
                                           const nrf_pwm_sequence_t *seq1, uint16_t count, uint32_t flags) {
     assert(pwm != NULL && flags == start_flags());
     play_loops(seq0, seq1, count, false);
-    return phased ? 0x4001C008 : 0;
+    return phased && !looping ? 0x4001C008 : 0;
 }
 
 static const nrfx_pwm_t m_broadcast = 0;
@@ -120,6 +126,11 @@ static void check(const uint8_t *frame) {
             assert(memcmp(&played[i * ticks], expected, ticks) == 0);
         }
     }
+    // Without bursts, each loop is two whole frames
+    looping = true;
+    play_loop();
+    looping = false;
+    assert(played_ticks == 2 * ticks && memcmp(played, expected, ticks) == 0 && memcmp(&played[ticks], expected, ticks) == 0);
     free(expected);
 }
 
@@ -359,7 +370,7 @@ class TestBurst(unittest.TestCase):
         play_burst = source_text(
             "rfid/nfctag/lf/lf_tag_em.c",
             "static void play_burst(",
-            "static void lf_field_lost(",
+            "// The field watch samples",
         )
         compile_and_run(
             PLAYER + play_burst + TEST,

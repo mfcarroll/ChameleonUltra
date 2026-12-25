@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "app_timer.h"
+#include "ble_main.h"
 #include "bsp_delay.h"
 #include "fds_util.h"
 #include "lf_emu_trim.h"
@@ -52,8 +53,8 @@ const nrf_pwm_sequence_t *m_pwm_seq = NULL;
 static nrf_pwm_clk_t m_pwm_clk = NRF_PWM_CLK_125kHz;
 
 // The field check in pwm_handler() pauses the signal for about 2 ms and restarts the frame. A reader can decode the
-// pause as extra bits. While the field watch below is trusted, the emulator plays without a break and pauses only to
-// confirm that the field has gone. Otherwise it plays bursts of about 500 ms and checks the field between them.
+// pause as extra bits. Bursts last about 500 ms. That keeps the pauses rare, and the device still notices a reader
+// leave within 500 ms. If a slot uses the field watch below, it has fewer pauses or notices the reader sooner.
 // A frame of more than 250 ms, which a slow raw card can have, makes the burst longer: it always plays two frames.
 #define LF_TAG_BURST_TARGET_MS 500
 #define LF_TAG_BURST_MIN_FRAMES 2
@@ -102,9 +103,15 @@ static void play_loop(void) {
 #define LF_WATCH_TICK_MS 50
 #define LF_WATCH_SAMPLES 128         // 2.56 ms
 #define LF_WATCH_SAADC_CC 320        // 16 MHz / 320: 50 kHz
+#define LF_WATCH_ABSENT_WINDOWS 2    // windows in a row with no field before the emulator pauses to confirm
+// A trimmed PSK burst belongs to one field. If the reader restarts its carrier, the burst plays on at a phase that the
+// reader may not see, so its watch has to notice a gap of a few ms. It takes as many samples per second as the one
+// above. Its window is long enough for PSK only, whose load is off in every subcarrier period.
+#define LF_WATCH_PSK_TICK_MS 5
+#define LF_WATCH_PSK_SAMPLES 16      // 0.32 ms
+#define LF_WATCH_PSK_ABSENT_WINDOWS 1
 #define LF_WATCH_ABSENT 500          // a window whose largest sample is below this saw no field
 #define LF_WATCH_PRESENT 600         // a window that reaches this saw the field for sure
-#define LF_WATCH_ABSENT_WINDOWS 2    // windows in a row with no field before the emulator pauses to confirm
 // If the check finds the field after the watch saw none this many times, with no sure window in between, the emulator
 // stops trusting the watch until the field goes. A reader that turns its field off between reads makes the check find
 // the field too, because its field returns just as the emulator pauses. The sure windows between its reads clear the
@@ -115,28 +122,43 @@ static void play_loop(void) {
 // field, the emulator would otherwise never notice the reader leave, and never sleep.
 #define LF_WATCH_BACKSTOP_MS 5000
 
-static nrf_saadc_value_t m_watch_buf[LF_WATCH_SAMPLES];
+// Whether slots in stock mode use the watch too. Trimmed slots always do.
+#ifndef LF_WATCH_STOCK
+#define LF_WATCH_STOCK 0
+#endif
+
+typedef enum {
+    WATCH_NONE,   // bursts, and a field check after each
+    WATCH_LOOP,   // no bursts: the watch stops the PWM when the field goes, or when a trimmed slot needs a look
+    WATCH_BURST,  // bursts, and the watch stops one early if the field goes
+} watch_mode_t;
+
 static struct {
-    volatile bool on;        // the SAADC is the watch's, and the timer runs
-    bool paused;             // the emulator has stopped to check the field
+    nrf_saadc_value_t *buf;  // the window, in the SAADC's own buffer. NULL if the watch doesn't have the SAADC
+    volatile bool on;        // the timer runs
+    volatile bool paused;    // ticks have no effect: the PWM is stopped, or about to stop
+    bool burst;              // the mode is WATCH_BURST
     bool trusted;            // false after LF_WATCH_MISSES misses, until the field goes
     uint8_t misses;          // times the check found a field after the watch saw none, since the last sure window
-    bool stop_was_absent;    // the last pause came from windows with no field
+    bool stop_was_absent;    // the watch stopped the PWM because of windows with no field
     uint8_t absent;          // windows in a row with no field
     uint16_t since_sure_ms;  // time since the last window that saw the field for sure
     uint16_t since_check_ms; // time since the emulator last paused to check the field
-    uint32_t saved[8];       // the SAADC registers as the battery measurement left them
+    struct {
+        uint32_t config, inten;
+        uint16_t samplerate;
+        uint8_t pselp, pseln, resolution, oversample, enable;
+    } saved;  // the SAADC registers as the battery measurement left them
 } m_watch;
 APP_TIMER_DEF(m_watch_timer);
 static bool m_watch_timer_created = false;
 
-// The battery measurement shares the SAADC. It skips its reading while the watch runs.
-bool lf_field_watch_adc_busy(void) {
-    return m_watch.on;
+static uint16_t watch_samples(void) {
+    return m_watch.burst ? LF_WATCH_PSK_SAMPLES : LF_WATCH_SAMPLES;
 }
 
 static void watch_capture_start(void) {
-    nrf_saadc_buffer_init(m_watch_buf, LF_WATCH_SAMPLES);
+    nrf_saadc_buffer_init(m_watch.buf, watch_samples());
     nrf_saadc_event_clear(NRF_SAADC_EVENT_STARTED);
     nrf_saadc_event_clear(NRF_SAADC_EVENT_END);
     nrf_saadc_task_trigger(NRF_SAADC_TASK_START);
@@ -159,12 +181,36 @@ static int32_t watch_capture_max(void) {
     }
     watch_capture_stop();
     int32_t max = INT16_MIN;
-    for (int i = 0; i < LF_WATCH_SAMPLES; i++) {
-        if (m_watch_buf[i] > max) {
-            max = m_watch_buf[i];
+    for (int i = 0; i < watch_samples(); i++) {
+        if (m_watch.buf[i] > max) {
+            max = m_watch.buf[i];
         }
     }
     return max;
+}
+
+// Gives the SAADC back. The timer runs on, and its ticks have no effect until watch_run().
+static void watch_release(void) {
+    m_watch.paused = true;
+    if (m_watch.buf == NULL) {
+        return;
+    }
+    watch_capture_stop();
+    nrf_saadc_continuous_mode_disable();
+    nrf_saadc_disable();
+    NRF_SAADC->CH[0].PSELP = m_watch.saved.pselp;
+    NRF_SAADC->CH[0].PSELN = m_watch.saved.pseln;
+    NRF_SAADC->CH[0].CONFIG = m_watch.saved.config;
+    NRF_SAADC->RESOLUTION = m_watch.saved.resolution;
+    NRF_SAADC->OVERSAMPLE = m_watch.saved.oversample;
+    NRF_SAADC->SAMPLERATE = m_watch.saved.samplerate;
+    nrf_saadc_event_clear(NRF_SAADC_EVENT_STARTED);
+    nrf_saadc_event_clear(NRF_SAADC_EVENT_END);
+    nrf_saadc_event_clear(NRF_SAADC_EVENT_STOPPED);
+    NRF_SAADC->INTENSET = m_watch.saved.inten;
+    NRF_SAADC->ENABLE = m_watch.saved.enable;
+    m_watch.buf = NULL;
+    lf_adc_return();
 }
 
 static void watch_stop(void) {
@@ -173,35 +219,22 @@ static void watch_stop(void) {
     }
     m_watch.on = false;
     app_timer_stop(m_watch_timer);
-    watch_capture_stop();
-    nrf_saadc_continuous_mode_disable();
-    nrf_saadc_disable();
-    NRF_SAADC->CH[0].PSELP = m_watch.saved[0];
-    NRF_SAADC->CH[0].PSELN = m_watch.saved[1];
-    NRF_SAADC->CH[0].CONFIG = m_watch.saved[2];
-    NRF_SAADC->RESOLUTION = m_watch.saved[3];
-    NRF_SAADC->OVERSAMPLE = m_watch.saved[4];
-    NRF_SAADC->SAMPLERATE = m_watch.saved[5];
-    nrf_saadc_event_clear(NRF_SAADC_EVENT_STARTED);
-    nrf_saadc_event_clear(NRF_SAADC_EVENT_END);
-    nrf_saadc_event_clear(NRF_SAADC_EVENT_STOPPED);
-    NRF_SAADC->INTENSET = m_watch.saved[6];
-    NRF_SAADC->ENABLE = m_watch.saved[7];
+    watch_release();
 }
 
 // LPCOMP input n and SAADC input AINn are the same pin
 #define LF_WATCH_INPUT ((nrf_saadc_input_t)(NRF_SAADC_INPUT_AIN0 + LF_RSSI))
 
-// Keeps the SAADC's settings for watch_stop() to put back, and sets it up for the watch
-static void watch_take_saadc(void) {
-    m_watch.saved[0] = NRF_SAADC->CH[0].PSELP;
-    m_watch.saved[1] = NRF_SAADC->CH[0].PSELN;
-    m_watch.saved[2] = NRF_SAADC->CH[0].CONFIG;
-    m_watch.saved[3] = NRF_SAADC->RESOLUTION;
-    m_watch.saved[4] = NRF_SAADC->OVERSAMPLE;
-    m_watch.saved[5] = NRF_SAADC->SAMPLERATE;
-    m_watch.saved[6] = NRF_SAADC->INTEN;
-    m_watch.saved[7] = NRF_SAADC->ENABLE;
+// Keeps the SAADC's settings for watch_release() to put back, and sets it up for the watch
+static void watch_setup_saadc(void) {
+    m_watch.saved.pselp = NRF_SAADC->CH[0].PSELP;
+    m_watch.saved.pseln = NRF_SAADC->CH[0].PSELN;
+    m_watch.saved.config = NRF_SAADC->CH[0].CONFIG;
+    m_watch.saved.resolution = NRF_SAADC->RESOLUTION;
+    m_watch.saved.oversample = NRF_SAADC->OVERSAMPLE;
+    m_watch.saved.samplerate = NRF_SAADC->SAMPLERATE;
+    m_watch.saved.inten = NRF_SAADC->INTEN;
+    m_watch.saved.enable = NRF_SAADC->ENABLE;
     nrf_saadc_int_disable(NRF_SAADC_INT_ALL);
     nrf_saadc_disable();
     nrf_saadc_resolution_set(NRF_SAADC_RESOLUTION_14BIT);
@@ -220,18 +253,30 @@ static bool watch_saadc_lost(void) {
            NRF_SAADC->RESOLUTION != NRF_SAADC_RESOLUTION_14BIT;
 }
 
-static void watch_start(void) {
-    if (m_watch.on || !m_watch_timer_created) {
-        return;
+// Borrows the SAADC and its buffer for the watch. Returns false if something else has them.
+static bool watch_take(void) {
+    nrf_saadc_value_t *buf, *unused;
+    if (!m_watch_timer_created || !lf_adc_borrow(&buf, &unused)) {
+        return false;
     }
-    watch_take_saadc();
-    m_watch.paused = false;
+    m_watch.buf = buf;
+    watch_setup_saadc();
+    return true;
+}
+
+// Starts the watch once the PWM plays. watch_take() must have succeeded.
+static void watch_run(void) {
     m_watch.absent = 0;
     m_watch.since_sure_ms = 0;
     m_watch.since_check_ms = 0;
     watch_capture_start();
-    m_watch.on = true;  // last: a tick that interrupts a call from thread context must not see a stale window
-    app_timer_start(m_watch_timer, APP_TIMER_TICKS(LF_WATCH_TICK_MS), NULL);
+    m_watch.paused = false;  // last: a tick that interrupts a call from thread context must not see a stale window
+    if (!m_watch.on) {
+        m_watch.on = true;
+        app_timer_start(m_watch_timer,
+                        m_watch.burst ? APP_TIMER_TICKS(LF_WATCH_PSK_TICK_MS) : APP_TIMER_TICKS(LF_WATCH_TICK_MS),
+                        NULL);
+    }
 }
 
 // The app timer runs this at the same interrupt priority as pwm_handler() and lpcomp_event_handler(). None of the three
@@ -242,12 +287,13 @@ static void watch_tick(void *ctx) {
         return;
     }
     // Every tick counts, with a window or without, so nothing can keep the emulator from the pausing check
-    m_watch.since_check_ms += LF_WATCH_TICK_MS;
+    const uint16_t tick_ms = m_watch.burst ? LF_WATCH_PSK_TICK_MS : LF_WATCH_TICK_MS;
+    m_watch.since_check_ms += tick_ms;
     int32_t max = -1;
     if (watch_saadc_lost()) {
-        // Take it back. The new settings are the ones watch_stop() puts back, so the battery meter keeps its own.
+        // Take it back. The new settings are the ones watch_release() puts back, so the battery meter keeps its own.
         watch_capture_stop();
-        watch_take_saadc();
+        watch_setup_saadc();
     } else {
         max = watch_capture_max();  // -1: the window isn't complete
     }
@@ -256,16 +302,25 @@ static void watch_tick(void *ctx) {
         m_watch.since_sure_ms = 0;
         m_watch.misses = 0;
     } else {
-        m_watch.since_sure_ms += LF_WATCH_TICK_MS;
+        m_watch.since_sure_ms += tick_ms;
         // Only a complete window can say the field is gone
         m_watch.absent = (max >= 0 && max < LF_WATCH_ABSENT) ? m_watch.absent + 1 : 0;
     }
-    const bool absent = m_watch.absent >= LF_WATCH_ABSENT_WINDOWS;
-    if (absent || m_watch.since_sure_ms >= LF_WATCH_RECHECK_MS || m_watch.since_check_ms >= LF_WATCH_BACKSTOP_MS) {
+    const bool absent = m_watch.absent >= (m_watch.burst ? LF_WATCH_PSK_ABSENT_WINDOWS : LF_WATCH_ABSENT_WINDOWS);
+    // A burst ends by itself, so only a loop needs these two
+    const bool recheck = !m_watch.burst && (m_watch.since_sure_ms >= LF_WATCH_RECHECK_MS ||
+                                            m_watch.since_check_ms >= LF_WATCH_BACKSTOP_MS);
+    if (absent || recheck) {
         // Pause to confirm: pwm_handler() checks the field once the PWM has stopped
         m_watch.paused = true;
         m_watch.stop_was_absent = absent;
         nrfx_pwm_stop(&m_broadcast, false);
+        return;
+    }
+    // A trimmed slot takes its looks where a burst would have ended. The PWM finishes its loop of two frames first.
+    if (!m_watch.burst && m_watch.since_check_ms % LF_TAG_BURST_TARGET_MS == 0 && lf_emu_trim_burst_passed()) {
+        m_watch.paused = true;
+        nrf_pwm_shorts_set(m_broadcast.p_registers, NRF_PWM_SHORT_LOOPSDONE_STOP_MASK);
         return;
     }
     if (max < 0) {
@@ -281,22 +336,30 @@ static void watch_init(void) {
     }
 }
 
-// Plays the waveform: without a break while the watch is trusted, else in bursts with a field check after each.
+// How the loaded card plays while the watch is trusted
+static watch_mode_t watch_mode(void) {
+    if (lf_emu_trim_active()) {
+        return lf_emu_trim_phased() ? WATCH_BURST : WATCH_LOOP;
+    }
+    return LF_WATCH_STOCK ? WATCH_LOOP : WATCH_NONE;
+}
+
+// Plays the waveform and starts the watch, if this slot uses it. The watch must not have the SAADC.
 static void lf_play(void) {
-    if (m_watch.trusted) {
+    const watch_mode_t mode = m_watch.trusted ? watch_mode() : WATCH_NONE;
+    m_watch.burst = mode == WATCH_BURST;
+    m_watch.stop_was_absent = false;
+    if (mode == WATCH_LOOP && watch_take()) {
         play_loop();
-        if (m_watch.on) {
-            m_watch.paused = false;
-            m_watch.absent = 0;
-            m_watch.since_sure_ms = 0;
-            m_watch.since_check_ms = 0;
-            watch_capture_start();
-        } else {
-            watch_start();
-        }
-    } else {
+        watch_run();
+        return;
+    }
+    if (mode == WATCH_NONE) {
         watch_stop();
-        play_burst();
+    }
+    play_burst();  // before watch_take(), because it measures the carrier for a PSK burst
+    if (mode == WATCH_BURST && watch_take()) {
+        watch_run();
     }
 }
 
@@ -366,8 +429,7 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
     }
     // LPCOMP reads the field line as "present" while the PWM owns LF_MOD, even without a field. The field check runs in
     // pwm_handler() once the PWM has stopped, and the field watch decides when to stop it.
-    // A trimmed slot measures the carrier between bursts, and that needs the SAADC, so it plays without the watch.
-    m_watch.trusted = !lf_emu_trim_active();
+    m_watch.trusted = true;
     m_watch.misses = 0;
     lf_play();
 
@@ -392,19 +454,31 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
     // PWM has fully stopped — LF_MOD is released back to GPIO.
     // Now ANT_NO_MOD() and the settle delay are effective.
     ANT_NO_MOD();
+    const bool dropped = m_watch.on && m_watch.stop_was_absent;
+    watch_release();  // the looks below need the SAADC
     bsp_delay_ms(2);  // let peak detector drain: ~2 ms time constant on LF_RSSI
     if (is_lf_field_exists()) {
         // Field still present. If the watch had seen none too often, it can't be trusted in this field.
-        if (m_watch.on && m_watch.paused && m_watch.stop_was_absent && ++m_watch.misses >= LF_WATCH_MISSES) {
+        if (dropped && ++m_watch.misses >= LF_WATCH_MISSES) {
             m_watch.trusted = false;
         }
         lf_emu_plan_t plan;
-        if (lf_emu_trim_on_burst_end(&plan)) {
+        bool render;
+        if (dropped) {
+            // The reader turned its field off and on again. A trimmed slot starts over, as for a new field.
+            lf_emu_trim_on_field_lost();
+            render = lf_emu_trim_on_field(&plan);
+        } else {
+            render = lf_emu_trim_on_burst_end(&plan);
+        }
+        if (render) {
             render_trim(&plan);
         }
-        // Turn LPCOMP off again, as lpcomp_event_handler() does. In a weak field the load's switching crosses its
-        // threshold every subcarrier period, and each crossing interrupts.
-        nrfx_lpcomp_disable();
+        if (watch_mode() != WATCH_NONE) {
+            // Turn LPCOMP off again, as lpcomp_event_handler() does. In a weak field the load's switching crosses its
+            // threshold every subcarrier period, and each crossing interrupts.
+            nrfx_lpcomp_disable();
+        }
         lf_play();
     } else {
         // Field gone — clean up.
