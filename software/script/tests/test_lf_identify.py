@@ -233,6 +233,25 @@ class TestIdentify(unittest.TestCase):
         record = lf_raw.record_from_t55xx([0x00148080, *words, *words])
         self.assertEqual([{100: "deadbeef88"}], identify([record]))
 
+    def test_em410x_with_a_damaged_repeat_is_not_electra(self):
+        first, second = words = [0xFFEFB4DD, 0xFBDF4620]
+        records = [
+            lf_raw.record_from_t55xx([0x00148080, *words, first ^ 1 << bit, second])
+            for bit in range(32)
+        ] + [
+            lf_raw.record_from_t55xx([0x00148080, *words, first, second ^ 1 << bit])
+            for bit in range(32)
+        ]
+        records.append(
+            lf_raw.record_from_t55xx([0x00148080, *words, first, second ^ 0xFF])
+        )
+        self.assertEqual([{}] * len(records), identify(records))
+        # Nine different bits are over the limit
+        electra = lf_raw.record_from_t55xx(
+            [0x00148080, *words, first ^ 0x100, second ^ 0xFF]
+        )
+        self.assertEqual([{104: "deadbeef88ffefb5ddfbdf46df"}], identify([electra]))
+
     def test_random_data_matches_nothing(self):
         rng = random.Random(3)
         records = []
