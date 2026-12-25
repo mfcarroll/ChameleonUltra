@@ -8,9 +8,11 @@ then adds the type's `lf <name> read`, `write` and `econfig` commands, and `hw s
 import argparse
 import importlib
 import pkgutil
+import re
 from typing import Union
 
 from chameleon_enum import TagSpecificType
+from chameleon_utils import ArgsParserError
 
 
 class LFProtocol:
@@ -34,8 +36,27 @@ class LFProtocol:
         raise NotImplementedError
 
     def describe_card(self, card_data: bytes) -> list[tuple[str, str]]:
-        """Return the card's fields as (label, value) pairs, in the order to show them"""
+        """
+        Return the card's fields as (label, value) pairs, in the order to show them. Raise ValueError if the data isn't a
+        card of this type: a slot can hold data that the firmware couldn't load.
+        """
         raise NotImplementedError
+
+    def card_fields(self, card_data: bytes) -> list[tuple[str, str]]:
+        """describe_card(), or the raw bytes if the data isn't a valid card"""
+        try:
+            return self.describe_card(card_data)
+        except ValueError:
+            return [
+                (f"Not a valid {self.title} card", card_data.hex().upper() or "no data")
+            ]
+
+
+def parse_hex(value: str, option: str, length: int) -> bytes:
+    """Convert a hex option of exactly `length` bytes. Raise ArgsParserError with the option's name if it's wrong."""
+    if not re.fullmatch(rf"[0-9a-fA-F]{{{2 * length}}}", value):
+        raise ArgsParserError(f"{option} must be exactly {2 * length} hex digits")
+    return bytes.fromhex(value)
 
 
 def load_protocols() -> dict[TagSpecificType, LFProtocol]:

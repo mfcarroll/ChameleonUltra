@@ -201,6 +201,7 @@ class Command(enum.IntEnum):
     INDALA_GET_EMU_ID = 5017
     LF_PROTOCOL_SET_EMU_DATA = 5060  # provisional ID
     LF_PROTOCOL_GET_EMU_DATA = 5061  # provisional ID
+    LF_EMU_OPTIONS = 5062  # provisional ID
     INDALA_SCAN = 3026
     INDALA_WRITE_TO_T55XX = 3027
     EM4X05_SCAN = 3030
@@ -345,6 +346,8 @@ class TagSpecificType(enum.IntEnum):
     Viking = 170
     # Noralsy
     Jablotron = 180
+    # The general raw type, which stores its own air format
+    LF_RAW = 191
 
     # FSK Tag-Talk-First      200
     HIDProx = 200
@@ -450,6 +453,8 @@ class TagSpecificType(enum.IntEnum):
             return "Viking"
         elif self == TagSpecificType.Jablotron:
             return "Jablotron"
+        elif self == TagSpecificType.LF_RAW:
+            return "Raw LF"
         elif self == TagSpecificType.IDTECK:
             return "IDTECK"
         elif self == TagSpecificType.Indala:

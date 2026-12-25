@@ -53,7 +53,7 @@ static bool acme_describe(const uint8_t *data, lf_modulation_t *mod) {
     if (data[0] == 1) {
         *mod = (lf_modulation_t) {LF_MODULATION_PSK, LF_PSK_1, 128, 2, 0, 0, 224};
     } else if (data[0] == 2) {
-        *mod = (lf_modulation_t) {LF_MODULATION_FSK, 0, 50, 8, 10, 0, 224};
+        *mod = (lf_modulation_t) {LF_MODULATION_FSK, 0, 128, 8, 10, 0, 224};
     } else if (data[0] == 3) {
         mod->frame_bits = 0xFFFF;
     }
@@ -82,6 +82,12 @@ int main(void) {
         assert(memcmp(before, lf_wave_buffer(), sizeof(before)) == 0);
         assert(seq->length == 64 * 4 && seq->repeats == 0 && ticks == 1);
     }
+
+    // The largest frame that has to fit: all zeros, so every subcarrier period is the short one
+    const lf_modulation_t largest = {LF_MODULATION_FSK, 0, 50, 8, 10, 0, 224};
+    const uint8_t zeros[LF_FRAME_MAX_BYTES] = {0};
+    lf_wave_t count = {.cap = LF_WAVE_MAX_ENTRIES, .ticks_per_cycle = 1};
+    assert(lf_wave_render(&largest, zeros, &count));
 
     // PSK uses one entry per bit
     const uint8_t psk[4] = {1};

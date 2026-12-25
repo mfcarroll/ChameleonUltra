@@ -1,0 +1,32 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+// How a slot plays its LF waveform. The options belong to the slot, not to its card: they stay if the card or its type
+// changes, and go back to the defaults if the slot's LF data is deleted. The options are stored and nothing reads them yet: every mode plays as STOCK.
+typedef enum {
+    LF_EMU_MODE_DEFAULT = 0,  // what the protocol entry's emu_flags say
+    LF_EMU_MODE_STOCK = 1,    // load modulation, no trim
+    LF_EMU_MODE_TRIM = 2,     // match the reader's carrier frequency
+    LF_EMU_MODE_DRIVE = 3,    // drive the antenna. Ultra only
+    LF_EMU_MODE_AUTO = 4,     // pick by what the reader does
+} lf_emu_mode_t;
+
+// learned_ppm holds a measured value
+#define LF_EMU_LEARNED_VALID (0x01)
+
+typedef struct {
+    uint8_t mode;         // lf_emu_mode_t
+    uint8_t flags;        // LF_EMU_LEARNED_VALID
+    int16_t learned_ppm;  // the reader's carrier against this unit's clock
+} lf_emu_slot_options_t;
+
+// Reads the options of all slots from flash. Uses the defaults if there are none.
+void lf_emu_options_load(void);
+// Writes them to flash if they changed
+void lf_emu_options_save(void);
+
+lf_emu_slot_options_t lf_emu_options_get(uint8_t slot);
+// Changes them in RAM. Returns false if the slot, the mode or the flags aren't valid on this device.
+bool lf_emu_options_set(uint8_t slot, lf_emu_slot_options_t options);
