@@ -217,20 +217,27 @@ bool tag_emulation_load_by_buffer(tag_specific_type_t tag_type, bool update_crc)
 }
 
 /**
+ * Forget the card that was loaded last. Otherwise emulation sends that card for a slot whose own card didn't load.
+ */
+static void clear_emulated_card(tag_sense_type_t sense_type) {
+    if (sense_type == TAG_SENSE_LF) {
+        lf_tag_data_clear();
+    } else if (sense_type == TAG_SENSE_HF) {
+        nfc_tag_14a_handler_t no_card = {0};
+        nfc_tag_14a_set_handler(&no_card);
+    }
+}
+
+/**
  * Load card data based on tag type.
  */
-static void load_data_by_tag_type(uint8_t slot, tag_specific_type_t tag_type) {
-    // maybeTheCardSlotIsNotEnabledToUseTheemulationOfThisTypeOfLabel,AndSkipTheDataDirectlyToLoadThisData
-    if (tag_type == TAG_TYPE_UNDEFINED) {
-        return;
-    }
-
+static void load_data_by_tag_type(uint8_t slot, tag_sense_type_t sense_type, tag_specific_type_t tag_type) {
+    // The side is empty, or another firmware saved a type that this one doesn't know
     tag_data_buffer_t *buffer = get_buffer_by_tag_type(tag_type);
     if (buffer == NULL) {
+        clear_emulated_card(sense_type);
         return;
     }
-
-    tag_sense_type_t sense_type = get_sense_type_from_tag_type(tag_type);
 
     // get fds record for the card slot
     fds_slot_record_map_t map_info;
@@ -243,8 +250,16 @@ static void load_data_by_tag_type(uint8_t slot, tag_specific_type_t tag_type) {
     bool ret = fds_read_sync(map_info.id, map_info.key, &length, buffer->buffer);
     if (false == ret) {
         NRF_LOG_INFO("tag slot data no exists.");
+        clear_emulated_card(sense_type);  // before the memset, because a reader may be using the card
+        memset(buffer->buffer, 0, buffer->length);
+        // save_data_by_tag_type() writes the buffer if its CRC differs from the stored one. Store the empty buffer's
+        // CRC, or the next save writes a card that nobody set.
+        int save_length = get_data_savecb_from_tag_type(tag_type)(tag_type, buffer);
+        calc_14a_crc_lut(buffer->buffer, save_length, (uint8_t *)buffer->crc);
         return;
     }
+    // A record shorter than the buffer leaves bytes of the last card behind it
+    memset(buffer->buffer + length, 0, buffer->length - length);
     ret = tag_emulation_load_by_buffer(tag_type, true);
     if (ret) {
         NRF_LOG_INFO("load tag data in slot %d, type %d done.", slot, tag_type);
@@ -325,8 +340,8 @@ static void delete_data_by_tag_type(uint8_t slot, tag_sense_type_t sense_type) {
  */
 void tag_emulation_load_data(void) {
     uint8_t slot = tag_emulation_get_slot();
-    load_data_by_tag_type(slot, slotConfig.slots[slot].tag_hf);
-    load_data_by_tag_type(slot, slotConfig.slots[slot].tag_lf);
+    load_data_by_tag_type(slot, TAG_SENSE_HF, slotConfig.slots[slot].tag_hf);
+    load_data_by_tag_type(slot, TAG_SENSE_LF, slotConfig.slots[slot].tag_lf);
 }
 
 /**
@@ -385,7 +400,7 @@ bool tag_emulation_factory_data(uint8_t slot, tag_specific_type_t tag_type) {
     if (factory != NULL && factory(slot, tag_type)) {
         // If the current data card slot number currently set is the current activated card slot, then we need to update to the memory
         if (tag_emulation_get_slot() == slot) {
-            load_data_by_tag_type(slot, tag_type);
+            load_data_by_tag_type(slot, get_sense_type_from_tag_type(tag_type), tag_type);
         }
         return true;
     }
@@ -684,9 +699,10 @@ void tag_emulation_change_type(uint8_t slot, tag_specific_type_t tag_type) {
             break;  // never happen
     }
     NRF_LOG_INFO("tag type = %d", tag_type);
-    // After the update is completed, we need to notify the relevant data in the update of the memory
-    if (sense_type != TAG_SENSE_NO) {
-        load_data_by_tag_type(slot, tag_type);
+    // After the update is completed, we need to notify the relevant data in the update of the memory.
+    // The data buffers hold the active slot's data. Another slot's data loads when that slot becomes active.
+    if (sense_type != TAG_SENSE_NO && slot == tag_emulation_get_slot()) {
+        load_data_by_tag_type(slot, sense_type, tag_type);
         NRF_LOG_INFO("reload data success.");
     }
 }

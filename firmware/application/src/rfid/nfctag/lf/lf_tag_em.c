@@ -128,11 +128,12 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
     // Now ANT_NO_MOD() and the settle delay are effective.
     ANT_NO_MOD();
     bsp_delay_ms(2);  // let peak detector drain: ~2 ms time constant on LF_RSSI
-    if (is_lf_field_exists()) {
+    // Call is_lf_field_exists() first. It turns LPCOMP back on, and lf_field_lost() needs LPCOMP on.
+    if (is_lf_field_exists() && m_pwm_seq != NULL) {
         // Field still present — play another finite burst then check again.
         nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, 10, NRFX_PWM_FLAG_STOP);
     } else {
-        // Field gone — clean up.
+        // Field gone, or lf_tag_data_clear() ran — clean up.
         lf_field_lost();
     }
 }
@@ -237,6 +238,12 @@ static enum {
     LF_SENSE_STATE_DISABLE,
     LF_SENSE_STATE_ENABLE,
 } m_lf_sense_state = LF_SENSE_STATE_NONE;
+
+/**@brief Forget the waveform, for a slot with no LF data. pwm_handler() ends an emulation that is running.
+ */
+void lf_tag_data_clear(void) {
+    m_pwm_seq = NULL;
+}
 
 static uint16_t lf_em410x_id_size(tag_specific_type_t type) {
     return type == TAG_TYPE_EM410X_ELECTRA ? LF_EM410X_ELECTRA_TAG_ID_SIZE : LF_EM410X_TAG_ID_SIZE;
