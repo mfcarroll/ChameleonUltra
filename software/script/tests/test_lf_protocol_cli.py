@@ -96,6 +96,21 @@ class TestLfProtocolCli(unittest.TestCase):
             ["read", "write", "econfig"], [child.name for child in group.children]
         )
 
+    def test_existing_group_keeps_its_commands(self):
+        root = chameleon_cli_unit.CLITree(root=True)
+        group = root.subgroup("acme", "Another ACME group")
+        own = [
+            group.command(name)(chameleon_cli_unit.HWSlotList)
+            for name in ("read", "write")
+        ]
+        with mock.patch.object(chameleon_cli_unit, "lf", root):
+            chameleon_cli_unit.add_lf_protocol_commands(
+                self.protocols[TagSpecificType.EM410X_16]
+            )
+        self.assertEqual([group], root.children)
+        self.assertEqual(["read", "write", "econfig"], [c.name for c in group.children])
+        self.assertEqual(own, [c.cls for c in group.children[:2]])
+
     def test_read(self):
         card = bytes([0, 0, 0x05, 0x39])
         requests, output = self.run_command(
@@ -196,6 +211,26 @@ class TestLfProtocolCli(unittest.TestCase):
         self.assertIn("EE010203", output.getvalue())
         # The slot that was active before is active again
         self.assertEqual(1, cmd.set_active_slot.call_args_list[-1].args[0])
+
+    def test_em410x_econfig_names_the_other_command(self):
+        slot_info = [{"hf": 0, "lf": TagSpecificType.EM410X} for _ in range(8)]
+        slot_info[2]["lf"] = TagSpecificType.EM410X_16
+        cmd = mock.Mock()
+        cmd.get_slot_info.return_value = slot_info
+        unit = chameleon_cli_unit.LFEM410xEconfig()
+        unit._device_cmd = cmd
+        args = unit.args_parser().parse_args(["--id", "0102030405"])
+        with mock.patch.object(chameleon_cli_unit, "LF_PROTOCOLS", self.protocols):
+            unit.slot_num = chameleon_cli_unit.SlotNumber.SLOT_3
+            with self.assertRaisesRegex(
+                ArgsParserError, "Slot 3 is a ACME slot. Use `lf acme econfig`"
+            ):
+                unit.on_exec(args)
+            cmd.em410x_set_emu_id.assert_not_called()
+            unit.slot_num = chameleon_cli_unit.SlotNumber.SLOT_1
+            with contextlib.redirect_stdout(io.StringIO()):
+                unit.on_exec(args)
+        cmd.em410x_set_emu_id.assert_called_once_with(bytes.fromhex("0102030405"))
 
     def test_parse_hex(self):
         self.assertEqual(b"\x01\xab", lf_protocols.parse_hex("01aB", "--raw", 2))

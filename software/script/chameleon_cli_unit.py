@@ -7932,6 +7932,16 @@ class LFEM410xEconfig(SlotIndexArgsAndGoUnit, LFEMIdArgsUnit):
         return parser
 
     def on_exec(self, args: argparse.Namespace):
+        # EM410x cards at other bit rates have their own tag types and commands
+        slot_info = self.cmd.get_slot_info()[SlotNumber.to_fw(self.slot_num)]
+        protocol = LF_PROTOCOLS.get(slot_info["lf"])
+        if protocol is not None and slot_info["lf"] not in (
+            TagSpecificType.EM410X,
+            TagSpecificType.EM410X_ELECTRA,
+        ):
+            raise ArgsParserError(
+                f"Slot {self.slot_num} is a {protocol.title} slot. Use `lf {protocol.name} econfig`"
+            )
         if args.id is not None:
             self.cmd.em410x_set_emu_id(bytes.fromhex(args.id))
             print(" - Set em410x tag id success.")
@@ -12665,14 +12675,23 @@ class HFSeosKeys(SlotIndexArgsAndGoUnit, DeviceRequiredUnit):
 
 
 def add_lf_protocol_commands(protocol: LFProtocol):
-    """Add `lf <name> read`, `write` and `econfig` for a card type that uses the generic LF commands"""
-    group = lf.subgroup(protocol.name, f"{protocol.title} commands")
+    """
+    Add `lf <name> read`, `write` and `econfig` for a card type that uses the generic LF commands. If the group exists
+    already, it keeps its own commands and gets only the missing ones.
+    """
+    group = next((child for child in lf.children if child.name == protocol.name), None)
+    if group is None:
+        group = lf.subgroup(protocol.name, f"{protocol.title} commands")
+    own_commands = {child.name for child in group.children}
+
+    def command(name):
+        return (lambda cls: cls) if name in own_commands else group.command(name)
 
     def print_card(card_data: bytes):
         for label, value in protocol.card_fields(card_data):
             print(f"   {label + ':':16}{color_string((CG, value))}")
 
-    @group.command("read")
+    @command("read")
     class LFProtocolRead(ReaderRequiredUnit):
         def args_parser(self) -> ArgumentParserNoExit:
             parser = ArgumentParserNoExit()
@@ -12684,7 +12703,7 @@ def add_lf_protocol_commands(protocol: LFProtocol):
             print(f" - {protocol.title} card:")
             print_card(card_data)
 
-    @group.command("write")
+    @command("write")
     class LFProtocolWriteT55xx(T55xxPasswordArgsUnit, ReaderRequiredUnit):
         def args_parser(self) -> ArgumentParserNoExit:
             parser = ArgumentParserNoExit()
@@ -12708,7 +12727,7 @@ def add_lf_protocol_commands(protocol: LFProtocol):
             print(f" - Wrote this {protocol.title} card:")
             print_card(card_data)
 
-    @group.command("econfig")
+    @command("econfig")
     class LFProtocolEconfig(SlotIndexArgsAndGoUnit):
         def args_parser(self) -> ArgumentParserNoExit:
             parser = ArgumentParserNoExit()

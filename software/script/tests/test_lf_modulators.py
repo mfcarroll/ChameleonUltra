@@ -327,6 +327,54 @@ int main(void) {
 }
 """
 
+CARRIER_134 = r"""
+#include <assert.h>
+#include <string.h>
+
+#include "lf_host_wave.h"
+
+#define CAP 8192
+static nrf_pwm_values_wave_form_t v[CAP];
+static nrf_pwm_values_wave_form_t v2[CAP];
+
+int main(void) {
+    const uint8_t frame[LF_FRAME_MAX_BYTES] = {0x00, 0xFF, 0x5A, 0xC3, 0x19, 0x7E, 0x80, 0x01, 0xA7, 0x33, 0x0F, 0x55};
+    const lf_modulation_t mods[] = {
+        {LF_MODULATION_ASK, LF_ASK_BIPHASE, 32, 0, 0, LF_MODF_INVERT | LF_MODF_TWICE, 96},
+        {LF_MODULATION_ASK, LF_ASK_MANCHESTER, 32, 0, 0, LF_MODF_TERMINATOR, 96},
+        {LF_MODULATION_ASK, LF_ASK_NRZ, 255, 0, 0, 0, 96},
+        {LF_MODULATION_FSK, 0, 50, 8, 10, 0, 96},
+        {LF_MODULATION_PSK, LF_PSK_1, 32, 2, 0, 0, 96},
+    };
+    for (size_t i = 0; i < sizeof(mods) / sizeof(mods[0]); i++) {
+        // The same card at 125 kHz, with a tick for every half carrier cycle
+        lf_wave_t slow = {.v = v, .cap = CAP, .ticks_per_cycle = 2};
+        assert(lf_wave_render(&mods[i], frame, &slow));
+
+        lf_modulation_t fast = mods[i];
+        fast.flags |= LF_MODF_CARRIER_134;
+        lf_wave_t w = {.v = v2, .cap = CAP, .ticks_per_cycle = lf_wave_ticks_per_cycle(&fast), .allow_repeats = true};
+        assert(w.ticks_per_cycle == LF_TICKS_PER_CYCLE_134);
+        assert(lf_wave_render(&fast, frame, &w));
+        assert(lf_host_wave_matches(&fast, &w, frame));
+
+        const uint32_t half_cycles = lf_host_wave_ticks(&slow);
+        assert(lf_host_wave_ticks(&w) == half_cycles / 2 * LF_TICKS_PER_CYCLE_134);
+        uint8_t *a = lf_host_wave_levels(&slow);
+        uint8_t *b = lf_host_wave_levels(&w);
+        for (uint32_t t = 0; t < half_cycles; t++) {
+            assert(a[t] == b[(2 * t + 1) * LF_TICKS_PER_CYCLE_134 / 4]);
+        }
+        free(a);
+        free(b);
+    }
+    // FDX-B's bit: 238 us, in ticks of 16 MHz
+    lf_wave_t w = {.v = v, .cap = CAP, .ticks_per_cycle = LF_TICKS_PER_CYCLE_134};
+    assert(lf_wave_render(&mods[0], frame, &w) && w.v[0].counter_top == 119 * 16);
+    return 0;
+}
+"""
+
 MODULATORS = ("utils/lf_modulation.c",)
 
 
@@ -369,6 +417,10 @@ class TestModulators(unittest.TestCase):
         """Every coding, rate and frame length carries the frame it was given."""
         checked = compile_and_run(ALL_DESCRIPTIONS, sources=MODULATORS)
         self.assertGreater(int(checked), 3000)
+
+    def test_134_khz(self):
+        """LF_MODF_CARRIER_134 only shortens every carrier cycle."""
+        compile_and_run(CARRIER_134, sources=MODULATORS)
 
     def test_rejected(self):
         compile_and_run(REJECTED, sources=MODULATORS)
