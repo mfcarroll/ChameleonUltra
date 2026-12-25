@@ -12,7 +12,7 @@
 #define PM3_SILENCE_BITS (8)
 // A candidate that no other frame confirms gives way to a new one after this many frame lengths
 #define CANDIDATE_FRAMES (3)
-// Room for a wrong candidate to expire and for two good frames after it
+// Room for a wrong candidate to expire and for two good frames after it. A type with three_frames can need all of it.
 #define TIMEOUT_FRAMES (8)
 #define CARRIER_CYCLES_PER_MS (125)
 // 16 MHz ticks in one cycle of this reader's 125 kHz carrier. LF_TICKS_PER_CYCLE_134 is its counterpart at 134.2 kHz.
