@@ -841,6 +841,14 @@ static void offline_status_ok(void) {
     offline_status_blink_color(RGB_GREEN);
 }
 
+// The slot type for the type that the EM410x reader found. A rate that slots can't emulate becomes the usual RF/64.
+static tag_specific_type_t em410x_slot_type(tag_specific_type_t found) {
+    if (found == TAG_TYPE_EM410X_ELECTRA || lf_protocol_find(found) != NULL) {
+        return found;
+    }
+    return TAG_TYPE_EM410X;
+}
+
 static void btn_fn_copy_lf(uint8_t slot, tag_specific_type_t type) {
     tag_data_buffer_t *buffer = get_buffer_by_tag_type(type);
     if (buffer == NULL) {
@@ -868,13 +876,17 @@ static void btn_fn_copy_lf(uint8_t slot, tag_specific_type_t type) {
             data = id_buffer;
             break;
         case TAG_TYPE_EM410X:
+        case TAG_TYPE_EM410X_16:
+        case TAG_TYPE_EM410X_32:
         case TAG_TYPE_EM410X_ELECTRA: {
             status = scan_em410x(id_buffer);
+            if (status != STATUS_LF_TAG_OK) {
+                break;
+            }
             tag_specific_type_t detected_type = (id_buffer[0] << 8) | id_buffer[1];
-            tag_specific_type_t new_type =
-                detected_type == TAG_TYPE_EM410X_ELECTRA ? TAG_TYPE_EM410X_ELECTRA : TAG_TYPE_EM410X;
+            tag_specific_type_t new_type = em410x_slot_type(detected_type);
 
-            // If we read Electra but the slot was classic (or vice versa), switch slot type automatically.
+            // If the card is another kind of EM410x than the slot, switch the slot type automatically.
             if (new_type != type) {
                 tag_emulation_change_type(slot, new_type);
                 type = new_type;
