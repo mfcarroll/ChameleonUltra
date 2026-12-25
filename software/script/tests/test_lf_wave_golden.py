@@ -2,8 +2,10 @@
 """
 Compare the emulation waveform of every LF type with the recorded one.
 
-A golden file holds, for 64 fixed inputs, the waveform's length, its repeats, its PWM base clock and a hash of its
-entries. The inputs are made up. After a deliberate waveform change, run this file with --update and commit the result.
+A golden file holds, for 64 fixed inputs, the waveform's length, its PWM base clock and a hash of its entries. The PWM
+plays each entry repeats + 1 times, so the test first writes each entry out that often. "repeats" in a golden file is
+therefore always 0. The PWM skips the repeats of the last entry of a burst, and the test doesn't cover that. The inputs
+are made up. After a deliberate waveform change, run this file with --update and commit the result.
 """
 
 import hashlib
@@ -17,6 +19,7 @@ from lf_host import compile_and_run
 GOLDEN = Path(__file__).resolve().parent / "golden"
 INPUT_COUNT = 64
 HIDPROX_FORMATS = 42
+ENTRY_SIZE = 8  # bytes in a PWM entry
 
 # name, slot type, bytes of slot data
 TYPES = (
@@ -57,7 +60,6 @@ SOURCES = (
     "utils/lf_modulation.c",
     "utils/lf_wave.c",
     "utils/manchester.c",
-    "utils/psk1.c",
 )
 
 # The firmware build doesn't turn these warnings on, and the protocol files raise them
@@ -116,7 +118,7 @@ int main(void) {
             void *codec = p->alloc();
             seq = p->modulator(codec, data);
             p->free(codec);
-            khz = IS_PSK1_TYPE(types[t].slot_type) ? 1000 : 125;
+            khz = 125;
         }
         printf("%u %u %d ", seq->length / 4u, (unsigned)seq->repeats, khz);
         for (size_t i = 0; i < seq->length / 4u; i++) {
@@ -165,12 +167,18 @@ def render_all():
         raise RuntimeError(f"{len(lines)} inputs gave {len(output)} waveforms")
     for line, rendered in zip(lines, output):
         entries, repeats, khz, values = rendered.split()
+        plays = int(repeats) + 1
+        entry_bytes = bytes.fromhex(values)
+        played = b"".join(
+            entry_bytes[i : i + ENTRY_SIZE] * plays
+            for i in range(0, len(entry_bytes), ENTRY_SIZE)
+        )
         result[line.split()[0]].append(
             {
-                "entries": int(entries),
-                "repeats": int(repeats),
+                "entries": int(entries) * plays,
+                "repeats": 0,
                 "clock_khz": int(khz),
-                "sha256": hashlib.sha256(bytes.fromhex(values)).hexdigest(),
+                "sha256": hashlib.sha256(played).hexdigest(),
             }
         )
     return result

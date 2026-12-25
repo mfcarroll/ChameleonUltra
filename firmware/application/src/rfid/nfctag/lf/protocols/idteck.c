@@ -4,11 +4,9 @@
 #include <string.h>
 
 #include "nordic_common.h"
-#include "nrf_pwm.h"
 #include "protocols.h"
 #include "t55xx.h"
 #include "tag_base_type.h"
-#include "utils/psk1.h"
 
 // IDTECK: 64-bit PSK1 frame at RF/32. The 32-bit fixed preamble 0x4944544B
 // ("IDTK") occupies the first four bytes of the frame; the remaining four
@@ -49,14 +47,18 @@ static bool idteck_decoder_feed(idteck_codec *d, uint16_t val) {
     return false;
 }
 
-// buf is the 8-byte frame to transmit, MSB first on air. For standard IDTECK
+// data is the 8-byte frame to transmit, MSB first on air. For standard IDTECK
 // the first four bytes are the fixed preamble and the last four are the card
 // payload; the CLI layer is responsible for composing them.
-static const nrf_pwm_sequence_t *idteck_modulator(idteck_codec *d, uint8_t *buf) {
-    (void)d;
-
-    return lf_psk1_sequence(buf, IDTECK_BIT_COUNT);
+static bool idteck_encode(const uint8_t *data, uint8_t *frame) {
+    memcpy(frame, data, IDTECK_DATA_SIZE);
+    return true;
 }
+
+static const uint8_t idteck_factory_data[IDTECK_DATA_SIZE] = {
+    0x49, 0x44, 0x54, 0x4B,   // "IDTK" preamble (MSB first)
+    0xDE, 0xAD, 0xBE, 0xEF,   // default card data
+};
 
 const protocol idteck = {
     .tag_type = TAG_TYPE_IDTECK,
@@ -64,7 +66,16 @@ const protocol idteck = {
     .alloc = (codec_alloc)idteck_alloc,
     .free = (codec_free)idteck_free,
     .get_data = (codec_get_data)idteck_get_data,
-    .modulator = (modulator)idteck_modulator,
+    .mod =
+        {
+            .modulation = LF_MODULATION_PSK,
+            .coding = LF_PSK_1,
+            .bit_cycles = 32,
+            .sub_div_0 = 2,
+            .frame_bits = IDTECK_BIT_COUNT,
+        },
+    .encode = idteck_encode,
+    .factory_data = idteck_factory_data,
     .decoder =
         {
             .start = (decoder_start)idteck_decoder_start,

@@ -12,8 +12,6 @@
 #include "nrfx_lpcomp.h"
 #include "nrfx_pwm.h"
 #include "protocols/hidprox.h"
-#include "protocols/idteck.h"
-#include "protocols/indala.h"
 #include "protocols/ioprox.h"
 #include "protocols/paradox.h"
 #include "syssleep.h"
@@ -144,10 +142,6 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
     }
 }
 
-static nrf_pwm_clk_t pwm_clk_for_type(tag_specific_type_t type) {
-    return IS_PSK1_TYPE(type) ? NRF_PWM_CLK_1MHz : NRF_PWM_CLK_125kHz;
-}
-
 static void pwm_init(void) {
     nrfx_pwm_config_t cfg = NRFX_PWM_DEFAULT_CONFIG;
     cfg.output_pins[0] = LF_MOD;
@@ -159,9 +153,6 @@ static void pwm_init(void) {
     // protocols (HID, ioProx) use 125kHz base so that
     // their hardcoded counter_top values (8-64 range) produce the correct
     // absolute timing. Paradox uses the same FSK2a timing as HID Prox.
-    // PSK1 protocols need finer resolution for the 16us
-    // subcarrier period, so pwm_init uses 1MHz base with counter_top=16.
-    // See tag_base_type.h IS_PSK1_TYPE for the list of qualifying types.
     // A thin codec's air description decides its clock.
     cfg.base_clock = m_pwm_clk;
     cfg.count_mode = NRF_PWM_MODE_UP;
@@ -359,24 +350,6 @@ static int lf_tag_data_load(tag_specific_type_t type, tag_data_buffer_t *buffer)
         return LF_PARADOX_TAG_ID_SIZE;
     }
 
-    if (type == TAG_TYPE_IDTECK && buffer->length >= LF_IDTECK_TAG_ID_SIZE) {
-        m_tag_type = type;
-        void *codec = idteck.alloc();
-        m_pwm_seq = idteck.modulator(codec, buffer->buffer);
-        idteck.free(codec);
-        NRF_LOG_INFO("load lf idteck data finish.");
-        return LF_IDTECK_TAG_ID_SIZE;
-    }
-
-    if (type == TAG_TYPE_INDALA && buffer->length >= LF_INDALA_TAG_ID_SIZE) {
-        m_tag_type = type;
-        void *codec = indala.alloc();
-        m_pwm_seq = indala.modulator(codec, buffer->buffer);
-        indala.free(codec);
-        NRF_LOG_INFO("load lf indala data finish.");
-        return LF_INDALA_TAG_ID_SIZE;
-    }
-
     NRF_LOG_ERROR("no valid data exists in buffer for tag type: %d.", type);
     return 0;
 }
@@ -417,7 +390,7 @@ int lf_tag_data_loadcb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
     const int ret = lf_tag_data_load(type, buffer);
     if (ret > 0) {
         if (lf_protocol_find(type) == NULL) {
-            m_pwm_clk = pwm_clk_for_type(type);
+            m_pwm_clk = NRF_PWM_CLK_125kHz;
         }
         update_frames_per_burst();
     }
@@ -516,28 +489,4 @@ bool lf_tag_paradox_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
         0x00, 0x00, 0x40, 0x00, 0x7A, 0xF0
     };
     return lf_tag_data_factory(slot, tag_type, (uint8_t *)tag_id, sizeof(tag_id));
-}
-
-/** @brief IDTECK data save callback. */
-int lf_tag_idteck_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
-    return m_tag_type == TAG_TYPE_IDTECK ? LF_IDTECK_TAG_ID_SIZE : 0;
-}
-
-/** @brief IDTECK default frame: preamble "IDTK" + 32-bit placeholder card data. */
-bool lf_tag_idteck_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
-    uint8_t tag_id[LF_IDTECK_TAG_ID_SIZE] = {
-        0x49, 0x44, 0x54, 0x4B,   // "IDTK" preamble (MSB first)
-        0xDE, 0xAD, 0xBE, 0xEF,   // default card data
-    };
-    return lf_tag_data_factory(slot, tag_type, tag_id, sizeof(tag_id));
-}
-
-int lf_tag_indala_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
-    return m_tag_type == TAG_TYPE_INDALA ? LF_INDALA_TAG_ID_SIZE : 0;
-}
-
-/** @brief Indala default frame: 26-bit format, FC 123, card 1337. */
-bool lf_tag_indala_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
-    uint8_t tag_id[8] = {0xA0, 0x00, 0x00, 0x00, 0x8F, 0x49, 0xD2, 0xA1};
-    return lf_tag_data_factory(slot, tag_type, tag_id, sizeof(tag_id));
 }
