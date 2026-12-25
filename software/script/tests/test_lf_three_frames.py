@@ -18,7 +18,7 @@ ONE_WRONG_BIT = r"""
 int main(void) {
     const protocol *p;
     for (uint8_t t = 0; (p = lf_protocol_at(t)) != NULL; t++) {
-        // No shared reader takes PSK
+        // The PSK reader waits for three equal frames for every type
         if (p->decode == NULL || p->mod.modulation == LF_MODULATION_PSK) {
             continue;
         }
@@ -54,7 +54,11 @@ int main(void) {
 
 class TestThreeFrames(unittest.TestCase):
     def test_types_with_a_weak_check_set_three_frames(self):
-        cflags = ("-Wno-unused-parameter", "-fsanitize=address,undefined")
+        cflags = (
+            "-Wno-unused-parameter",
+            "-Wno-sign-compare",
+            "-fsanitize=address,undefined",
+        )
         lines = compile_and_run(
             ONE_WRONG_BIT, sources=REGISTRY_SOURCES, cflags=cflags
         ).splitlines()
