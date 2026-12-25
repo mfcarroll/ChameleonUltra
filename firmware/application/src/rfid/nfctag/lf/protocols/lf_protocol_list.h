@@ -34,7 +34,7 @@ LF_PROTOCOL(noralsy)
 // 180, Jablotron
 LF_PROTOCOL(jablotron)
 // 185, Nedap
-// LF_PROTOCOL(nedap)
+LF_PROTOCOL(nedap)
 // 191, the general raw type
 LF_PROTOCOL(lf_raw)
 // 202, Farpointe / Pyramid
