@@ -101,7 +101,7 @@ typedef enum {
     // Motorola Flexpass
     // TAG_TYPE_FLEXPASS = 320,
     // Trovan
-    // TAG_TYPE_TROVAN = 321,
+    TAG_TYPE_TROVAN = 321,
 
     //////// Reader-Talk-First    400
     // T5577
