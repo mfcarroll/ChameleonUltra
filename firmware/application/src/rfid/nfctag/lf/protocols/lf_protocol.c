@@ -258,8 +258,8 @@ bool lf_protocol_search(const protocol *p, const uint8_t *bits, uint16_t nbits, 
     return false;
 }
 
-// Whether two descriptions send a frame the same way, apart from its length and the terminator. If they do so only when
-// one of the two frames has its bits inverted, `inverted` is true.
+// Whether two descriptions send a frame the same way, apart from its length, the terminator and the carrier. If they do so
+// only when one of the two frames has its bits inverted, `inverted` is true.
 static bool same_air(const lf_modulation_t *a, const lf_modulation_t *b, bool *inverted) {
     if (a->modulation != b->modulation || a->coding != b->coding || a->bit_cycles != b->bit_cycles) {
         return false;
@@ -282,6 +282,11 @@ bool lf_protocol_identify(const protocol *p, const lf_modulation_t *mod, const u
     lf_modulation_t clone;
     bool inverted;
     if (p->decode == NULL || loop_bits == 0 || loop_bits > LF_FRAME_MAX_BITS || type_bits > LF_FRAME_MAX_BITS) {
+        return false;
+    }
+    // A record for a 134.2 kHz reader plays faster than a 125 kHz type. The reverse is fine: a record from the T5577 clone
+    // of a 134.2 kHz type never has the flag.
+    if ((mod->flags & LF_MODF_CARRIER_134) && !(p->mod.flags & LF_MODF_CARRIER_134)) {
         return false;
     }
     // Some types play at a slightly different rate or level than their T5577 clone, and a raw record usually comes from a

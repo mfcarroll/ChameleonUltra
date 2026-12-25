@@ -156,6 +156,15 @@ class TestIdentify(unittest.TestCase):
         for (number, data, _), matches in zip(self.cards, found):
             self.assertEqual(data, matches.get(number), TagSpecificType(number))
 
+    def test_carrier_134(self):
+        """A record with the 134.2 kHz flag is only a card of a type that has it too."""
+        records = [bytearray(lf_raw.record_from_t55xx(b)) for _, _, b in self.cards]
+        for record in records:
+            record[9] |= lf_raw.CARRIER_134
+        for (number, data, _), matches in zip(self.cards, identify(records)):
+            fdxb = number == TagSpecificType.FDXB
+            self.assertEqual({number: data} if fdxb else {}, matches)
+
     def test_frame_can_start_anywhere(self):
         rng = random.Random(2)
         records, cards = [], []

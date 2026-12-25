@@ -92,7 +92,8 @@ bool lf_modulation_from_t55xx(uint32_t block0, lf_modulation_t *m);
 const protocol *lf_protocol_at(uint8_t index);
 
 // Whether a frame that plays in a loop with this air format is a card of type p. `data` then gets the card, and playing
-// it as type p sends the same bits. A sequence terminator may differ. `frame` has mod->frame_bits bits.
+// it as type p sends the same bits. A sequence terminator may differ, and a type with LF_MODF_CARRIER_134 also matches a
+// frame without that flag. `frame` has mod->frame_bits bits.
 bool lf_protocol_identify(const protocol *p, const lf_modulation_t *mod, const uint8_t *frame, uint8_t *data);
 
 // Looks for one frame in a window of nbits demodulated bits, at every start position. It tries both polarities, except
