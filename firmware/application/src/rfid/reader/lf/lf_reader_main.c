@@ -6,6 +6,7 @@
 #include "hex_utils.h"
 #include "lf_125khz_radio.h"
 #include "lf_frame_check.h"
+#include "lf_psk_demod.h"
 #include "lf_reader_data.h"
 #include "protocols/em410x.h"
 #include "protocols/hidprox.h"
@@ -323,6 +324,8 @@ uint8_t scan_lf_protocol(const protocol *p, uint8_t *data) {
         found = lf_ask_read(p, data, timeout_ms);
     } else if (p->mod.modulation == LF_MODULATION_FSK) {
         found = lf_fsk_read(p, data, timeout_ms);
+    } else if (lf_psk_demod_supports(p)) {
+        found = lf_psk_read(p, data, 2 * timeout_ms);
     } else {
         return STATUS_NOT_IMPLEMENTED;
     }

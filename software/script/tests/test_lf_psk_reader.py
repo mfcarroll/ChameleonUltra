@@ -8,8 +8,8 @@ The cards come from the modulators the emulation uses, and from Proxmark3's own 
 import unittest
 
 from lf_host import compile_and_run
-from lf_host_card import CFLAGS
-from lf_host_psk import PSK, PSK_SOURCES
+from lf_host_card import CFLAGS, LOOP_CFLAGS
+from lf_host_psk import PSK, PSK_LOOP, PSK_LOOP_HEADERS, PSK_LOOP_SOURCES, PSK_SOURCES
 
 DEMOD = (
     PSK
@@ -331,6 +331,63 @@ int main(void) {
 """
 )
 
+READ_LOOP = (
+    PSK
+    + PSK_LOOP
+    + r"""
+int main(void) {
+    uint8_t data[LF_PROTOCOL_DATA_MAX];
+    uint8_t card[CARD_DATA_MAX];
+    uint32_t reads = 0;
+    static const lf_modulation_t types[] = {
+        {LF_MODULATION_PSK, LF_PSK_1, 32, 2, 0, 0, 64}, {LF_MODULATION_PSK, LF_PSK_2, 16, 2, 0, LF_MODF_TWICE, 64},
+        {LF_MODULATION_PSK, LF_PSK_1, 32, 2, 0, 0, 96}, {LF_MODULATION_PSK, LF_PSK_2, 32, 2, 0, LF_MODF_TWICE, 224},
+        {LF_MODULATION_PSK, LF_PSK_2, 128, 2, 0, LF_MODF_TWICE, 224},
+    };
+    for (size_t t = 0; t < COUNT(types); t++) {
+        const protocol p = card_type(types[t]);
+        random_card(card, p.data_size);
+        const antenna_t a = antenna_from_card(&p, card);
+        const uint32_t cycles = a.count / STEPS;
+        const uint32_t frame_ms = p.mod.frame_bits * p.mod.bit_cycles / 125;
+        const uint32_t bits_ms = 64 * p.mod.bit_cycles / 125;
+        tag = &a;
+        // Every phase between the tag's subcarrier and the sample points. The read takes the time for the four points,
+        // the bit boundary and at most four frames, in whole batches.
+        for (uint32_t i = 0; i < 32; i++) {
+            capture = (capture_t) {random_below(cycles) + i / 16.0, 0, 0, 500, 50, 0};
+            memset(data, 0, sizeof(data));
+            const uint32_t ms = scan_tag(&p, data);
+            assert(ms != 0 && memcmp(data, card, p.data_size) == 0);
+            assert(ms < 80 + bits_ms + 4 * frame_ms + 2 * 17);
+            reads++;
+        }
+        // A batch that the loop is late for, while it measures the points or after that. The card still comes.
+        for (late_batch = 1; late_batch < 9; late_batch++) {
+            assert(scan_tag(&p, data) && memcmp(data, card, p.data_size) == 0);
+        }
+        late_batch = 0;
+        // A tag that comes after the points were measured
+        for (tag_from = 1000; tag_from < 30000; tag_from += 3000) {
+            assert(scan_tag(&p, data) && memcmp(data, card, p.data_size) == 0);
+        }
+        tag_from = 0;
+        // No tag. The read uses all of its time.
+        tag = NULL;
+        assert(!scan_tag(&p, data) && timer.time > 2 * lf_frame_timeout_ms(&p, 500));
+        free(a.value);
+    }
+    printf("read loop: %u reads\n", reads);
+
+    // A type that this reader can't read leaves the field off
+    now = 0;
+    const protocol psk3 = psk_type(LF_PSK_3, 32, 64);
+    assert(!lf_psk_read(&psk3, data, 500) && now == 0);
+    return 0;
+}
+"""
+)
+
 
 def run(source):
     return compile_and_run(source, sources=PSK_SOURCES, cflags=CFLAGS)
@@ -348,6 +405,15 @@ class TestLfPskReader(unittest.TestCase):
 
     def test_rules(self):
         run(RULES)
+
+    def test_read_loop(self):
+        output = compile_and_run(
+            READ_LOOP,
+            sources=PSK_LOOP_SOURCES,
+            cflags=LOOP_CFLAGS,
+            headers=PSK_LOOP_HEADERS,
+        )
+        print(output, end="")
 
 
 if __name__ == "__main__":

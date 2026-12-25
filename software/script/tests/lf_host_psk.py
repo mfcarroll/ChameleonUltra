@@ -1,6 +1,8 @@
 """C code that turns a PSK card's levels into ADC samples, for the PSK reader's tests."""
 
-from lf_host_card import CARDS, READER, SOURCES
+from lf_host_card import CARDS, LOOP, LOOP_HEADERS, READER, SOURCES
+
+DELAY_HEADER = "#pragma once\n#include <stdint.h>\nvoid bsp_delay_ms(uint16_t nms);\n"
 
 PSK_SOURCES = (*SOURCES, READER + "lf_psk_demod.c")
 
@@ -88,6 +90,78 @@ static protocol psk_type(uint8_t coding, uint8_t bit_cycles, uint16_t frame_bits
         .modulation = LF_MODULATION_PSK, .coding = coding, .bit_cycles = bit_cycles, .sub_div_0 = 2,
         .flags = coding == LF_PSK_1 ? 0 : LF_MODF_TWICE, .frame_bits = frame_bits,
     });
+}
+"""
+)
+
+# For the read loop: a field, an ADC with a sample point, and a tag. `now` counts carrier cycles since the field started.
+PSK_LOOP_SOURCES = (*PSK_SOURCES, READER + "lf_adc_stream.c", READER + "lf_psk_data.c")
+PSK_LOOP_HEADERS = {**LOOP_HEADERS, "bsp_delay.h": DELAY_HEADER}
+PSK_LOOP = (
+    LOOP
+    + r"""
+#define BATCH 2048
+static nrf_saadc_value_t buffers[2][BATCH];
+static uint8_t next_buffer;
+static lf_adc_callback_t callback;
+static uint8_t point;
+static uint32_t now;
+
+static const antenna_t *tag;  // NULL: no tag
+static float no_tag[STEPS];
+static const antenna_t none = {no_tag, STEPS};
+static uint32_t tag_from;     // the tag starts in this cycle
+static capture_t capture;     // its sample point has no effect here
+static uint32_t late_batch;   // the read loop misses the batch with this number. 0: none
+static uint32_t batches;
+static uint32_t lost_sample;  // one in so many batches is followed by a sample that the ADC misses. 0: none
+
+void bsp_delay_ms(uint16_t ms) { now += ms * 125; }
+void lf_125khz_radio_saadc_phase_set(uint8_t ticks) {
+    // The setting only applies when the ADC starts
+    assert(callback == NULL && ticks < 128);
+    point = ticks;
+}
+void lf_125khz_radio_saadc_enable(lf_adc_callback_t cb) {
+    assert(field_on && callback == NULL);
+    // The time to set up the ADC isn't a whole number of subcarrier periods
+    now += 20 + random_below(200);
+    callback = cb;
+}
+void lf_125khz_radio_saadc_disable(void) { callback = NULL; }
+
+static void play_batch(void) {
+    nrf_saadc_value_t *buffer = buffers[next_buffer];
+    next_buffer = !next_buffer;
+    capture.point = point / 128.0;
+    for (uint32_t i = 0; i < BATCH; i++, now++) {
+        const bool present = tag != NULL && now >= tag_from;
+        buffer[i] = (nrf_saadc_value_t)sample_antenna(present ? tag : &none, &capture, now);
+    }
+    if (lost_sample != 0 && random_below(lost_sample) == 0) {
+        now++;
+    }
+    batches++;
+    callback(buffer, BATCH);
+}
+
+// Runs once in every pass of the read loop
+void bsp_wdt_feed(void) {
+    assert(field_on && callback != NULL);
+    play_batch();
+    if (late_batch != 0 && batches == late_batch) {
+        play_batch();
+    }
+    timer.time = now / 125;
+}
+
+// Reads the tag as the scan command does. Returns the time in ms, or 0 without a card.
+static uint32_t scan_tag(const protocol *p, uint8_t *data) {
+    now = 0;
+    batches = 0;
+    const bool found = lf_psk_read(p, data, 2 * lf_frame_timeout_ms(p, 500));
+    assert(!field_on && callback == NULL && point == 0);
+    return found ? timer.time : 0;
 }
 """
 )

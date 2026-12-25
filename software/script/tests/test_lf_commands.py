@@ -180,6 +180,15 @@ static bool lf_fsk_read(const protocol *p, uint8_t *data, uint32_t timeout_ms) {
     assert(p->mod.modulation == LF_MODULATION_FSK);
     return lf_ask_read(p, data, timeout_ms);
 }
+static bool psk_supported;
+static bool lf_psk_demod_supports(const protocol *p) {
+    return psk_supported && p->mod.modulation == LF_MODULATION_PSK;
+}
+static bool lf_psk_read(const protocol *p, uint8_t *data, uint32_t timeout_ms) {
+    // Time for two choices of the sample point
+    assert(timeout_ms == 1200);
+    return lf_ask_read(p, data, timeout_ms / 2);
+}
 """
 
 SCAN_TEST = r"""
@@ -221,6 +230,8 @@ int main(void) {
     assert(scan(request, 2) == STATUS_NOT_IMPLEMENTED && frame.length == 0);
     small.mod.modulation = LF_MODULATION_PSK;
     assert(scan(request, 2) == STATUS_NOT_IMPLEMENTED);
+    psk_supported = true;
+    assert(scan(request, 2) == STATUS_LF_TAG_OK);
     return 0;
 }
 """

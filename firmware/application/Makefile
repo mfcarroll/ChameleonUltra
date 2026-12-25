@@ -360,11 +360,13 @@ ifeq	(${CURRENT_DEVICE_TYPE}, ${CHAMELEON_ULTRA})
     $(PROJ_DIR)/rfid/reader/hf/mf1_toolbox.c \
     $(PROJ_DIR)/rfid/reader/hf/rc522.c \
     $(PROJ_DIR)/rfid/reader/lf/lf_125khz_radio.c \
+    $(PROJ_DIR)/rfid/reader/lf/lf_adc_stream.c \
     $(PROJ_DIR)/rfid/reader/lf/lf_ask_data.c \
     $(PROJ_DIR)/rfid/reader/lf/lf_ask_demod.c \
     $(PROJ_DIR)/rfid/reader/lf/lf_frame_check.c \
     $(PROJ_DIR)/rfid/reader/lf/lf_fsk_data.c \
     $(PROJ_DIR)/rfid/reader/lf/lf_fsk_demod.c \
+    $(PROJ_DIR)/rfid/reader/lf/lf_psk_data.c \
     $(PROJ_DIR)/rfid/reader/lf/lf_psk_demod.c \
     $(PROJ_DIR)/rfid/reader/lf/lf_em410x_data.c \
     $(PROJ_DIR)/rfid/reader/lf/lf_em4x05_data.c \
