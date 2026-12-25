@@ -84,7 +84,7 @@ typedef enum {
     // ICT
     // TAG_TYPE_ICT = 208,
     // Keri NXT
-    // TAG_TYPE_KERI_NXT = 209,
+    TAG_TYPE_KERI_NXT = 209,
     // FDX-A
     // TAG_TYPE_FDXA = 210,
 
