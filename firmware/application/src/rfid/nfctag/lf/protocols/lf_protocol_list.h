@@ -28,7 +28,7 @@ LF_PROTOCOL(em410x_electra)
 // 175, Noralsy
 // LF_PROTOCOL(noralsy)
 // 185, Nedap
-// LF_PROTOCOL(nedap)
+LF_PROTOCOL(nedap)
 // 191, the general raw type
 LF_PROTOCOL(lf_raw)
 // 205, AWID

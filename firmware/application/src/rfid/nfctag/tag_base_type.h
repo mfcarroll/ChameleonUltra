@@ -64,7 +64,7 @@ typedef enum {
     // Jablotron
     TAG_TYPE_JABLOTRON = 180,
     // Nedap
-    // TAG_TYPE_NEDAP = 185,
+    TAG_TYPE_NEDAP = 185,
     // 190: raw Manchester, in the layout of PR #568
     // The general raw type, which stores its own air format
     TAG_TYPE_LF_RAW = 191,
