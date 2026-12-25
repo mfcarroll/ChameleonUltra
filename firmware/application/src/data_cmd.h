@@ -129,6 +129,10 @@
 #define DATA_CMD_PARADOX_WRITE_TO_T55XX         (3023)
 // Provisional ID: 3035 and 3036 are claimed by an open PR.
 #define DATA_CMD_LF_T55XX_WRITE_FEATURES        (3028)
+// Provisional IDs. These serve every type in lf_protocol_list.h. The request starts with the tag type, 2 bytes,
+// most significant byte first.
+#define DATA_CMD_LF_PROTOCOL_SCAN               (3060)
+#define DATA_CMD_LF_PROTOCOL_WRITE_TO_T55XX     (3061)
 
 // Optional trailing byte on the *_WRITE_TO_T55XX commands, after the old keys.
 // Without it, the tag is written with no password.
@@ -233,6 +237,9 @@
 #define DATA_CMD_PARADOX_GET_EMU_ID             (5015)
 #define DATA_CMD_INDALA_SET_EMU_ID              (5016)
 #define DATA_CMD_INDALA_GET_EMU_ID              (5017)
+// Provisional IDs, for every type in lf_protocol_list.h. The request starts with the tag type, as for 3060.
+#define DATA_CMD_LF_PROTOCOL_SET_EMU_DATA       (5060)
+#define DATA_CMD_LF_PROTOCOL_GET_EMU_DATA       (5061)
 
 #define DATA_CMD_EM4X05_SCAN                    (3030)
 #define DATA_CMD_EM4X05_READSNIFF               (3032)

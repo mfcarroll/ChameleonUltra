@@ -1,8 +1,16 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 
+from pathlib import Path
+
 block_cipher = None
 
+# The CLI finds these modules at run time, so PyInstaller can't see the imports
+lf_protocols = [
+    f'lf_protocols.{path.stem}'
+    for path in Path(SPECPATH, 'script', 'lf_protocols').glob('*.py')
+    if path.stem != '__init__'
+]
 
 a = Analysis(
     ['script/chameleon_cli_main.py'],
@@ -11,7 +19,7 @@ a = Analysis(
         ("script/bin/*", "bin/"),
     ],
     datas=[],
-    hiddenimports=[],
+    hiddenimports=lf_protocols,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

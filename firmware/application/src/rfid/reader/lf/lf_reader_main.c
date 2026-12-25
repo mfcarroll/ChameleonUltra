@@ -309,6 +309,19 @@ uint8_t write_indala_to_t55xx(uint8_t *data, uint8_t *new_passwd, uint8_t *old_p
     return write_t55xx(blks, blk_count, new_passwd, old_passwds, old_passwd_count, use_passwd);
 }
 
+/**
+ * Write any thin codec's card data to t55xx
+ */
+uint8_t write_lf_protocol_to_t55xx(const protocol *p, const uint8_t *data, uint8_t *new_passwd, uint8_t *old_passwds, uint8_t old_passwd_count, bool use_passwd) {
+    uint32_t blks[T5577_BLOCK_COUNT] = {0x00};
+    uint8_t blk_count = lf_protocol_t55xx_blocks(p, data, blks);
+    // The password lives in block 7, so a card that fills block 7 can't have one
+    if (blk_count == 0 || (use_passwd && blk_count == T5577_BLOCK_COUNT)) {
+        return STATUS_PAR_ERR;
+    }
+    return write_t55xx(blks, blk_count, new_passwd, old_passwds, old_passwd_count, use_passwd);
+}
+
 #if defined(PROJECT_CHAMELEON_ULTRA)
 /**
  * Write a single raw 32-bit word to a T55xx block.

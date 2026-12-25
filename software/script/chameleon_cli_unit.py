@@ -55,6 +55,7 @@ from chameleon_enum import (
 )
 from chameleon_enum import HIDFormat
 from crypto1 import Crypto1
+from lf_protocols import LFProtocol, load_protocols
 
 # NXP IDs based on https://www.nxp.com/docs/en/application-note/AN10833.pdf
 type_id_SAK_dict = {
@@ -7753,6 +7754,12 @@ class HWSlotList(DeviceRequiredUnit):
                     print(f"      {'Raw:':40}{color_string((CY, raw.hex().upper()))}")
                     print(f"      {'FC:':40}{color_string((CG, fc))}")
                     print(f"      {'Card:':40}{color_string((CG, cn))}")
+                if lf_tag_type in LF_PROTOCOLS:
+                    card_data = self.cmd.lf_protocol_get_emu_data(lf_tag_type)
+                    for label, value in LF_PROTOCOLS[lf_tag_type].describe_card(
+                        card_data
+                    ):
+                        print(f"      {label + ':':40}{color_string((CG, value))}")
         if current != selected:
             self.cmd.set_active_slot(selected)
 
@@ -12655,3 +12662,66 @@ class HFSeosKeys(SlotIndexArgsAndGoUnit, DeviceRequiredUnit):
             return
 
         self.cmd.seos_write_emu_keys(auth=auth, privenc=privenc, privmac=privmac)
+
+
+def add_lf_protocol_commands(protocol: LFProtocol):
+    """Add `lf <name> read`, `write` and `econfig` for a card type that uses the generic LF commands"""
+    group = lf.subgroup(protocol.name, f"{protocol.title} commands")
+
+    def print_card(card_data: bytes):
+        for label, value in protocol.describe_card(card_data):
+            print(f"   {label + ':':16}{color_string((CG, value))}")
+
+    @group.command("read")
+    class LFProtocolRead(ReaderRequiredUnit):
+        def args_parser(self) -> ArgumentParserNoExit:
+            parser = ArgumentParserNoExit()
+            parser.description = f"Read a {protocol.title} card"
+            return parser
+
+        def on_exec(self, args: argparse.Namespace):
+            card_data = self.cmd.lf_protocol_scan(protocol.tag_type)
+            print(f" - {protocol.title} card:")
+            print_card(card_data)
+
+    @group.command("write")
+    class LFProtocolWriteT55xx(T55xxPasswordArgsUnit, ReaderRequiredUnit):
+        def args_parser(self) -> ArgumentParserNoExit:
+            parser = ArgumentParserNoExit()
+            parser.description = f"Write a {protocol.title} card to a T55xx"
+            protocol.add_card_args(parser)
+            return self.add_password_arg(parser)
+
+        def on_exec(self, args: argparse.Namespace):
+            card_data = protocol.card_from_args(args)
+            if card_data is None:
+                raise ArgsParserError("Give the card to write")
+            self.cmd.lf_protocol_write_to_t55xx(
+                protocol.tag_type, card_data, **self.t55xx_keys(args)
+            )
+            print(f" - Wrote this {protocol.title} card:")
+            print_card(card_data)
+
+    @group.command("econfig")
+    class LFProtocolEconfig(SlotIndexArgsAndGoUnit):
+        def args_parser(self) -> ArgumentParserNoExit:
+            parser = ArgumentParserNoExit()
+            parser.description = f"Set the {protocol.title} card a slot emulates. Shows the card if no card is given"
+            self.add_slot_args(parser)
+            protocol.add_card_args(parser)
+            return parser
+
+        def on_exec(self, args: argparse.Namespace):
+            card_data = protocol.card_from_args(args)
+            if card_data is not None:
+                self.cmd.lf_protocol_set_emu_data(protocol.tag_type, card_data)
+                print(f" - Emulated {protocol.title} card set:")
+            else:
+                card_data = self.cmd.lf_protocol_get_emu_data(protocol.tag_type)
+                print(f" - Emulated {protocol.title} card:")
+            print_card(card_data)
+
+
+LF_PROTOCOLS = load_protocols()
+for lf_protocol in LF_PROTOCOLS.values():
+    add_lf_protocol_commands(lf_protocol)

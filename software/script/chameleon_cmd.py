@@ -1021,6 +1021,61 @@ class ChameleonCMD:
         data = id_bytes + self._t55xx_key_tail(password, current_password)
         return self.device.send_cmd_sync(Command.INDALA_WRITE_TO_T55XX, data)
 
+    @expect_response(Status.LF_TAG_OK)
+    def lf_protocol_scan(self, tag_type: TagSpecificType):
+        """
+        Read a card of one of the types in the firmware's lf_protocol_list.h.
+
+        :return: the card data, as the slot stores it
+        """
+        data = struct.pack("!H", tag_type)
+        resp = self.device.send_cmd_sync(Command.LF_PROTOCOL_SCAN, data, timeout=5)
+        if resp.status == Status.LF_TAG_OK:
+            resp.parsed = resp.data
+        return resp
+
+    @expect_response(Status.LF_TAG_OK)
+    def lf_protocol_write_to_t55xx(
+        self,
+        tag_type: TagSpecificType,
+        card_data: bytes,
+        password: Union[bytes, None] = None,
+        current_password: Union[bytes, None] = None,
+    ):
+        """
+        Write a card of one of the types in the firmware's lf_protocol_list.h to a T55XX.
+
+        :param card_data: the card data, as the slot stores it
+        :param password: 4-byte T55xx password to set; None (default) sets no password
+        :param current_password: 4-byte password the tag is protected with now, if known
+        """
+        data = struct.pack("!H", tag_type) + card_data
+        data += self._t55xx_key_tail(password, current_password)
+        return self.device.send_cmd_sync(Command.LF_PROTOCOL_WRITE_TO_T55XX, data)
+
+    @expect_response(Status.SUCCESS)
+    def lf_protocol_set_emu_data(self, tag_type: TagSpecificType, card_data: bytes):
+        """
+        Set the card that the active slot emulates. The slot must already have this tag type.
+
+        :param card_data: the card data, as the slot stores it
+        """
+        data = struct.pack("!H", tag_type) + card_data
+        return self.device.send_cmd_sync(Command.LF_PROTOCOL_SET_EMU_DATA, data)
+
+    @expect_response(Status.SUCCESS)
+    def lf_protocol_get_emu_data(self, tag_type: TagSpecificType):
+        """
+        Get the card that the active slot emulates. The slot must have this tag type.
+
+        :return: the card data, as the slot stores it
+        """
+        data = struct.pack("!H", tag_type)
+        resp = self.device.send_cmd_sync(Command.LF_PROTOCOL_GET_EMU_DATA, data)
+        if resp.status == Status.SUCCESS:
+            resp.parsed = resp.data
+        return resp
+
     def lf_sniff(self, timeout_ms: int = 2000):
         """
         Capture raw LF field ADC samples.

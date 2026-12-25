@@ -10,6 +10,7 @@
 #include "lf_em4x05_data.h"
 #endif
 #include "lf_reader_data.h"
+#include "protocols/protocols.h"
 
 void set_scan_tag_timeout(uint32_t ms);
 uint8_t scan_em410x(uint8_t *uid);
@@ -33,6 +34,7 @@ uint8_t write_idteck_to_t55xx(uint8_t *data, uint8_t *new_passwd, uint8_t *old_p
 uint8_t write_paradox_to_t55xx(uint8_t *data, uint8_t *new_passwd, uint8_t *old_passwds, uint8_t old_passwd_count, bool use_passwd);
 uint8_t scan_indala(uint8_t *data);
 uint8_t write_indala_to_t55xx(uint8_t *data, uint8_t *new_passwd, uint8_t *old_passwds, uint8_t old_passwd_count, bool use_passwd);
+uint8_t write_lf_protocol_to_t55xx(const protocol *p, const uint8_t *data, uint8_t *new_passwd, uint8_t *old_passwds, uint8_t old_passwd_count, bool use_passwd);
 #if defined(PROJECT_CHAMELEON_ULTRA)
 uint8_t lf_t55xx_write_block(uint8_t block, uint32_t word, uint32_t passwd, bool use_passwd, bool page1);
 #endif

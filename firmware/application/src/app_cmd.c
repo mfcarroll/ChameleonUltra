@@ -31,6 +31,7 @@ extern void nfc_tag_14a_set_tx_sniff_cb(void (*cb)(const uint8_t *, uint16_t));
 extern void nfc_tag_14a_clear_tx_sniff_cb(void);
 extern void nfc_tag_14a_set_sniff_passive(bool passive);
 #include "nfc_14a_4.h"
+#include "protocols/protocols.h"
 
 #define NRF_LOG_MODULE_NAME app_cmd
 #include "nrf_log.h"
@@ -38,6 +39,16 @@ extern void nfc_tag_14a_set_sniff_passive(bool passive);
 #include "nrf_log_default_backends.h"
 NRF_LOG_MODULE_REGISTER();
 
+
+#define LF_PROTOCOL_TYPE_SIZE (2)
+
+// The thin codec that a request's first two bytes name, or NULL
+static const protocol *get_lf_protocol(uint16_t length, const uint8_t *data) {
+    if (length < LF_PROTOCOL_TYPE_SIZE) {
+        return NULL;
+    }
+    return lf_protocol_find((tag_specific_type_t)((data[0] << 8) | data[1]));
+}
 
 static void change_slot_auto(uint8_t slot_new) {
     uint8_t slot_now = tag_emulation_get_slot();
@@ -1198,6 +1209,31 @@ static data_frame_tx_t *cmd_processor_indala_write_to_t55xx(uint16_t cmd, uint16
     return data_frame_make(cmd, status, 0, NULL);
 }
 
+static data_frame_tx_t *cmd_processor_lf_protocol_scan(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    if (length != LF_PROTOCOL_TYPE_SIZE || get_lf_protocol(length, data) == NULL) {
+        return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+    }
+    // No reader front end demodulates for lf_protocol_search() yet
+    return data_frame_make(cmd, STATUS_NOT_IMPLEMENTED, 0, NULL);
+}
+
+static data_frame_tx_t *cmd_processor_lf_protocol_write_to_t55xx(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    // Tag type, card data, new key, then one or more old keys and the flags byte
+    const protocol *p = get_lf_protocol(length, data);
+    if (p == NULL) {
+        return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+    }
+    const uint16_t new_key_offset = LF_PROTOCOL_TYPE_SIZE + p->data_size;
+    const uint16_t old_keys_offset = new_key_offset + 4;
+    uint8_t old_key_count;
+    bool use_passwd;
+    if (!parse_t55xx_write_keys(data, length, old_keys_offset, &old_key_count, &use_passwd)) {
+        return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+    }
+    status = write_lf_protocol_to_t55xx(p, data + LF_PROTOCOL_TYPE_SIZE, data + new_key_offset, data + old_keys_offset, old_key_count, use_passwd);
+    return data_frame_make(cmd, status, 0, NULL);
+}
+
 static data_frame_tx_t *cmd_processor_lf_t55xx_write(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
     typedef struct {
         uint8_t block;    /* block number */
@@ -1682,6 +1718,37 @@ static data_frame_tx_t *cmd_processor_indala_get_emu_id(uint16_t cmd, uint16_t s
     }
     tag_data_buffer_t *buffer = get_buffer_by_tag_type(TAG_TYPE_INDALA);
     return data_frame_make(cmd, STATUS_SUCCESS, LF_INDALA_TAG_ID_SIZE, buffer->buffer);
+}
+
+// The thin codec that the request names, if the active slot has that type. Otherwise NULL.
+static const protocol *get_active_lf_protocol(uint16_t length, const uint8_t *data) {
+    const protocol *p = get_lf_protocol(length, data);
+    tag_slot_specific_type_t tag_types;
+    tag_emulation_get_specific_types_by_slot(tag_emulation_get_slot(), &tag_types);
+    return p != NULL && tag_types.tag_lf == p->tag_type ? p : NULL;
+}
+
+static data_frame_tx_t *cmd_processor_lf_protocol_set_emu_data(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    const protocol *p = get_active_lf_protocol(length, data);
+    if (p == NULL || length != LF_PROTOCOL_TYPE_SIZE + p->data_size) {
+        return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+    }
+    tag_data_buffer_t *buffer = get_buffer_by_tag_type(p->tag_type);
+    // Check before the copy, so that the slot keeps its data if this data isn't valid
+    if (p->data_size > buffer->length || !lf_protocol_valid(p, data + LF_PROTOCOL_TYPE_SIZE)) {
+        return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+    }
+    memcpy(buffer->buffer, data + LF_PROTOCOL_TYPE_SIZE, p->data_size);
+    tag_emulation_load_by_buffer(p->tag_type, false);
+    return data_frame_make(cmd, STATUS_SUCCESS, 0, NULL);
+}
+
+static data_frame_tx_t *cmd_processor_lf_protocol_get_emu_data(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    const protocol *p = get_active_lf_protocol(length, data);
+    if (p == NULL || length != LF_PROTOCOL_TYPE_SIZE) {
+        return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+    }
+    return data_frame_make(cmd, STATUS_SUCCESS, p->data_size, get_buffer_by_tag_type(p->tag_type)->buffer);
 }
 
 static nfc_tag_14a_coll_res_reference_t *get_coll_res_data(bool write) {
@@ -3508,6 +3575,8 @@ static cmd_data_map_t m_data_cmd_map[] = {
     {    DATA_CMD_IDTECK_WRITE_TO_T55XX,        before_reader_run,           cmd_processor_idteck_write_to_t55xx,         NULL                   },
     {    DATA_CMD_INDALA_SCAN,                  before_reader_run,           cmd_processor_indala_scan,                   NULL                   },
     {    DATA_CMD_INDALA_WRITE_TO_T55XX,        before_reader_run,           cmd_processor_indala_write_to_t55xx,         NULL                   },
+    {    DATA_CMD_LF_PROTOCOL_SCAN,             before_reader_run,           cmd_processor_lf_protocol_scan,              NULL                   },
+    {    DATA_CMD_LF_PROTOCOL_WRITE_TO_T55XX,   before_reader_run,           cmd_processor_lf_protocol_write_to_t55xx,    NULL                   },
     {    DATA_CMD_LF_T55XX_WRITE,               before_reader_run,           cmd_processor_lf_t55xx_write,                NULL                   },
     {    DATA_CMD_LF_T55XX_WRITE_FEATURES,      NULL,                        cmd_processor_lf_t55xx_write_features,       NULL                   },
     {    DATA_CMD_ADC_GENERIC_READ,             before_reader_run,           cmd_processor_generic_read,                  NULL                   },
@@ -3594,6 +3663,8 @@ static cmd_data_map_t m_data_cmd_map[] = {
     {    DATA_CMD_SEOS_WRITE_EMU_KEYS,            NULL,                      cmd_processor_seos_write_emu_keys,           NULL                   },
     {    DATA_CMD_INDALA_SET_EMU_ID,              NULL,                      cmd_processor_indala_set_emu_id,             NULL                   },
     {    DATA_CMD_INDALA_GET_EMU_ID,              NULL,                      cmd_processor_indala_get_emu_id,             NULL                   },
+    {    DATA_CMD_LF_PROTOCOL_SET_EMU_DATA,       NULL,                      cmd_processor_lf_protocol_set_emu_data,      NULL                   },
+    {    DATA_CMD_LF_PROTOCOL_GET_EMU_DATA,       NULL,                      cmd_processor_lf_protocol_get_emu_data,      NULL                   },
 
     /* ISO14443-4 T=CL emulation */
 #if defined(PROJECT_CHAMELEON_ULTRA)
