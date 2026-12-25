@@ -109,7 +109,7 @@ int main(int argc, char **argv) {
         from_hex(argv[arg], data, sizeof(data));
         from_hex(argv[arg + 1], frame, 16);
 
-        // The T5577 divides the reader's carrier by 32, whatever the Chameleon plays
+        // RF/32, diphase, four data blocks
         uint32_t blocks[8] = {0};
         assert(lf_protocol_t55xx_blocks(&fdxb, data, blocks) == 5);
         assert(blocks[0] == 0x00098080);
@@ -119,14 +119,14 @@ int main(int argc, char **argv) {
 
         uint8_t ticks = 0;
         const nrf_pwm_sequence_t *seq = lf_protocol_load(&fdxb, data, &ticks);
-        assert(seq != NULL && ticks == 1);
+        assert(seq != NULL && ticks == LF_TICKS_PER_CYCLE_134);
         const lf_wave_t w = {
             .v = seq->values.p_wave_form, .n = seq->length / 4, .repeats = seq->repeats, .ticks_per_cycle = ticks,
         };
-        // Two frames. A tick is 8 us, and 32 cycles of 134.2 kHz last 238.45 us. The bit is within 1 % of that.
+        // Two frames, in ticks of 16 MHz. 32 cycles of 134.2 kHz last 238.45 us, and the bit is within 0.25 % of that.
         assert(lf_host_wave_ticks(&w) % (2 * 128) == 0);
-        const double bit_us = lf_host_wave_ticks(&w) / (2.0 * 128) * 8;
-        assert(bit_us > 238.45 * 0.99 && bit_us < 238.45 * 1.01);
+        const double bit_us = lf_host_wave_ticks(&w) / (2.0 * 128) / 16;
+        assert(bit_us > 238.45 * 0.9975 && bit_us < 238.45 * 1.0025);
         assert(lf_host_wave_matches(mod, &w, frame));
 
         // Two frames' worth of the repeating tag, from every start position
