@@ -7,6 +7,7 @@
 #include "protocols.h"
 #include "t55xx.h"
 #include "tag_base_type.h"
+#include "utils/lf_bits.h"
 #include "utils/psk1.h"
 
 #define NRF_LOG_MODULE_NAME indala
@@ -37,6 +38,15 @@ static void indala_free(indala_codec *d) {
 
 static uint8_t *indala_get_data(indala_codec *d) {
     return d->data;
+}
+
+// The same checks as indala_psk_decode(): the preamble (1010, 28 zeros, 1), and bits 60 and 61 clear
+static bool indala_decode(const uint8_t *frame, uint8_t *data) {
+    if (lf_bits_get(frame, 0, 32) != 0xA0000000 || !lf_bit_get(frame, 32) || lf_bits_get(frame, 60, 2) != 0) {
+        return false;
+    }
+    memcpy(data, frame, INDALA_DATA_SIZE);
+    return true;
 }
 
 // Reading is done by indala_read() (reader/lf/lf_indala_data.c), not through this decoder.
@@ -71,6 +81,7 @@ const protocol indala = {
             .start = (decoder_start)indala_decoder_start,
             .feed = (decoder_feed)indala_decoder_feed,
         },
+    .decode = indala_decode,
 };
 
 // Encode Indala 64-bit data to T55xx blocks
