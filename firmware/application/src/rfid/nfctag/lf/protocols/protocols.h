@@ -58,10 +58,11 @@ typedef struct {
     const uint8_t *factory_data;  // data_size bytes for a new slot
     uint32_t t55xx_block0;        // 0: derived from `mod`. Never includes the password bit
     uint8_t emu_flags;            // LF_EMU_*
-    // The shared readers report a card after three equal frames instead of two. Set it if one wrong bit can turn a frame
-    // into another valid card. Noise can cause the same error in two frames.
+    // The shared ASK and FSK readers report a card after three equal frames instead of two. Set it if one wrong bit can
+    // turn a frame into another valid card. Noise can cause the same error in two frames. Leave it out for PSK, where the
+    // reader always waits for three.
     bool three_frames;
-    uint8_t timeout_frames;  // how many frames a read may last. 0: the shared readers' default
+    uint8_t timeout_frames;  // how many frames a read may last, if that is longer than the read timeout. 0: 8 frames
 } protocol;
 
 // The thin codec in lf_protocol_list.h with this type, or NULL

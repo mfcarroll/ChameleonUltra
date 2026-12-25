@@ -25,7 +25,7 @@ FRAME_MAX_BYTES = 28
 # The entries in the firmware's waveform buffer (LF_WAVE_MAX_ENTRIES) and the PWM's shortest period
 WAVE_MAX_ENTRIES = 1408
 COUNTER_TOP_MIN = 3
-# With CARRIER_134, the PWM runs at 16 MHz and an entry holds at most this many of its ticks
+# The PWM's ticks in a carrier cycle with CARRIER_134, and the most ticks that an entry holds
 TICKS_PER_CYCLE_134 = 119
 COUNTER_TOP_MAX = 0x7FFE
 

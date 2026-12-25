@@ -12767,7 +12767,7 @@ class LFRawIdentify(SlotIndexArgsAndGoUnit):
     def args_parser(self) -> ArgumentParserNoExit:
         parser = ArgumentParserNoExit()
         parser.description = (
-            "Show which card type a raw LF slot, or a T55x7's blocks, is a card of."
+            "Show which card type a raw LF slot, or a T55x7's blocks, is a card of. It doesn't know Jablotron cards."
         )
         self.add_slot_args(parser)
         LF_PROTOCOLS[TagSpecificType.LF_RAW].add_card_args(parser)
