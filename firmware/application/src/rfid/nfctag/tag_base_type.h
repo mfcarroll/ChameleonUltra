@@ -93,7 +93,7 @@ typedef enum {
     // Indala 224-bit
     TAG_TYPE_INDALA_224 = 301,
     // Keri
-    // TAG_TYPE_KERI = 302,
+    TAG_TYPE_KERI = 302,
     // NexWatch
     // TAG_TYPE_NEXWATCH = 303,
     TAG_TYPE_IDTECK = 310,
