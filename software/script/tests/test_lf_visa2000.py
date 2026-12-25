@@ -142,6 +142,7 @@ class TestVisa2000(unittest.TestCase):
                 [("Card", str(card)), ("Raw", frame)],
             )
         self.assertEqual(PROTOCOL.tag_type, 165)
+        self.assertEqual(PROTOCOL.name, "visa2000")
         self.assertIsNone(parse_card())
         for card in ("-1", "4294967296"):
             with self.subTest(card=card), self.assertRaises(ArgsParserError):
