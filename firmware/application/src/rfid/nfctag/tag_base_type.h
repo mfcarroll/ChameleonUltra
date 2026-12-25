@@ -82,7 +82,7 @@ typedef enum {
     // WatchNET
     // TAG_TYPE_WATCHNET = 207,
     // ICT
-    // TAG_TYPE_ICT = 208,
+    TAG_TYPE_ICT = 208,
     // Keri NXT
     // TAG_TYPE_KERI_NXT = 209,
     // FDX-A
