@@ -150,6 +150,76 @@ int main(void) {
 }
 """
 
+LOAD_PRELUDE = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "tag_base_type.h"
+
+#define NRF_LOG_INFO(...) ((void)0)
+
+typedef struct {
+    uint16_t length;
+    uint8_t *buffer;
+} tag_data_buffer_t;
+typedef struct {
+    uint16_t id;
+    uint16_t key;
+} fds_slot_record_map_t;
+
+static uint8_t slot_data[40];
+static tag_data_buffer_t slot_buffer = {sizeof(slot_data), slot_data};
+static uint16_t record_length;
+static int loads;
+static int clears;
+
+static tag_data_buffer_t *get_buffer_by_tag_type(tag_specific_type_t type) { (void)type; return &slot_buffer; }
+static tag_sense_type_t get_sense_type_from_tag_type(tag_specific_type_t type) { (void)type; return TAG_SENSE_LF; }
+static void get_fds_map_by_slot_sense_type_for_dump(uint8_t slot, tag_sense_type_t sense, fds_slot_record_map_t *map) {
+    (void)slot;
+    (void)sense;
+    *map = (fds_slot_record_map_t) {0};
+}
+static bool fds_read_sync(uint16_t id, uint16_t key, uint16_t *length, uint8_t *buffer) {
+    (void)id;
+    (void)key;
+    const bool ok = record_length != 0 && record_length <= *length;
+    *length = ok ? record_length : 0;
+    memset(buffer, 0x22, *length);
+    return ok;
+}
+static bool tag_emulation_load_by_buffer(tag_specific_type_t type, bool update_crc) {
+    (void)type;
+    (void)update_crc;
+    loads++;
+    return true;
+}
+static void lf_tag_data_clear(void) { clears++; }
+"""
+
+LOAD_TEST = r"""
+int main(void) {
+    // No record, a short one, one that fills the buffer, and one that is too long
+    static const struct {
+        uint16_t record;
+        uint16_t expected;
+    } cases[] = {{0, 0}, {8, 8}, {40, 40}, {44, 0}};
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        memset(slot_data, 0x11, sizeof(slot_data));  // another slot's card
+        loads = clears = 0;
+        record_length = cases[c].record;
+        load_data_by_tag_type(0, TAG_TYPE_EM410X);
+        for (uint16_t i = 0; i < sizeof(slot_data); i++) {
+            assert(slot_data[i] == (i < cases[c].expected ? 0x22 : 0x00));
+        }
+        assert(loads == (cases[c].expected != 0) && clears == (cases[c].expected == 0));
+    }
+    return 0;
+}
+"""
+
 
 def source_text(path, start, end):
     """The text of a firmware file from the line that starts with `start` up to the one that starts with `end`"""
@@ -182,6 +252,14 @@ class TestLfCommands(unittest.TestCase):
                 "-fno-sanitize-recover=all",
             ),
         )
+
+    def test_load_leaves_no_other_card_in_the_buffer(self):
+        load = source_text(
+            "rfid/nfctag/tag_emulation.c",
+            "static void load_data_by_tag_type(",
+            "/**\n * Save data according to the type",
+        )
+        compile_and_run(LOAD_PRELUDE + load + LOAD_TEST)
 
 
 if __name__ == "__main__":

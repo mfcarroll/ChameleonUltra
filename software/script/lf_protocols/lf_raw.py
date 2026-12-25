@@ -118,7 +118,10 @@ def blocks_from_dump(path: Path) -> list[int]:
     try:
         if path.suffix.lower() == ".json":
             blocks = json.loads(path.read_text())["blocks"]
-            return [int(blocks[str(i)], 16) for i in range(8)]
+            words = [blocks[str(i)] for i in range(8)]
+            if not all(re.fullmatch(r"[0-9a-fA-F]{8}", word) for word in words):
+                raise ValueError("a block isn't 8 hex digits")
+            return [int(word, 16) for word in words]
         data = path.read_bytes()
         if len(data) not in (32, 48):
             raise ArgsParserError(

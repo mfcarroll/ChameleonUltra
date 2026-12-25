@@ -8,7 +8,7 @@
 // The PWM reads the buffer while it plays, so only lf_tag_data_loadcb() may write it, and it stops the PWM first.
 // The waveform must survive a switch to reader mode and back, because emulation starts again without a new load.
 // Reader code must not borrow the buffer.
-// The size fits 224 bits of FSK at RF/50, which need up to 1401 entries
+// The size fits 224 bits of FSK2 or FSK2a (fc/8 and fc/10) at RF/50, which need up to 1401 entries
 #define LF_WAVE_MAX_ENTRIES (1408)
 
 nrf_pwm_values_wave_form_t *lf_wave_buffer(void);

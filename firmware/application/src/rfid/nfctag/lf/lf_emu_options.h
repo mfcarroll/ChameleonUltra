@@ -3,7 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// How a slot plays its LF waveform. The options are stored and nothing reads them yet: every mode plays as STOCK.
+// How a slot plays its LF waveform. The options belong to the slot, not to its card: they stay if the card or its type
+// changes, and go back to the defaults if the slot's LF data is deleted. The options are stored and nothing reads them yet: every mode plays as STOCK.
 typedef enum {
     LF_EMU_MODE_DEFAULT = 0,  // what the protocol entry's emu_flags say
     LF_EMU_MODE_STOCK = 1,    // load modulation, no trim

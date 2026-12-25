@@ -49,6 +49,7 @@ static nrf_pwm_clk_t m_pwm_clk = NRF_PWM_CLK_125kHz;
 
 // pwm_handler() checks the field between bursts. Each check pauses the signal and restarts the frame.
 // Bursts last about 500 ms. That keeps the pauses rare, and the device still notices a reader leave within 500 ms.
+// A frame of more than 250 ms, which a slow raw card can have, makes the burst longer: it always plays two frames.
 #define LF_TAG_BURST_TARGET_MS 500
 #define LF_TAG_BURST_MIN_FRAMES 2
 #define LF_TAG_BURST_MAX_FRAMES 255

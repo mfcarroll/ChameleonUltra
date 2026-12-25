@@ -242,6 +242,11 @@ static void load_data_by_tag_type(uint8_t slot, tag_specific_type_t tag_type) {
     // it may be caused by the firmware update at this time, the data must be deleted and rebuilt.
     uint16_t length = buffer->length;
     bool ret = fds_read_sync(map_info.id, map_info.key, &length, buffer->buffer);
+    if (sense_type == TAG_SENSE_LF) {
+        // A shorter record leaves the end of the buffer as it was, with another slot's card in it. length is 0 if there
+        // is no record.
+        memset(buffer->buffer + length, 0, buffer->length - length);
+    }
     if (ret) {
         ret = tag_emulation_load_by_buffer(tag_type, true);
     } else {

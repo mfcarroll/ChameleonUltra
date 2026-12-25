@@ -141,10 +141,28 @@ class TestLfRaw(unittest.TestCase):
             (9, 0x30),  # the free FSK edge rule
             (10, 225),  # frame_bits
             (11, 0xFF),
+            (5, 1),  # a coding for FSK
+            (9, 0x08),  # flags with no meaning
+            (9, 0x40),
+            (9, 0x80),
         ):
             record = bytearray(good)
             record[index] = value
             bad.append(bytes(record))
+        # Subcarrier divisors for ASK, a second one for PSK, an edge rule for ASK, and a bit past the frame's end
+        ask = lf_raw.record_from_t55xx([0x00148040, 1, 2])
+        psk = lf_raw.record_from_t55xx([0x00081040, 1, 2])
+        for record, index, value in (
+            (ask, 7, 8),
+            (ask, 8, 8),
+            (psk, 8, 2),
+            (ask, 9, 0x10),
+            (ask, 20, 0x80),
+        ):
+            record = bytearray(record)
+            record[index] = value
+            bad.append(bytes(record))
+        self.assertNotIn("invalid", run_records([ask, psk]))
         # 224 bits of FSK at RF/128 don't fit the buffer
         bad.append(lf_raw.record_from_t55xx([0x001C70E0, *ICT_BLOCKS[1:]]))
         self.assertEqual(["invalid"] * len(bad), run_records(bad))
@@ -176,6 +194,11 @@ class TestLfRaw(unittest.TestCase):
                 )
             )
             self.assertEqual(ICT_BLOCKS, lf_raw.blocks_from_dump(text))
+            for value in ("1FFFFFFFF", "-0000001", "0x000001", 5):
+                damaged = {str(i): value if i == 3 else "00000000" for i in range(8)}
+                text.write_text(json.dumps({"blocks": damaged}))
+                with self.assertRaises(ArgsParserError):
+                    lf_raw.blocks_from_dump(text)
             text.write_text("{}")
             binary.write_bytes(b"short")
             for path in (text, binary, Path(temp) / "missing.bin"):
