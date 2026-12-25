@@ -347,7 +347,7 @@ class TagSpecificType(enum.IntEnum):
     # Noralsy
     Jablotron = 180
     # The general raw type, which stores its own air format
-    LF_RAW = 191
+    LF_RAW = 190
 
     # FSK Tag-Talk-First      200
     HIDProx = 200
