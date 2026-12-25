@@ -242,6 +242,21 @@ class TestSecurakey(unittest.TestCase):
             ],
         )
 
+    def test_cli_shows_invalid_slot_data_as_bytes(self):
+        for data in (
+            "",
+            "510000000000000000",
+            "690000000000000000",
+            "000100000005390000",
+            "000020000005390000",
+            "000000000005390001",
+        ):
+            with self.subTest(data=data):
+                self.assertEqual(
+                    PROTOCOL.card_fields(bytes.fromhex(data)),
+                    [("Not a valid Securakey card", data or "no data")],
+                )
+
     def test_cli_other_lengths(self):
         # 37 bits: 19 facility bits. The bits in front of the Wiegand number don't belong to a field.
         number = 0b111 << 37 | 1 << 36 | 0x4ABCD << 17 | 1337 << 1
