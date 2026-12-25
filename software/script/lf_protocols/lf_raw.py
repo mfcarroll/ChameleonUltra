@@ -16,8 +16,15 @@ ASK, FSK, PSK = 1, 2, 3
 NRZ, MANCHESTER, BIPHASE = 0, 1, 2
 INVERT, TWICE, TERMINATOR, CARRIER_134 = 0x01, 0x02, 0x04, 0x08
 
-RECORD_VERSION = 1
+RECORD_HEADER = bytes([1, 0, 0, 0])  # the version, then zeros
 FRAME_MAX_BYTES = 28
+FSK_EDGE = 0x30  # the edge rule. 3 has no meaning
+# What lf_raw.c accepts for each modulation: the codings, the number of subcarrier divisors and the flags
+KNOWN_VALUES = {
+    ASK: ((NRZ, MANCHESTER, BIPHASE), 0, INVERT | TWICE | TERMINATOR | CARRIER_134),
+    FSK: ((0,), 2, INVERT | TWICE | CARRIER_134 | FSK_EDGE),
+    PSK: ((1, 2, 3), 1, INVERT | TWICE | CARRIER_134),
+}
 
 # T5577 block 0
 RATES = (8, 16, 32, 40, 50, 64, 100, 128)
@@ -47,6 +54,21 @@ class Modulation(NamedTuple):
 
     def pack(self) -> bytes:
         return struct.pack("<6BH", *self)
+
+    def has_known_values(self) -> bool:
+        """Whether the firmware knows every value. It can still refuse a waveform that is too long or too fast."""
+        if self.modulation not in KNOWN_VALUES:
+            return False
+        codings, divisors, flags = KNOWN_VALUES[self.modulation]
+        return (
+            self.coding in codings
+            and (self.sub_div_0 != 0, self.sub_div_1 != 0)
+            == (divisors > 0, divisors > 1)
+            and not self.flags & ~flags
+            and self.flags & FSK_EDGE != FSK_EDGE
+            and self.bit_cycles != 0
+            and 1 <= self.frame_bits <= 8 * FRAME_MAX_BYTES
+        )
 
     def __str__(self) -> str:
         if self.modulation == ASK:
@@ -111,8 +133,7 @@ def record_from_t55xx(blocks: list[int]) -> bytes:
             f"Block 0 {blocks[0]:08X} sends {mod.frame_bits // 32} data blocks, and only {len(data_blocks)} were given"
         )
     frame = b"".join(block.to_bytes(4, "big") for block in data_blocks)
-    header = bytes([RECORD_VERSION, 0, 0, 0]) + mod.pack()
-    return header + frame.ljust(FRAME_MAX_BYTES, b"\x00")
+    return RECORD_HEADER + mod.pack() + frame.ljust(FRAME_MAX_BYTES, b"\x00")
 
 
 def blocks_from_dump(path: Path) -> list[int]:
@@ -165,9 +186,14 @@ class RawLF(LFProtocol):
         return record_from_t55xx([int(word, 16) for word in words])
 
     def describe_card(self, card_data: bytes) -> list[tuple[str, str]]:
-        if len(card_data) != 12 + FRAME_MAX_BYTES or card_data[0] != RECORD_VERSION:
-            return [("Data", card_data.hex().upper())]
+        if len(card_data) != 12 + FRAME_MAX_BYTES or card_data[:4] != RECORD_HEADER:
+            raise ValueError("not a raw record")
         mod = Modulation(*struct.unpack("<6BH", card_data[4:12]))
+        if not mod.has_known_values():
+            raise ValueError("not an air format that the firmware plays")
+        unused_bits = 8 * FRAME_MAX_BYTES - mod.frame_bits
+        if int.from_bytes(card_data[12:], "big") & ((1 << unused_bits) - 1):
+            raise ValueError("bits past the frame's end")
         frame = card_data[12 : 12 + (mod.frame_bits + 7) // 8]
         return [("Format", str(mod)), ("Frame", frame.hex().upper())]
 
