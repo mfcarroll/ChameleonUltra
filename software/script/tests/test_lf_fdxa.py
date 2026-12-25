@@ -187,10 +187,17 @@ class TestFdxa(unittest.TestCase):
         ):
             with self.subTest(argv=argv), self.assertRaises(ArgsParserError):
                 self.card_from(*argv)
+        with self.assertRaisesRegex(ArgsParserError, "--id must be exactly 10 hex"):
+            self.card_from("--id", VECTORS[0][0] + "0")
 
     def test_cli_shows_card(self):
         card = bytes.fromhex(VECTORS[0][0])
         self.assertEqual([("ID", "1A2B3C4D5E")], fdxa.PROTOCOL.describe_card(card))
+
+    def test_cli_refuses_to_show_invalid_data(self):
+        for data in (*INVALID_DATA, "ff" * 5):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                fdxa.PROTOCOL.describe_card(bytes.fromhex(data))
 
 
 if __name__ == "__main__":
