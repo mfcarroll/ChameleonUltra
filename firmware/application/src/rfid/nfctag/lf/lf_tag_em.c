@@ -11,7 +11,6 @@
 #include "nrf_soc.h"
 #include "nrfx_lpcomp.h"
 #include "nrfx_pwm.h"
-#include "protocols/hidprox.h"
 #include "protocols/idteck.h"
 #include "protocols/indala.h"
 #include "protocols/ioprox.h"
@@ -184,9 +183,9 @@ static void pwm_init(void) {
     }
     cfg.irq_priority = APP_IRQ_PRIORITY_LOW;
     // Base clock depends on the currently-loaded tag type. Legacy ASK/FSK
-    // protocols (HID, ioProx, Viking, PAC) use 125kHz base so that
+    // protocols (ioProx, Viking, PAC) use 125kHz base so that
     // their hardcoded counter_top values (8-64 range) produce the correct
-    // absolute timing. Paradox uses the same FSK2a timing as HID Prox.
+    // absolute timing. Paradox uses FSK2a at RF/50.
     // PSK1 protocols need finer resolution for the 16us
     // subcarrier period, so pwm_init uses 1MHz base with counter_top=16.
     // See tag_base_type.h IS_PSK1_TYPE for the list of qualifying types.
@@ -360,15 +359,6 @@ static int lf_tag_data_load(tag_specific_type_t type, tag_data_buffer_t *buffer)
         return thin->data_size;
     }
 
-    if (type == TAG_TYPE_HID_PROX && buffer->length >= LF_HIDPROX_TAG_ID_SIZE) {
-        m_tag_type = type;
-        void *codec = hidprox.alloc();
-        m_pwm_seq = hidprox.modulator(codec, buffer->buffer);
-        hidprox.free(codec);
-        NRF_LOG_INFO("load lf hidprox data finish.");
-        return LF_HIDPROX_TAG_ID_SIZE;
-    }
-
     if (type == TAG_TYPE_IOPROX && buffer->length >= LF_IOPROX_TAG_ID_SIZE) {
         m_tag_type = type;
         void *codec = ioprox.alloc();
@@ -496,17 +486,6 @@ int lf_tag_data_loadcb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
  * @param buffer    Data buffer
  * @return The length of the data that needs to be saved is that it does not save when 0
  */
-int lf_tag_hidprox_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
-    // Make sure to load this tag before allowing saving
-    // Just save the original card package directly
-    return m_tag_type == TAG_TYPE_HID_PROX ? LF_HIDPROX_TAG_ID_SIZE : 0;
-}
-
-/** @brief Id card deposit card number before callback
- * @param type      Refined tag type
- * @param buffer    Data buffer
- * @return The length of the data that needs to be saved is that it does not save when 0
- */
 int lf_tag_ioprox_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
     // Make sure to load this tag before allowing saving
     // Just save the original card package directly
@@ -560,17 +539,6 @@ bool lf_tag_protocol_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
     }
     memcpy(tag_id, p->factory_data, p->data_size);
     return lf_tag_data_factory(slot, tag_type, tag_id, p->data_size);
-}
-
-/** @brief Id card deposit card number before callback
- * @param slot      Card slot number
- * @param tag_type  Refined tag type
- * @return Whether the format is successful, if the formatting is successful, it will return to True, otherwise False will be returned
- */
-bool lf_tag_hidprox_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
-    // default id, must to align(4), more word...
-    uint8_t tag_id[13] = {0x01, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x51, 0x45, 0x00, 0x00, 0x00};
-    return lf_tag_data_factory(slot, tag_type, tag_id, sizeof(tag_id));
 }
 
 /** @brief Id card deposit card number before callback

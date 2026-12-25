@@ -259,7 +259,7 @@ int main(void) {
 #include "protocols/lf_protocol_list.h"
 #undef LF_PROTOCOL
     assert(lf_protocol_find(TAG_TYPE_UNDEFINED) == NULL);
-    assert(lf_protocol_find(TAG_TYPE_HID_PROX) == NULL);
+    assert(lf_protocol_find(TAG_TYPE_MIFARE_1024) == NULL);
     return 0;
 }
 """
@@ -277,12 +277,16 @@ class TestLfProtocol(unittest.TestCase):
                 *SOURCES,
                 "protocols/lf_protocol_registry.c",
                 "protocols/em410x.c",
+                "protocols/hidprox.c",
+                "protocols/wiegand.c",
+                "utils/circular_buffer.c",
+                "utils/fskdemod.c",
                 "utils/manchester.c",
                 "../../hex_utils.c",
                 "../../parity.c",
                 *thin,
             ),
-            cflags=("-Wno-unused-parameter",),
+            cflags=("-Wno-unused-parameter", "-Wno-sign-compare"),
         ).split()
         self.assertIn("em410x", names)
 

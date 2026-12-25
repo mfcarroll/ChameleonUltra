@@ -145,6 +145,56 @@ static inline bool lf_host_wave_matches(const lf_modulation_t *m, const lf_wave_
     return ok;
 }
 """,
+    # Gives a repeating FSK card to a type's reader and to its decode function
+    "lf_host_fsk_card.h": r"""
+#pragma once
+#include <assert.h>
+#include <string.h>
+#include "lf_host_wave.h"
+#include "protocols/protocols.h"
+
+static inline uint8_t lf_host_random_byte(void) {
+    static uint32_t seed = 1;
+    seed = seed * 1103515245u + 12345u;
+    return (uint8_t)(seed >> 16);
+}
+
+// What the type's own reader reports for a real card, whose bits end at the period edge nearest their boundary. The
+// reader gets one ADC sample per carrier cycle.
+static inline bool lf_host_read_card(const protocol *p, const uint8_t *frame, uint8_t *data) {
+    static nrf_pwm_values_wave_form_t v[1024];
+    lf_modulation_t card = p->mod;
+    card.sub_div_0 = 8;
+    card.sub_div_1 = 10;
+    card.flags = LF_MODF_FSK_EDGE_SET(LF_FSK_NEAREST);
+    lf_wave_t w = {.v = v, .cap = 1024, .ticks_per_cycle = 1};
+    assert(lf_wave_render(&card, frame, &w));
+    const uint32_t cycles = lf_host_wave_ticks(&w);
+    uint8_t *levels = lf_host_wave_levels(&w);
+    void *codec = p->alloc();
+    p->decoder.start(codec, 0);
+    bool found = false;
+    for (uint32_t t = 0; !found && t < 5 * cycles; t++) {
+        found = p->decoder.feed(codec, levels[t % cycles] ? 3000 : 1000);
+    }
+    if (found) {
+        memcpy(data, p->get_data(codec), p->data_size);
+    }
+    p->free(codec);
+    free(levels);
+    return found;
+}
+
+// What lf_protocol_search() finds in two frame lengths of the repeating card, from a random bit on
+static inline bool lf_host_search_card(const protocol *p, const uint8_t *frame, bool inverted, uint8_t *data) {
+    uint8_t window[2 * LF_FRAME_MAX_BYTES] = {0};
+    const uint8_t start = lf_host_random_byte();
+    for (uint16_t i = 0; i < 2 * p->mod.frame_bits; i++) {
+        lf_bit_set(window, i, lf_bit_get(frame, (start + i) % p->mod.frame_bits) != inverted);
+    }
+    return lf_protocol_search(p, window, 2 * p->mod.frame_bits, data);
+}
+""",
 }
 
 # Every codec uses the functions in this file, so a test doesn't have to list it

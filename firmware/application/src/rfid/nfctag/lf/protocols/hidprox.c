@@ -9,28 +9,13 @@
 #include "protocols.h"
 #include "t55xx.h"
 #include "tag_base_type.h"
+#include "utils/lf_bits.h"
 #include "wiegand.h"
 
 #define HIDPROX_SOF (0x1d)
 #define HIDPROX_T55XX_BLOCK_COUNT (4)
-#define DEMOD_BUFFER_SIZE (32)
 #define HIDPROX_RAW_SIZE (96)
-
-// NOTE: These LF_FSK2a_* defines are intentionally local to this .c file
-// to allow per-protocol timing tuning (do not move to a shared header).
-#define LF_FSK2a_PWM_LO_FREQ_LOOP (5)
-#define LF_FSK2a_PWM_LO_FREQ_TOP_VALUE (10)
-#define LF_FSK2a_PWM_HI_FREQ_LOOP (6)
-#define LF_FSK2a_PWM_HI_FREQ_TOP_VALUE (8)
-
-static nrf_pwm_values_wave_form_t m_hidprox_pwm_seq_vals[HIDPROX_RAW_SIZE * 6] = {};
-
-nrf_pwm_sequence_t m_hidprox_pwm_seq = {
-    .values.p_wave_form = m_hidprox_pwm_seq_vals,
-    .length = NRF_PWM_VALUES_LENGTH(m_hidprox_pwm_seq_vals),
-    .repeats = 0,
-    .end_delay = 0,
-};
+#define HIDPROX_RAW_BITS (44)
 
 void decoder_reset(hidprox_codec *d) {
     d->sof = 0;
@@ -184,46 +169,62 @@ void hidprox_raw_data(wiegand_card_t *card, uint32_t *hi, uint32_t *mid, uint32_
     }
 }
 
-// fsk2a modulator
-const nrf_pwm_sequence_t *hidprox_modulator(hidprox_codec *d, uint8_t *buf) {
-    uint64_t cn = buf[5];
-    cn = (cn << 32) | (bytes_to_num(buf + 6, 4));
+static bool hidprox_encode(const uint8_t *data, uint8_t *frame) {
     wiegand_card_t card = {
-        .facility_code = bytes_to_num(buf + 1, 4),
-        .card_number = cn,
-        .issue_level = buf[10],
-        .oem = bytes_to_num(buf + 11, 2),
-        .format = buf[0],
+        .format = data[0],
+        .facility_code = lf_bits_get(data, 8, 32),
+        .card_number = ((uint64_t)data[5] << 32) | lf_bits_get(data, 48, 32),
+        .issue_level = data[10],
+        .oem = lf_bits_get(data, 88, 16),
     };
+    // A card that no format can pack isn't refused, so that a slot can still hold it. Its frame is all zeros.
+    uint32_t blks[HIDPROX_T55XX_BLOCK_COUNT - 1];
+    hidprox_raw_data(&card, &blks[0], &blks[1], &blks[2]);
+    for (uint8_t i = 0; i < HIDPROX_T55XX_BLOCK_COUNT - 1; i++) {
+        lf_bits_set(frame, i * 32, 32, blks[i]);
+    }
+    return true;
+}
 
-    uint32_t hi, mid, bot;
-    hidprox_raw_data(&card, &hi, &mid, &bot);
-    int k = 0;
-    for (int i = 0; i < HIDPROX_RAW_SIZE; i++) {
-        bool bit = false;
-        if (i < 32) {
-            bit = (hi >> (31 - i)) & 1;
-        } else if (i < 64) {
-            bit = (mid >> (63 - i)) & 1;
-        } else {
-            bit = (bot >> (95 - i)) & 1;
+static bool hidprox_decode(const uint8_t *frame, uint8_t *data) {
+    if (frame[0] != HIDPROX_SOF) {
+        return false;
+    }
+    hidprox_codec d = {0};
+    for (uint8_t i = 0; i < HIDPROX_RAW_BITS; i++) {
+        const bool bit = lf_bit_get(frame, 8 + i * 2);
+        if (lf_bit_get(frame, 9 + i * 2) == bit) {
+            return false;
         }
-        if (!bit) {
-            for (int j = 0; j < LF_FSK2a_PWM_HI_FREQ_LOOP; j++) {
-                m_hidprox_pwm_seq_vals[k].channel_0 = LF_FSK2a_PWM_HI_FREQ_TOP_VALUE / 2;
-                m_hidprox_pwm_seq_vals[k].counter_top = LF_FSK2a_PWM_HI_FREQ_TOP_VALUE;
-                k++;
-            }
-        } else {
-            for (int j = 0; j < LF_FSK2a_PWM_LO_FREQ_LOOP; j++) {
-                m_hidprox_pwm_seq_vals[k].channel_0 = LF_FSK2a_PWM_LO_FREQ_TOP_VALUE / 2;
-                m_hidprox_pwm_seq_vals[k].counter_top = LF_FSK2a_PWM_LO_FREQ_TOP_VALUE;
-                k++;
-            }
+        d.raw = d.raw << 1 | bit;
+    }
+    // pack() returns 0 for an invalid card, so slot data can't hold a card of zeros
+    if (d.raw == 0) {
+        return false;
+    }
+    // Some formats don't check every bit, and their fields can't hold the bits that they skip. Take the first format
+    // that gives the same card back. If none does, a slot can't play this card, and it is refused.
+    const uint8_t length = hidprox_codec_get_length(&d);
+    for (uint8_t format = H10301; format <= ACTPHID; format++) {
+        d.card = unpack(format, length, 0, d.raw);
+        if (d.card == NULL) {
+            continue;
+        }
+        const bool same = pack(d.card) == d.raw;
+        if (same) {
+            memcpy(data, hidprox_get_data(&d), HIDPROX_DATA_SIZE);
+        }
+        free(d.card);
+        if (same) {
+            return true;
         }
     }
-    m_hidprox_pwm_seq.length = k * 4;
-    return &m_hidprox_pwm_seq;
+    return false;
+}
+
+// Format H10301, facility code 100, card number 20805
+static const uint8_t hidprox_factory_data[HIDPROX_DATA_SIZE] = {
+    0x01, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x51, 0x45, 0x00, 0x00, 0x00,
 };
 
 const protocol hidprox = {
@@ -232,7 +233,18 @@ const protocol hidprox = {
     .alloc = (codec_alloc)hidprox_codec_alloc,
     .free = (codec_free)hidprox_codec_free,
     .get_data = (codec_get_data)hidprox_get_data,
-    .modulator = (modulator)hidprox_modulator,
+    .mod =
+    {
+        .modulation = LF_MODULATION_FSK,
+        .bit_cycles = 50,
+        .sub_div_0 = 8,
+        .sub_div_1 = 10,
+        .flags = LF_MODF_FSK_EDGE_SET(LF_FSK_FIXED),
+        .frame_bits = HIDPROX_RAW_SIZE,
+    },
+    .encode = hidprox_encode,
+    .decode = hidprox_decode,
+    .factory_data = hidprox_factory_data,
     .decoder =
     {
         .start = (decoder_start)hidprox_decoder_start,
