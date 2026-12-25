@@ -216,20 +216,6 @@ static void lf_emulation_resume(bool was_emulating) {
     started_clk = m_pwm_clk;
 }
 
-// The types with a modulator of their own all play one frame of 128 ms here, at 125 kHz
-static void *old_alloc(void) { return NULL; }
-static void old_free(void *codec) { (void)codec; }
-static nrf_pwm_sequence_t *old_modulator(void *codec, uint8_t *data) {
-    (void)codec;
-    (void)data;
-    static nrf_pwm_values_wave_form_t v = {.counter_top = 16000};
-    static nrf_pwm_sequence_t seq = {.values.p_wave_form = &v, .length = 4};
-    return &seq;
-}
-#define OLD_TYPE {.alloc = old_alloc, .free = old_free, .modulator = old_modulator}
-const protocol viking = OLD_TYPE, pac = OLD_TYPE;
-const protocol jablotron = OLD_TYPE, idteck = OLD_TYPE, pyramid = OLD_TYPE, indala = OLD_TYPE;
-
 // Type 105 is a thin codec, and its air format changes from case to case
 static lf_modulation_t mod;
 static bool describe(const uint8_t *data, lf_modulation_t *m) {
@@ -267,11 +253,12 @@ int main(void) {
     load(THIN_TYPE, NRF_PWM_CLK_125kHz, 31);
     mod.flags = LF_MODF_CARRIER_134;
     load(THIN_TYPE, NRF_PWM_CLK_16MHz, 33);
-    // A type with its own modulator doesn't keep the clock of the slot before it
-    load(TAG_TYPE_VIKING, NRF_PWM_CLK_125kHz, 4);
     mod = psk;
     load(THIN_TYPE, NRF_PWM_CLK_1MHz, 31);
-    load(TAG_TYPE_VIKING, NRF_PWM_CLK_125kHz, 4);
+    // A type doesn't keep the clock of the slot before it
+    mod = ask;
+    load(THIN_TYPE, NRF_PWM_CLK_125kHz, 31);
+    mod = psk;
     mod.flags = LF_MODF_CARRIER_134;
     load(THIN_TYPE, NRF_PWM_CLK_16MHz, 33);
     return 0;
