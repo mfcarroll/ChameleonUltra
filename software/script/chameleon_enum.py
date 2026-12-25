@@ -341,6 +341,8 @@ class TagSpecificType(enum.IntEnum):
     # gallagher
     # PAC/Stanley
     PAC = 150
+    # InstaFob
+    InstaFob = 140
     # Presco
     # Visa2000
     Viking = 170
@@ -440,6 +442,8 @@ class TagSpecificType(enum.IntEnum):
             return "HIDProx"
         elif self == TagSpecificType.ioProx:
             return "ioProx"
+        elif self == TagSpecificType.InstaFob:
+            return "InstaFob"
         elif self == TagSpecificType.Paradox:
             return "Paradox"
         elif self == TagSpecificType.Pyramid:
