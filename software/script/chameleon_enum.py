@@ -341,6 +341,8 @@ class TagSpecificType(enum.IntEnum):
     Securakey = 110
     # gallagher
     Gallagher = 120
+    # G-Prox II, also sold as Guardall
+    GProxII = 130
     # PAC/Stanley
     PAC = 150
     # Presco
@@ -456,6 +458,8 @@ class TagSpecificType(enum.IntEnum):
             return "Viking"
         elif self == TagSpecificType.Jablotron:
             return "Jablotron"
+        elif self == TagSpecificType.GProxII:
+            return "G-Prox II"
         elif self == TagSpecificType.LF_RAW:
             return "Raw LF"
         elif self == TagSpecificType.IDTECK:
