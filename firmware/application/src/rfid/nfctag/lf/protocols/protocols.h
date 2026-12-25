@@ -58,6 +58,9 @@ typedef struct {
     const uint8_t *factory_data;  // data_size bytes for a new slot
     uint32_t t55xx_block0;        // 0: derived from `mod`. Never includes the password bit
     uint8_t emu_flags;            // LF_EMU_*
+    // The shared readers report a card after three equal frames instead of two. Set it if the type's checks can miss one
+    // or two wrong bits: a noise spike can cause the same error in two frames.
+    bool three_frames;
 } protocol;
 
 // The thin codec in lf_protocol_list.h with this type, or NULL

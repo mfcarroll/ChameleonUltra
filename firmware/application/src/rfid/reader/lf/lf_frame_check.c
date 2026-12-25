@@ -118,9 +118,17 @@ bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *
     // which comes again after two EM410x repeats, never after one. So accept two frames in a row, or more frames whose
     // distances have no common divisor.
     for (uint8_t i = 0; i < LF_FRAME_STREAMS; i++) {
-        if (repeats_between(c, &c->stream[i], card) == 1) {
-            memcpy(data, card, c->p->data_size);
-            return true;
+        lf_frame_stream_t *first = &c->stream[i];
+        if (repeats_between(c, first, card) == 1) {
+            if (!c->p->three_frames || first->confirmed) {
+                memcpy(data, card, c->p->data_size);
+                return true;
+            }
+            // A common divisor of 1 lets the third frame come any whole number of repeats later
+            first->confirmed = true;
+            first->candidate_repeats = 1;
+            first->candidate_cycles = c->cycles;
+            return false;
         }
     }
     // Keep an older candidate that is another card for a while. Bits that decode to a second card in every frame would
@@ -133,6 +141,7 @@ bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *
         memcpy(s->candidate, card, c->p->data_size);
         s->candidate_cycles = c->cycles;
         s->has_candidate = true;
+        s->confirmed = false;
     }
     return false;
 }

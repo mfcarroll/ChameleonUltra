@@ -383,6 +383,21 @@ int main(void) {
     // The second good frame is
     lf_frame_check_start(&c, &p);
     assert(!feed_frame(&c, good, data) && feed_frame(&c, good, data) == 64 && memcmp(data, good, 8) == 0);
+    // A type with three_frames needs a third
+    protocol weak = p;
+    weak.three_frames = true;
+    lf_frame_check_start(&c, &weak);
+    assert(!feed_frame(&c, good, data) && !feed_frame(&c, good, data) && feed_frame(&c, good, data) == 64);
+    lf_frame_check_start(&c, &weak);
+    assert(!feed_frame(&c, good, data) && !feed_frame(&c, good, data));
+    assert(!feed_frame(&c, bad, data) && !feed_frame(&c, empty, data) && feed_frame(&c, good, data) == 64);
+    // Two equal wrong frames only delay the right card
+    lf_frame_check_start(&c, &weak);
+    assert(!feed_frame(&c, bad, data) && !feed_frame(&c, bad, data));
+    for (uint8_t i = 0; i < 5; i++) {
+        assert(!feed_frame(&c, good, data));
+    }
+    assert(feed_frame(&c, good, data) == 64 && memcmp(data, good, 8) == 0);
     // After a wrong one, it takes one more, right behind it or an odd number of repeats later
     lf_frame_check_start(&c, &p);
     assert(!feed_frame(&c, good, data) && !feed_frame(&c, bad, data));

@@ -16,6 +16,7 @@ typedef struct {
     uint8_t bits[LF_FRAME_MAX_BYTES];  // the newest frame_bits bits, packed like a frame
     uint16_t count;                    // valid bits, up to frame_bits
     bool has_candidate;
+    bool confirmed;                    // a second frame matched. Stays false for types without three_frames
     uint16_t candidate_repeats;               // greatest common divisor of the repeats between frames. 0 for one frame
     uint32_t candidate_cycles;                // lf_frame_check_t.cycles when the candidate was last decoded
     uint8_t candidate[LF_PROTOCOL_DATA_MAX];  // a card that one frame decoded to
@@ -37,6 +38,7 @@ void lf_frame_check_break(lf_frame_check_t *c, uint8_t stream);
 // bytes to data. Two frames in a row are enough. Frames with gaps between them count only if their distances, in repeats
 // of the frame, have no common divisor. A card that decodes in exactly every second frame is therefore never reported.
 // Types of more than half LF_FRAME_MAX_BITS bits need two frames at any whole number of repeats.
+// A type with three_frames needs one more equal frame after that, any whole number of repeats later.
 bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *data);
 
 // How long to look for a card of this type, in ms. At least min_ms.
