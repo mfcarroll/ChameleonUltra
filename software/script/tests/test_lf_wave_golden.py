@@ -50,6 +50,7 @@ SOURCES = (
     "utils/circular_buffer.c",
     "utils/diphase.c",
     "utils/fskdemod.c",
+    "utils/lf_wave.c",
     "utils/manchester.c",
     "utils/psk1.c",
 )

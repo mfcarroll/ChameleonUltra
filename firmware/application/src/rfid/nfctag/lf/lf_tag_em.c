@@ -43,8 +43,6 @@ static tag_specific_type_t m_tag_type = TAG_TYPE_UNDEFINED;
 // The pwm to broadcast modulated card id
 const nrfx_pwm_t m_broadcast = NRFX_PWM_INSTANCE(0);
 const nrf_pwm_sequence_t *m_pwm_seq = NULL;
-// The PWM base clock currently in use
-static nrf_pwm_clk_t m_pwm_clk = NRF_PWM_CLK_125kHz;
 
 // pwm_handler() checks the field between bursts. Each check pauses the signal and restarts the frame.
 // Bursts last about 500 ms. That keeps the pauses rare, and the device still notices a reader leave within 500 ms.
@@ -165,7 +163,6 @@ static void pwm_init(void) {
     // subcarrier period, so pwm_init uses 1MHz base with counter_top=16.
     // See tag_base_type.h IS_PSK1_TYPE for the list of qualifying types.
     cfg.base_clock = pwm_clk_for_type(m_tag_type);
-    m_pwm_clk = cfg.base_clock;
     cfg.count_mode = NRF_PWM_MODE_UP;
     cfg.load_mode = NRF_PWM_LOAD_WAVE_FORM;
     cfg.step_mode = NRF_PWM_STEP_AUTO;
@@ -444,15 +441,17 @@ static void update_frames_per_burst(void) {
  * @param buffer   Data buffer
  */
 int lf_tag_data_loadcb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
-    int ret = lf_tag_data_load(type, buffer);
+    // The load rewrites the entries that the PWM plays from, so stop it first. pwm_init() then picks the base clock for
+    // the new type. A reader whose field is already on doesn't raise another field-detect interrupt, so
+    // lf_emulation_resume() also starts emulation if it wasn't running.
+    const bool sensing = m_lf_sense_state == LF_SENSE_STATE_ENABLE;
+    const bool was_emulating = sensing && lf_emulation_stop();
+    const int ret = lf_tag_data_load(type, buffer);
     if (ret > 0) {
         update_frames_per_burst();
     }
-    // pwm_init() picks the base clock from the tag type, but only runs when sense is enabled. Restart emulation as
-    // well if it isn't running: a reader whose field is already on doesn't raise another field-detect interrupt.
-    if (ret > 0 && m_lf_sense_state == LF_SENSE_STATE_ENABLE &&
-            (pwm_clk_for_type(m_tag_type) != m_pwm_clk || !m_is_lf_emulating)) {
-        lf_emulation_resume(lf_emulation_stop());
+    if (sensing) {
+        lf_emulation_resume(was_emulating);
     }
     return ret;
 }
