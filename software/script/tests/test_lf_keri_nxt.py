@@ -165,7 +165,7 @@ class TestKeriNxt(unittest.TestCase):
         self.assertEqual(209, keri_nxt.PROTOCOL.tag_type)
 
     def test_client_refuses(self):
-        for frame in ("00" * 16, "00010101" + "00" * 12, "0001010101"):
+        for frame in ("00" * 16, "0001010101", *INVALID_FRAMES):
             with self.assertRaises(ValueError):
                 keri_nxt.from_frame(bytes.fromhex(frame))
         with self.assertRaises(ValueError):
@@ -184,6 +184,7 @@ class TestKeriNxt(unittest.TestCase):
             ("--raw", "0001"),
             ("--raw", "zz"),
             ("--raw", "11" * 16),
+            ("--raw", INVALID_FRAMES[1]),
         ):
             with self.subTest(argv=argv), self.assertRaises(ArgsParserError):
                 self.card_from(*argv)
@@ -193,6 +194,11 @@ class TestKeriNxt(unittest.TestCase):
         self.assertEqual(
             [("Raw", VECTORS[0].upper())], keri_nxt.PROTOCOL.describe_card(card)
         )
+
+    def test_cli_refuses_to_show_invalid_data(self):
+        for data in INVALID_DATA:
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                keri_nxt.PROTOCOL.describe_card(bytes.fromhex(data))
 
 
 if __name__ == "__main__":
