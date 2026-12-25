@@ -49,6 +49,8 @@ class Indala224(LFProtocol):
         return None if args.raw is None else from_raw(args.raw)
 
     def describe_card(self, card_data: bytes) -> list[tuple[str, str]]:
+        if len(card_data) != FRAME_BYTES:
+            raise ValueError(f"The card must have {FRAME_BYTES} bytes")
         check_frame(int.from_bytes(card_data, "big"))
         return [("Raw", card_data.hex().upper())]
 

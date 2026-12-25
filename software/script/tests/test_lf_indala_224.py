@@ -197,13 +197,15 @@ class TestIndala224(unittest.TestCase):
             "00" + DEFAULT_CARD[2:],
             "C0" + DEFAULT_CARD[2:],
             "80000004" + DEFAULT_CARD[8:],
+            # Not the start that Proxmark prints: bit 32 is 0
+            "A0000000" + "0" + DEFAULT_CARD[9:],
             frame(0b1111111),
         ):
             with self.assertRaises(ArgsParserError, msg=raw):
                 self.card("--raw", raw)
 
     def test_client_invalid_slot_data(self):
-        for data in ("00" + DEFAULT_CARD[2:], ""):
+        for data in ("00" + DEFAULT_CARD[2:], "", "00" + DEFAULT_CARD):
             with self.assertRaises(ValueError, msg=data):
                 indala_224.PROTOCOL.describe_card(bytes.fromhex(data))
 
