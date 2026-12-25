@@ -199,6 +199,8 @@ class TestIct(unittest.TestCase):
         ):
             with self.subTest(argv=argv), self.assertRaises(ArgsParserError):
                 self.card_from(*argv)
+        with self.assertRaisesRegex(ArgsParserError, "--raw must be exactly 56 hex"):
+            self.card_from("--raw", FRAME_24X + "0")
 
     def test_cli_shows_card(self):
         fields = dict(ict.PROTOCOL.describe_card(bytes.fromhex(FRAME_GT081)))
