@@ -368,6 +368,7 @@ class TagSpecificType(enum.IntEnum):
     Paradox = 203
     AWID = 205
     WatchNET = 207
+    ICT = 208
     KeriNXT = 209
     FDXA = 210
 
@@ -469,6 +470,8 @@ class TagSpecificType(enum.IntEnum):
             return "AWID"
         elif self == TagSpecificType.WatchNET:
             return "WatchNET"
+        elif self == TagSpecificType.ICT:
+            return "ICT"
         elif self == TagSpecificType.KeriNXT:
             return "Keri NXT"
         elif self == TagSpecificType.FDXA:
