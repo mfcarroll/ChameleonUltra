@@ -202,7 +202,7 @@ class TestIdentify(unittest.TestCase):
             lf_raw.record_from_t55xx([0x00148080, *words, first, second ^ 0xFF])
         )
         self.assertEqual([{}] * len(records), identify(records))
-        # Nine different bits can't be noise
+        # Nine different bits are over the limit
         electra = lf_raw.record_from_t55xx(
             [0x00148080, *words, first ^ 0x100, second ^ 0xFF]
         )
