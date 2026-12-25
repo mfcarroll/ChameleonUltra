@@ -568,6 +568,8 @@ static uint32_t bits_after(size_t coding, uint8_t half_bits, uint8_t i) {
     uint8_t data[LF_PROTOCOL_DATA_MAX];
     assert(lf_ask_demod_start(&d, &p));
     assert(!lf_ask_demod_feed(&d, half_bits * 16, data));
+    // The reader uses an interval once it has the next one
+    assert(!lf_ask_demod_feed(&d, UINT16_MAX, data));
     const lf_frame_stream_t *s = &d.check.stream[i];
     return (1u << s->count) | (lf_bits_get(s->bits, 32, 32) & ((1u << s->count) - 1));
 }
@@ -584,6 +586,118 @@ int main(void) {
             assert(bits_after(2, h, i) == terminator[h][i]);
             assert(bits_after(3, h, i) == biphase[h][i]);
             assert(bits_after(4, h, i) == inverted[h][i]);
+        }
+    }
+
+    // A noise spike splits an interval of 3 half bits. The short part joins the interval that it came from.
+    static const uint16_t splits[][4] = {{64, 20, 76, 128}, {64, 76, 20, 128}, {64, 46, 50, 128}, {64, 30, 30, 36}};
+    const protocol p = ask_type(0, 64, 64);
+    uint8_t data[LF_PROTOCOL_DATA_MAX];
+    lf_ask_demod_t d;
+    for (size_t i = 0; i < COUNT(splits); i++) {
+        assert(lf_ask_demod_start(&d, &p));
+        for (size_t j = 0; j < 4; j++) {
+            assert(!lf_ask_demod_feed(&d, splits[i][j], data));
+        }
+        assert(!lf_ask_demod_feed(&d, 128, data));
+        // 64 and 96 cycles from a bit boundary are the bits 1, 1 and 0
+        assert(lf_bits_get(d.check.stream[0].bits, 64 - d.check.stream[0].count, 3) == 6);
+    }
+
+    // A card at RF/16 makes short intervals all the time. Joined, they would look like bits at RF/64.
+    assert(lf_ask_demod_start(&d, &p));
+    for (uint16_t i = 0; i < 1000; i++) {
+        assert(!lf_ask_demod_feed(&d, 16, data));
+    }
+    assert(d.check.stream[0].count < 8 && d.check.stream[1].count < 8);
+    return 0;
+}
+"""
+)
+
+SPIKES = (
+    ASK
+    + r"""
+// Proxmark3's biphase simulation, from biphaseSimBit() and CmdASKsimTAG() in its armsrc/lfops.c. It plays the frame a
+// second time if the first one ends at the other level.
+static air_t pm3_biphase(const protocol *p, const uint8_t *card) {
+    const uint32_t clock = p->mod.bit_cycles;
+    const uint8_t invert = p->mod.flags & LF_MODF_INVERT ? 1 : 0;
+    uint8_t frame[LF_FRAME_MAX_BYTES] = {0};
+    assert(p->encode(card, frame));
+    air_t air = {malloc(2u * p->mod.frame_bits * clock), 0};
+    uint8_t phase = 0;
+    do {
+        for (uint16_t i = 0; i < p->mod.frame_bits; i++) {
+            const uint8_t bit = lf_bit_get(frame, i) ^ invert;
+            memset(air.level + air.cycles, phase, clock / 2);
+            memset(air.level + air.cycles + clock / 2, bit ^ phase, clock / 2);
+            phase ^= !bit;
+            air.cycles += clock;
+        }
+    } while (phase && air.cycles == p->mod.frame_bits * clock);
+    return air;
+}
+
+// An Ultra's comparator adds an edge about every 5400 carrier cycles, and sometimes two or three in a row
+static uint32_t next_spike(uint32_t *in_a_row) {
+    if (*in_a_row < 2 && random_below(3) == 0) {
+        (*in_a_row)++;
+        return 50 + random_below(80);
+    }
+    *in_a_row = 0;
+    return 4800 + random_below(1200);
+}
+
+static uint32_t read_with_spikes(const protocol *p, const air_t *air, uint8_t *data) {
+    lf_ask_demod_t demod;
+    assert(lf_ask_demod_start(&demod, p));
+    const uint32_t start = random_below(air->cycles);
+    uint32_t in_a_row = 0;
+    uint32_t spike = 1 + random_below(5400);
+    uint32_t last = 0;
+    for (uint32_t t = 1; t < read_cycles(p); t++) {
+        bool edge = air->level[(start + t) % air->cycles] && !air->level[(start + t - 1) % air->cycles];
+        if (t == spike) {
+            edge = true;
+            spike += next_spike(&in_a_row);
+        }
+        if (edge) {
+            if (lf_ask_demod_feed(&demod, (uint16_t)(t - last), data)) {
+                return t;
+            }
+            last = t;
+        }
+    }
+    return 0;
+}
+
+int main(void) {
+    static const uint8_t spike_rates[] = {32, 64};
+    static const uint16_t lengths[] = {64, 96, 128};
+    for (size_t coding = 0; coding < COUNT(codings); coding++) {
+        for (size_t r = 0; r < COUNT(spike_rates); r++) {
+            for (size_t l = 0; l < COUNT(lengths); l++) {
+                const protocol p = ask_type(coding, spike_rates[r], lengths[l]);
+                uint32_t right = 0;
+                for (uint32_t i = 0; i < 200; i++) {
+                    uint8_t card[CARD_DATA_MAX];
+                    uint8_t data[LF_PROTOCOL_DATA_MAX];
+                    random_card(card, p.data_size);
+                    const air_t air = p.mod.coding == LF_ASK_BIPHASE ? pm3_biphase(&p, card) : air_from_card(&p, card);
+                    if (read_with_spikes(&p, &air, data)) {
+                        assert(memcmp(data, card, p.data_size) == 0);
+                        right++;
+                    }
+                    free(air.level);
+                }
+                printf("spikes: coding %u flags %u RF/%u %u bits: %u of 200 read\n", p.mod.coding, p.mod.flags,
+                       p.mod.bit_cycles, p.mod.frame_bits, right);
+                if (right < 190) {
+                    fprintf(stderr, "only %u of 200 read\n", right);
+                    return 1;
+                }
+            }
         }
     }
     return 0;
@@ -616,6 +730,9 @@ class TestLfAskReader(unittest.TestCase):
 
     def test_edge_tables(self):
         run(EDGES)
+
+    def test_reads_with_noise_spikes(self):
+        print(run(SPIKES), end="")
 
     def test_read_loop(self):
         compile_and_run(
