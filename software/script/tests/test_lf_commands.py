@@ -313,6 +313,9 @@ typedef struct {
 } tag_data_buffer_t;
 typedef int (*tag_datas_savecb_t)(tag_specific_type_t type, tag_data_buffer_t *buffer);
 typedef struct {
+    void *cb_reset;
+} nfc_tag_14a_handler_t;
+typedef struct {
     uint16_t id;
     uint16_t key;
 } fds_slot_record_map_t;
@@ -328,8 +331,11 @@ static int writes;
 #define CARD_SIZE 8
 static int loaded_size;  // what the save callback returns: 0 unless the type's data is loaded
 
-static tag_data_buffer_t *get_buffer_by_tag_type(tag_specific_type_t type) { (void)type; return &slot_buffer; }
+static tag_data_buffer_t *get_buffer_by_tag_type(tag_specific_type_t type) {
+    return type == TAG_TYPE_EM410X ? &slot_buffer : NULL;
+}
 static tag_sense_type_t get_sense_type_from_tag_type(tag_specific_type_t type) { (void)type; return TAG_SENSE_LF; }
+static void nfc_tag_14a_set_handler(nfc_tag_14a_handler_t *handler) { (void)handler; assert(false); }
 static void get_fds_map_by_slot_sense_type_for_dump(uint8_t slot, tag_sense_type_t sense, fds_slot_record_map_t *map) {
     (void)slot;
     (void)sense;
@@ -385,12 +391,16 @@ int main(void) {
         memset(slot_data, 0x11, sizeof(slot_data));  // another slot's card
         loads = clears = 0;
         record_length = cases[c].record;
-        load_data_by_tag_type(0, TAG_TYPE_EM410X);
+        load_data_by_tag_type(0, TAG_SENSE_LF, TAG_TYPE_EM410X);
         for (uint16_t i = 0; i < sizeof(slot_data); i++) {
             assert(slot_data[i] == (i < cases[c].expected ? 0x22 : 0x00));
         }
         assert(loads == (cases[c].expected != 0) && clears == (cases[c].expected == 0));
     }
+    // A type that another firmware saved
+    clears = 0;
+    load_data_by_tag_type(0, TAG_SENSE_LF, (tag_specific_type_t)399);
+    assert(clears == 1);
     return 0;
 }
 """
@@ -401,7 +411,7 @@ int main(void) {
     for (int refuse = 0; refuse < 2; refuse++) {
         refused = false;
         record_length = CARD_SIZE;
-        load_data_by_tag_type(0, TAG_TYPE_EM410X);
+        load_data_by_tag_type(0, TAG_SENSE_LF, TAG_TYPE_EM410X);
         uint8_t card[CARD_SIZE];
         memcpy(card, slot_data, sizeof(card));
         writes = 0;
@@ -410,7 +420,7 @@ int main(void) {
 
         refused = refuse;
         record_length = refuse ? CARD_SIZE : 0;
-        load_data_by_tag_type(1, TAG_TYPE_EM410X);
+        load_data_by_tag_type(1, TAG_SENSE_LF, TAG_TYPE_EM410X);
         save_data_by_tag_type(1, TAG_TYPE_EM410X);
         assert(writes == 0);  // nothing was set in this slot
 
@@ -497,7 +507,7 @@ class TestLfCommands(unittest.TestCase):
     def test_load_leaves_no_other_card_in_the_buffer(self):
         load = source_text(
             "rfid/nfctag/tag_emulation.c",
-            "static void load_data_by_tag_type(",
+            "static void clear_emulated_card(",
             "/**\n * Save data according to the type",
         )
         # The fakes for the save aren't used here
@@ -510,7 +520,7 @@ class TestLfCommands(unittest.TestCase):
     def test_card_set_after_a_failed_load_is_saved(self):
         load_and_save = source_text(
             "rfid/nfctag/tag_emulation.c",
-            "static void load_data_by_tag_type(",
+            "static void clear_emulated_card(",
             "/**\n * Delete data according to the type",
         )
         compile_and_run(

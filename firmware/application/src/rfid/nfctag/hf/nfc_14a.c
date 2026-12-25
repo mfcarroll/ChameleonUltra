@@ -366,6 +366,11 @@ void nfc_tag_14a_data_process(uint8_t *p_data) {
         return;
     }
 
+    // With no card loaded, the states after IDLE would read through a NULL auto_coll_res
+    if (auto_coll_res == NULL) {
+        m_tag_state_14a = NFC_TAG_STATE_14A_IDLE;
+    }
+
     /* Sniff hook — fire before any tag response logic */
     if (m_sniff_cb != NULL) {
         m_sniff_cb(p_data, szDataBits);
