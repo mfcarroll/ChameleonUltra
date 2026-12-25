@@ -16,12 +16,15 @@
 
 // The preamble is the only fixed part, and there is no known checksum. A reader has to compare two frames.
 static bool indala_224_valid(const uint8_t *frame) {
+    // The reader calls this for every bit it receives, so look at the preamble before counting
+    if (lf_bits_get(frame, 0, INDALA_224_PREAMBLE_BITS) != 1u << (INDALA_224_PREAMBLE_BITS - 1)) {
+        return false;
+    }
     uint8_t ones = 0;
     for (uint8_t i = 0; i < INDALA_224_BITS; i++) {
         ones += lf_bit_get(frame, i);
     }
-    return lf_bits_get(frame, 0, INDALA_224_PREAMBLE_BITS) == 1u << (INDALA_224_PREAMBLE_BITS - 1) &&
-           ones >= INDALA_224_MIN_ONES;
+    return ones >= INDALA_224_MIN_ONES;
 }
 
 static bool indala_224_encode(const uint8_t *data, uint8_t *frame) {
