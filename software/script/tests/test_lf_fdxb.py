@@ -234,10 +234,9 @@ class TestFDXB(unittest.TestCase):
             self.card(*card, "--extended", "a50f3C"), fdxb.pack(999, 1337, 1, 0xA50F3C)
         )
         raw = "9CA00000039F0001CB78000000"
-        # As Proxmark prints it
-        self.assertEqual(
-            self.card("--raw", bytes.fromhex(raw).hex(" ")), fdxb.pack(999, 1337)
-        )
+        # As Proxmark prints it, split the way the CLI does
+        spaced = f"--raw {bytes.fromhex(raw).hex(' ')}"
+        self.assertEqual(self.card(*spaced.split()), fdxb.pack(999, 1337))
         with self.assertRaisesRegex(ArgsParserError, "reverse order"):
             self.card("--raw", FACTORY)
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):

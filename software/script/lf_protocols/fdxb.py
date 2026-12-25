@@ -84,8 +84,8 @@ def crc_ok(card_data: bytes) -> bool:
 
 
 def from_raw(raw: str) -> bytes:
-    """Return the slot data of the bytes that Proxmark prints as "Raw", with or without its spaces"""
-    sent = parse_hex("".join(raw.split()), "--raw", DATA_SIZE)
+    """Return the slot data of the bytes that Proxmark prints as "Raw"."""
+    sent = parse_hex(raw, "--raw", DATA_SIZE)
     card_data = reverse_bits(sent)
     if crc_ok(card_data):
         return card_data
@@ -122,6 +122,7 @@ class FDXB(LFProtocol):
         )
         parser.add_argument(
             "--raw",
+            nargs="+",
             metavar="<hex>",
             help='The 13 bytes that Proxmark prints as "Raw", instead of the other options',
         )
@@ -131,7 +132,8 @@ class FDXB(LFProtocol):
         if args.raw is not None:
             if fields != (None,) * 4:
                 raise ArgsParserError("Give either --raw, or --country and --national")
-            return from_raw(args.raw)
+            # The CLI splits a command at every space, also inside quotes
+            return from_raw("".join(args.raw))
         if fields == (None,) * 4:
             return None
         if args.country is None or args.national is None:
