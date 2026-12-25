@@ -339,6 +339,7 @@ class TagSpecificType(enum.IntEnum):
     # FDX-B
     # securakey
     # gallagher
+    Gallagher = 120
     # PAC/Stanley
     PAC = 150
     # Presco
@@ -444,6 +445,8 @@ class TagSpecificType(enum.IntEnum):
             return "Paradox"
         elif self == TagSpecificType.Pyramid:
             return "Farpointe/Pyramid"
+        elif self == TagSpecificType.Gallagher:
+            return "Gallagher"
         elif self == TagSpecificType.PAC:
             return "PAC/Stanley"
         elif self == TagSpecificType.Viking:
