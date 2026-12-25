@@ -89,6 +89,11 @@ static void burst_end(void) {
 """
 
 SCRIPTED = r"""
+#if defined(PROJECT_CHAMELEON_LITE)
+#define DRIVES false
+#else
+#define DRIVES true
+#endif
 static int checks;
 static const lf_modulation_t ASK = {.modulation = LF_MODULATION_ASK};
 static const lf_modulation_t FSK = {.modulation = LF_MODULATION_FSK};
@@ -152,7 +157,7 @@ int main(void) {
         assert(s.mode == (trimmed ? LF_EMU_MODE_TRIM : LF_EMU_MODE_STOCK));
     }
     for (uint8_t mode = 0; mode <= 5; mode++) {
-        assert(lf_emu_mode_supported(mode) == (mode <= LF_EMU_MODE_TRIM));
+        assert(lf_emu_mode_supported(mode) == (mode <= (DRIVES ? LF_EMU_MODE_DRIVE : LF_EMU_MODE_TRIM)));
     }
 
     // Stock never measures. Neither do a type without a description and a 134.2 kHz card, whatever the mode.
@@ -330,6 +335,73 @@ int main(void) {
     lf_emu_trim_on_field_lost();
     assert(learned(&ppm) && ppm == -19);
 
+    // The drive. Only an FSK card has it, and only from the first measurement of a field that gives the reader.
+    for (size_t k = 0; DRIVES && k < 3; k++) {
+        reset(LF_EMU_MODE_DRIVE, false, 0, kinds[k]);
+        lf_emu_trim_status(&s);
+        assert(trimmed && s.mode == (kinds[k] == &FSK ? LF_EMU_MODE_DRIVE : LF_EMU_MODE_TRIM));
+        assert(!lf_emu_trim_drives());
+        field_on();
+        assert(lf_emu_trim_drives() == (kinds[k] == &FSK) && lf_emu_trim_phased() == (kinds[k] == &PSK));
+    }
+    // The type's flag does the same for a slot in the default mode. A Lite ignores it.
+    reset(LF_EMU_MODE_DEFAULT, false, 0, &FSK);
+    load(LF_EMU_DRIVE, &FSK);
+    lf_emu_trim_status(&s);
+    assert(trimmed == DRIVES && s.mode == (DRIVES ? LF_EMU_MODE_DRIVE : LF_EMU_MODE_STOCK));
+    reset(LF_EMU_MODE_STOCK, false, 0, &FSK);
+    load(LF_EMU_DRIVE, &FSK);
+    assert(!trimmed && !lf_emu_trim_drives());
+    if (DRIVES) {
+        // Two looks, 0.5 s apart. After that, only the short check at a field's start.
+        reset(LF_EMU_MODE_DRIVE, false, 0, &FSK);
+        field(-72, 20000);
+        assert(looks == 2 && checks == 0);
+        crests = 0;
+        reader = -72;
+        field_on();
+        assert(lf_emu_trim_drives() && playing == -720 && looks == 2 && checks == 1);
+        assert(lf_emu_trim_on_burst(&offset) && offset == 64 && crests == 1);
+        for (int i = 0; i < 40; i++) {
+            assert(!lf_emu_trim_burst_passed());
+        }
+        // A reader known from flash gets one look of the same field after 0.5 s
+        reset(LF_EMU_MODE_DRIVE, true, 36, &FSK);
+        reader = 40;
+        field_on();
+        assert(lf_emu_trim_drives() && playing == 360 && looks == 0 && checks == 1);
+        assert(lf_emu_trim_burst_passed());
+        burst_end();
+        assert(looks == 1 && playing != 360 && !lf_emu_trim_burst_passed());
+        // Another reader takes a look before its first frame, and one more 0.5 s later
+        reader = 2036;
+        field_on();
+        assert(looks == 2 && playing == 20360 && lf_emu_trim_drives() && lf_emu_trim_burst_passed());
+        // No answer, or no check: the learned trim, without the drive
+        reset(LF_EMU_MODE_DRIVE, true, 36, &FSK);
+        reader = 2036;
+        status = LF_CARRIER_NO_LINE;
+        field_on();
+        assert(playing == 360 && !lf_emu_trim_drives());
+        status = LF_CARRIER_OK;
+        burst_end();
+        assert(playing == 20360 && lf_emu_trim_drives());
+        // A refused look later in the field doesn't end the drive
+        status = LF_CARRIER_NO_LINE;
+        burst_end();
+        assert(lf_emu_trim_drives());
+        adc_free = false;
+        field_on();
+        assert(!lf_emu_trim_drives());
+        // Pulses of 80 ms: known after two
+        reset(LF_EMU_MODE_DRIVE, false, 0, &FSK);
+        for (int i = 0; i < 5; i++) {
+            field(20681.0 / 10, 80);
+            assert(looks == (i < 2 ? i + 1 : 2) && checks == (i < 2 ? 0 : i - 1));
+        }
+        assert(learned(&ppm) && ppm == 2068);
+    }
+
     // The limits of the range fit the record
     reset(LF_EMU_MODE_TRIM, false, 0, &PSK);
     field(-32000, 500);
@@ -412,16 +484,22 @@ int main(void) {
 
 
 class TestLfEmuTrim(unittest.TestCase):
-    def run_program(self, program):
+    def run_program(self, program, device="ULTRA"):
         return compile_and_run(
             PRELUDE + program,
             sources=("lf_emu_trim.c", "lf_emu_options.c"),
-            cflags=("-fsanitize=address,undefined", "-fno-sanitize-recover=all"),
+            cflags=(
+                f"-DPROJECT_CHAMELEON_{device}",
+                "-fsanitize=address,undefined",
+                "-fno-sanitize-recover=all",
+            ),
             headers=HEADERS,
         )
 
     def test_policy(self):
-        self.run_program(SCRIPTED)
+        for device in ("ULTRA", "LITE"):
+            with self.subTest(device=device):
+                self.run_program(SCRIPTED, device)
 
     def test_error_of_the_trim(self):
         table = self.run_program(NOISY)

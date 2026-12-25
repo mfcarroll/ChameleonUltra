@@ -35,15 +35,17 @@ static uint32_t played_ticks;
 static bool phased, started;
 static bool looping;  // the PWM starts over after `count` playbacks. The model plays them once.
 static uint32_t start_flags(void) {
-    return looping ? NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED
-                   : NRFX_PWM_FLAG_STOP | (phased ? NRFX_PWM_FLAG_START_VIA_TASK : 0);
+    return (looping ? NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED : NRFX_PWM_FLAG_STOP) |
+           (phased ? NRFX_PWM_FLAG_START_VIA_TASK : 0);
 }
 static bool lf_emu_trim_on_burst(uint8_t *offset) {
     *offset = 77;
     return phased;
 }
 static void lf_carrier_start_burst(uint32_t start_task, uint8_t offset, uint32_t frame_ticks, uint16_t frames) {
-    assert(phased && !started && start_task == 0x4001C008 && offset == 77 && frame_ticks * frames == played_ticks);
+    assert(phased && !started && start_task == 0x4001C008 && offset == 77);
+    // A loop's middle is 1 s after its start
+    assert(looping ? frames == 4 * 13 && frame_ticks * 2 == played_ticks : frame_ticks * frames == played_ticks);
     started = true;
 }
 
@@ -76,19 +78,20 @@ static uint32_t nrfx_pwm_simple_playback(const nrfx_pwm_t *pwm, const nrf_pwm_se
                                          uint32_t flags) {
     assert(pwm != NULL && flags == start_flags());
     play_loops(seq, seq, count / 2 + count % 2, count % 2);
-    return phased && !looping ? 0x4001C008 : 0;
+    return phased ? 0x4001C008 : 0;
 }
 static uint32_t nrfx_pwm_complex_playback(const nrfx_pwm_t *pwm, const nrf_pwm_sequence_t *seq0,
                                           const nrf_pwm_sequence_t *seq1, uint16_t count, uint32_t flags) {
     assert(pwm != NULL && flags == start_flags());
     play_loops(seq0, seq1, count, false);
-    return phased && !looping ? 0x4001C008 : 0;
+    return phased ? 0x4001C008 : 0;
 }
 
 static const nrfx_pwm_t m_broadcast = 0;
 static const nrf_pwm_sequence_t *m_pwm_seq;
 static uint16_t m_frames_per_burst;
 static uint32_t m_frame_ticks;
+#define LF_TAG_BURST_TARGET_MS 500
 """
 
 TEST = r"""
@@ -128,7 +131,10 @@ static void check(const uint8_t *frame) {
     }
     // Without bursts, each loop is two whole frames
     looping = true;
+    started = false;
+    m_frames_per_burst = 13;
     play_loop();
+    assert(started == phased);
     looping = false;
     assert(played_ticks == 2 * ticks && memcmp(played, expected, ticks) == 0 && memcmp(&played[ticks], expected, ticks) == 0);
     free(expected);
@@ -356,7 +362,7 @@ class TestBurst(unittest.TestCase):
         play_burst = source_text(
             "rfid/nfctag/lf/lf_tag_em.c",
             "static void play_burst(",
-            "// The field watch samples",
+            "// Whether the PWM plays on LF_ANT_DRIVER",
         )
         compile_and_run(
             PLAYER + play_burst + TEST,

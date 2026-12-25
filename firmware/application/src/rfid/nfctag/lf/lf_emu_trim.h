@@ -1,7 +1,8 @@
 #pragma once
 
-// Decides how a slot matches its waveform to the reader's carrier frequency (LF_EMU_MODE_TRIM). lf_tag_em.c plays the
-// card and calls the hooks below. The hooks measure the carrier, so they need the PWM stopped, as lf_carrier_look.h says.
+// Decides how a slot matches its waveform to the reader's carrier frequency (LF_EMU_MODE_TRIM), and when it drives the
+// antenna with it (LF_EMU_MODE_DRIVE). lf_tag_em.c plays the card and calls the hooks below. The hooks measure the
+// carrier, so they need the PWM stopped, as lf_carrier_look.h says.
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -13,7 +14,8 @@ typedef struct {
 } lf_emu_plan_t;
 
 typedef struct {
-    uint8_t mode;         // LF_EMU_MODE_STOCK or LF_EMU_MODE_TRIM: what the loaded card plays as
+    uint8_t mode;         // LF_EMU_MODE_STOCK, LF_EMU_MODE_TRIM or LF_EMU_MODE_DRIVE: what the loaded card plays as
+    bool drives;          // the current or last field got as far as driving the antenna
     int32_t trim_ppm10;   // the trim that plays now
     uint16_t fields;      // fields since the card was loaded
     uint16_t looks;       // long looks in them
@@ -32,9 +34,11 @@ bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t 
 bool lf_emu_trim_active(void);
 // Whether its bursts start at a phase of the carrier
 bool lf_emu_trim_phased(void);
+// Whether the player must drive the antenna. It can change after lf_emu_trim_on_field() and lf_emu_trim_on_burst_end().
+bool lf_emu_trim_drives(void);
 // Before a field's first burst. Returns true if the player must render *plan first.
 bool lf_emu_trim_on_field(lf_emu_plan_t *plan);
-// Before every burst, after the render. If it returns true, the player must start the burst with
+// Before every burst or loop, after the render. If it returns true, the player must start it with
 // lf_carrier_start_burst() and *offset.
 bool lf_emu_trim_on_burst(uint8_t *offset);
 // Between two bursts, once the field check has passed. Returns true if the player must render *plan first.

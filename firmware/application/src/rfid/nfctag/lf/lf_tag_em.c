@@ -74,15 +74,66 @@ static void play_burst(void) {
     }
 }
 
+// How long a card that drives the antenna plays before the pausing check
+#define LF_DRIVE_CHECK_MS 2000
+
 // Plays until something stops the PWM
 static void play_loop(void) {
-    const uint32_t flags = NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED;
+    uint8_t offset;
+    const bool phased = lf_emu_trim_on_burst(&offset);
+    const uint32_t flags =
+        NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED | (phased ? NRFX_PWM_FLAG_START_VIA_TASK : 0);
+    uint32_t start_task;
     // An even count, so the PWM's loop plays the same frame from both of its sequences
     if (m_pwm_seq->repeats == 0) {
-        nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, 2, flags);
+        start_task = nrfx_pwm_simple_playback(&m_broadcast, m_pwm_seq, 2, flags);
     } else {
-        nrfx_pwm_complex_playback(&m_broadcast, lf_wave_body(), lf_wave_last_entry(), 2, flags);
+        start_task = nrfx_pwm_complex_playback(&m_broadcast, lf_wave_body(), lf_wave_last_entry(), 2, flags);
     }
+    if (phased) {
+        lf_carrier_start_burst(start_task, offset, m_frame_ticks,
+                               m_frames_per_burst * (LF_DRIVE_CHECK_MS / LF_TAG_BURST_TARGET_MS));
+    }
+}
+
+// Whether the PWM plays on LF_ANT_DRIVER and not on LF_MOD
+static bool m_driven = false;
+
+// Gives the PWM the pin to play on. The PWM must be stopped. The other pin stays low.
+static void drive_select(bool driven) {
+#if defined(PROJECT_CHAMELEON_ULTRA)
+    if (driven == m_driven) {
+        return;
+    }
+    const uint32_t pin = driven ? LF_ANT_DRIVER : LF_MOD;
+    uint32_t pins[NRF_PWM_CHANNEL_COUNT] = {
+        pin, NRF_PWM_PIN_NOT_CONNECTED, NRF_PWM_PIN_NOT_CONNECTED, NRF_PWM_PIN_NOT_CONNECTED,
+    };
+    nrf_gpio_pin_clear(LF_MOD);
+    nrf_gpio_pin_clear(LF_ANT_DRIVER);
+    nrf_gpio_cfg_output(pin);
+    nrf_pwm_disable(m_broadcast.p_registers);
+    nrf_pwm_pins_set(m_broadcast.p_registers, pins);
+    nrf_pwm_enable(m_broadcast.p_registers);
+    m_driven = driven;
+#else
+    (void)driven;
+#endif
+}
+
+// After the PWM has stopped, waits until LF_RSSI only shows the reader's field
+static void field_settle(void) {
+    if (!m_driven) {
+        bsp_delay_ms(2);  // let peak detector drain: ~2 ms time constant on LF_RSSI
+        return;
+    }
+    // The card's own signal charged the detector, and would pass for a field after 2 ms. LF_MOD's load empties it in less
+    // than 0.5 ms, and a reader's field charges it again within 0.2 ms.
+    drive_select(false);
+    nrf_gpio_pin_set(LF_MOD);
+    bsp_delay_us(500);
+    ANT_NO_MOD();
+    bsp_delay_us(200);
 }
 
 // The field watch samples the field line (LF_RSSI) with the SAADC while the emulator plays. With a field, the line
@@ -127,6 +178,9 @@ typedef enum {
     WATCH_NONE,   // bursts, and a field check after each
     WATCH_LOOP,   // no bursts: the watch stops the PWM when the field goes, or when a trimmed slot needs a look
     WATCH_BURST,  // bursts, and the watch stops one early if the field goes
+    // No bursts, and the card drives the antenna. Its own signal hides the field, so the watch takes no samples. It stops
+    // the PWM for a check every LF_DRIVE_CHECK_MS, or when the slot needs a look.
+    WATCH_DRIVE,
 } watch_mode_t;
 
 static struct {
@@ -134,6 +188,7 @@ static struct {
     volatile bool on;        // the timer runs
     volatile bool paused;    // ticks have no effect: the PWM is stopped, or about to stop
     bool burst;              // the mode is WATCH_BURST
+    bool drive;              // the mode is WATCH_DRIVE
     bool trusted;            // false after LF_WATCH_MISSES misses, until the field goes
     uint8_t misses;          // times the check found a field after the watch saw none, since the last sure window
     bool stop_was_absent;    // the watch stopped the PWM because of windows with no field
@@ -256,8 +311,8 @@ static void watch_setup_saadc(void) {
 
 // Borrows the SAADC and its buffer for the watch and starts the timer. Returns false if it can't watch.
 static bool watch_take(void) {
-    nrf_saadc_value_t *buf, *unused;
-    if (!m_watch_timer_created || !lf_adc_borrow(&buf, &unused)) {
+    nrf_saadc_value_t *buf = NULL, *unused;
+    if (!m_watch_timer_created || (!m_watch.drive && !lf_adc_borrow(&buf, &unused))) {
         return false;
     }
     m_watch.paused = true;
@@ -266,13 +321,17 @@ static bool watch_take(void) {
             m_watch.burst ? APP_TIMER_TICKS(LF_WATCH_PSK_TICK_MS) : APP_TIMER_TICKS(LF_WATCH_TICK_MS);
         if (app_timer_start(m_watch_timer, ticks, NULL) != NRF_SUCCESS) {
             app_timer_stop(m_watch_timer);  // otherwise the next start succeeds without starting it
-            lf_adc_return();
+            if (buf != NULL) {
+                lf_adc_return();
+            }
             return false;
         }
         m_watch.on = true;
     }
     m_watch.buf = buf;
-    watch_setup_saadc();
+    if (buf != NULL) {
+        watch_setup_saadc();
+    }
     return true;
 }
 
@@ -282,7 +341,9 @@ static void watch_run(void) {
     m_watch.sure = 0;
     m_watch.since_sure_ms = 0;
     m_watch.since_check_ms = 0;
-    watch_capture_start();
+    if (!m_watch.drive) {
+        watch_capture_start();
+    }
     m_watch.paused = false;  // last: a tick that interrupts a call from thread context must not see a stale window
 }
 
@@ -296,35 +357,39 @@ static void watch_tick(void *ctx) {
     // Every tick counts, with a window or without, so nothing can keep the emulator from the pausing check
     const uint16_t tick_ms = m_watch.burst ? LF_WATCH_PSK_TICK_MS : LF_WATCH_TICK_MS;
     m_watch.since_check_ms += tick_ms;
+    bool absent = false;
+    bool recheck = m_watch.since_check_ms >= LF_DRIVE_CHECK_MS;
     int32_t max = -1;
-    if (watch_saadc_lost()) {
-        // Take it back. The new settings are the ones watch_release() puts back, so the battery meter keeps its own.
-        watch_capture_stop();
-        nrf_saadc_continuous_mode_disable();  // the meter's set-up leaves this as it is
-        watch_setup_saadc();
-    } else {
-        max = watch_capture_max();  // -1: the window isn't complete
-    }
-    if (max >= LF_WATCH_PRESENT) {
-        m_watch.absent = 0;
-        m_watch.since_sure_ms = 0;
-        if (m_watch.sure < LF_WATCH_PSK_SURE_WINDOWS) {
-            m_watch.sure++;
+    if (!m_watch.drive) {
+        if (watch_saadc_lost()) {
+            // Take it back. The new settings are the ones watch_release() puts back, so the battery meter keeps its own.
+            watch_capture_stop();
+            nrf_saadc_continuous_mode_disable();  // the meter's set-up leaves this as it is
+            watch_setup_saadc();
+        } else {
+            max = watch_capture_max();  // -1: the window isn't complete
         }
-        if (!m_watch.burst || m_watch.sure == LF_WATCH_PSK_SURE_WINDOWS) {
-            m_watch.misses = 0;
+        if (max >= LF_WATCH_PRESENT) {
+            m_watch.absent = 0;
+            m_watch.since_sure_ms = 0;
+            if (m_watch.sure < LF_WATCH_PSK_SURE_WINDOWS) {
+                m_watch.sure++;
+            }
+            if (!m_watch.burst || m_watch.sure == LF_WATCH_PSK_SURE_WINDOWS) {
+                m_watch.misses = 0;
+            }
+        } else {
+            m_watch.sure = 0;
+            m_watch.since_sure_ms += tick_ms;
+            // Only a complete window can say the field is gone
+            const int32_t absent_below = m_watch.burst ? LF_WATCH_PSK_ABSENT : LF_WATCH_ABSENT;
+            m_watch.absent = (max >= 0 && max < absent_below) ? m_watch.absent + 1 : 0;
         }
-    } else {
-        m_watch.sure = 0;
-        m_watch.since_sure_ms += tick_ms;
-        // Only a complete window can say the field is gone
-        const int32_t absent_below = m_watch.burst ? LF_WATCH_PSK_ABSENT : LF_WATCH_ABSENT;
-        m_watch.absent = (max >= 0 && max < absent_below) ? m_watch.absent + 1 : 0;
+        absent = m_watch.absent >= (m_watch.burst ? LF_WATCH_PSK_ABSENT_WINDOWS : LF_WATCH_ABSENT_WINDOWS);
+        // A burst ends by itself, so only a loop needs these two
+        recheck = !m_watch.burst && (m_watch.since_sure_ms >= LF_WATCH_RECHECK_MS ||
+                                     m_watch.since_check_ms >= LF_WATCH_BACKSTOP_MS);
     }
-    const bool absent = m_watch.absent >= (m_watch.burst ? LF_WATCH_PSK_ABSENT_WINDOWS : LF_WATCH_ABSENT_WINDOWS);
-    // A burst ends by itself, so only a loop needs these two
-    const bool recheck = !m_watch.burst && (m_watch.since_sure_ms >= LF_WATCH_RECHECK_MS ||
-                                            m_watch.since_check_ms >= LF_WATCH_BACKSTOP_MS);
     if (absent || recheck) {
         // Pause to confirm: pwm_handler() checks the field once the PWM has stopped
         m_watch.paused = true;
@@ -336,6 +401,9 @@ static void watch_tick(void *ctx) {
     if (!m_watch.burst && m_watch.since_check_ms % LF_TAG_BURST_TARGET_MS == 0 && lf_emu_trim_burst_passed()) {
         m_watch.paused = true;
         nrf_pwm_shorts_set(m_broadcast.p_registers, NRF_PWM_SHORT_LOOPSDONE_STOP_MASK);
+        return;
+    }
+    if (m_watch.drive) {
         return;
     }
     if (max < 0) {
@@ -353,6 +421,9 @@ static void watch_init(void) {
 
 // How the loaded card plays while the watch is trusted
 static watch_mode_t watch_mode(void) {
+    if (lf_emu_trim_drives()) {
+        return WATCH_DRIVE;
+    }
     if (lf_emu_trim_active()) {
         return lf_emu_trim_phased() ? WATCH_BURST : WATCH_LOOP;
     }
@@ -361,10 +432,15 @@ static watch_mode_t watch_mode(void) {
 
 // Plays the waveform and starts the watch, if this slot uses it. The watch must not have the SAADC.
 static void lf_play(void) {
-    const watch_mode_t mode = m_watch.trusted ? watch_mode() : WATCH_NONE;
+    watch_mode_t mode = watch_mode();
+    if (mode != WATCH_DRIVE && !m_watch.trusted) {
+        mode = WATCH_NONE;
+    }
     m_watch.burst = mode == WATCH_BURST;
+    m_watch.drive = mode == WATCH_DRIVE;
     m_watch.stop_was_absent = false;
-    if (mode == WATCH_LOOP && watch_take()) {
+    drive_select(m_watch.drive);
+    if ((mode == WATCH_LOOP || mode == WATCH_DRIVE) && watch_take()) {
         play_loop();
         watch_run();
         return;
@@ -471,7 +547,7 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
     ANT_NO_MOD();
     const bool dropped = m_watch.on && m_watch.stop_was_absent;
     watch_release();  // the looks below need the SAADC
-    bsp_delay_ms(2);  // let peak detector drain: ~2 ms time constant on LF_RSSI
+    field_settle();
     if (is_lf_field_exists()) {
         // Field still present. If the watch had seen none too often, it can't be trusted in this field.
         if (dropped && ++m_watch.misses >= LF_WATCH_MISSES) {
@@ -611,6 +687,7 @@ static void lf_sense_disable(void) {
     NRFX_IRQ_PENDING_CLEAR(LPCOMP_IRQn);
     // Keep m_pwm_seq: lf_sense_enable() doesn't load it again
     m_is_lf_emulating = false;
+    m_driven = false;  // pwm_init() gives the PWM LF_MOD
     hfclk_release();
 }
 
@@ -640,7 +717,7 @@ static void lf_emulation_resume(bool was_emulating) {
     if (was_emulating) {
         // As in pwm_handler(), the field check needs LF_MOD released and LF_RSSI settled
         ANT_NO_MOD();
-        bsp_delay_ms(2);
+        field_settle();
     }
     // is_lf_field_exists() also turns LPCOMP back on, which lf_field_lost() needs
     if (is_lf_field_exists() && m_pwm_seq != NULL) {

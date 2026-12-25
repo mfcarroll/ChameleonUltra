@@ -34,7 +34,7 @@ class FakeDevice:
         if command == Command.LF_EMU_STATUS:
             return Response(command, Status.SUCCESS, self.status)
         if len(data) > 1:
-            if data[1] > 2:
+            if data[1] > 3:
                 return Response(command, Status.NOT_IMPLEMENTED, b"")
             self.options = data[1:]
         return Response(command, Status.SUCCESS, self.options)
@@ -70,6 +70,11 @@ class TestLfEmuCli(unittest.TestCase):
             device.requests[-1],
         )
 
+    def test_drive(self):
+        device = FakeDevice((0, 0, 0))
+        self.assertIn("drive", self.options(["-s", "8", "-m", "drive"], device))
+        self.assertEqual(struct.pack("!BBh", 3, 0, 0), device.options)
+
     def test_forget_keeps_the_mode(self):
         device = FakeDevice((2, 1, -108))
         text = self.options(["-s", "8", "--forget"], device)
@@ -80,10 +85,10 @@ class TestLfEmuCli(unittest.TestCase):
         unit = chameleon_cli_unit.LFEmuOptions()
         unit.device_com = FakeDevice()
         with self.assertRaises(UnexpectedResponseError):
-            unit.cmd.lf_emu_options(8, 3)
+            unit.cmd.lf_emu_options(8, 4)
 
     def test_status(self):
-        header = struct.pack("!BiHHHHH", 2, -1086, 3, 4, 1, 0, 0)
+        header = struct.pack("!BiHHHHHB", 2, -1086, 3, 4, 1, 0, 0, 0)
         looks = struct.pack("!iHBB", -1086, 1700, 40, 0)
         looks += struct.pack("!iHBB", 0, 40, 0, 1) + struct.pack("!iHBB", 0, 40, 0, 9)
         device = FakeDevice(status=header + looks)
@@ -93,6 +98,17 @@ class TestLfEmuCli(unittest.TestCase):
         self.assertIn("4 measurements (1 without an answer)", text)
         self.assertIn("weak field", text)
         self.assertIn("status 9", text)
+        self.assertNotIn("drove", text)
+
+    def test_status_of_a_driven_card(self):
+        for drives, expected in (1, "drove the antenna"), (0, "wasn't driven"):
+            header = struct.pack("!BiHHHHHB", 3, 20681, 1, 1, 0, 0, 0, drives)
+            text = self.run_unit(
+                chameleon_cli_unit.LFEmuStatus(), [], FakeDevice(status=header)
+            )
+            self.assertIn("Mode: drive", text)
+            self.assertIn("Trim in use: +2068.1 ppm", text)
+            self.assertIn(expected, text)
 
 
 if __name__ == "__main__":

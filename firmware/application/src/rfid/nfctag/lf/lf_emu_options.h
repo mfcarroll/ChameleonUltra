@@ -4,13 +4,13 @@
 #include <stdint.h>
 
 // How a slot plays its LF waveform. The options belong to the slot, not to its card: they stay if the card or its type
-// changes, and go back to the defaults if the slot's LF data is deleted. lf_emu_trim.c reads them. DRIVE and AUTO aren't
-// built yet and play as STOCK.
+// changes, and go back to the defaults if the slot's LF data is deleted. lf_emu_trim.c reads them. AUTO isn't built yet and
+// plays as STOCK.
 typedef enum {
     LF_EMU_MODE_DEFAULT = 0,  // what the protocol entry's emu_flags say
     LF_EMU_MODE_STOCK = 1,    // load modulation, no trim
     LF_EMU_MODE_TRIM = 2,     // match the reader's carrier frequency
-    LF_EMU_MODE_DRIVE = 3,    // drive the antenna. Ultra only
+    LF_EMU_MODE_DRIVE = 3,    // the trim, and drive the antenna. FSK cards only, others play as TRIM. Ultra only
     LF_EMU_MODE_AUTO = 4,     // pick by what the reader does
 } lf_emu_mode_t;
 

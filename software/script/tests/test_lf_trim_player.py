@@ -39,11 +39,11 @@ static enum { LF_SENSE_STATE_DISABLE, LF_SENSE_STATE_ENABLE } m_lf_sense_state =
 static void sleep_timer_stop(void) {}
 static void set_slot_light_color(int color) { (void)color; }
 static void nrfx_lpcomp_disable(void) { note("lpcomp_off"); }
-static void bsp_delay_ms(int ms) { assert(ms == 2); note("drain"); }
+static void field_settle(void) { note("drain"); }
 static bool is_lf_field_exists(void) { note("check"); return field; }
 // The field watch, which test_lf_field_watch.py tests
 #define LF_WATCH_MISSES 3
-typedef enum { WATCH_NONE, WATCH_LOOP, WATCH_BURST } watch_mode_t;
+typedef enum { WATCH_NONE, WATCH_LOOP, WATCH_BURST, WATCH_DRIVE } watch_mode_t;
 static watch_mode_t mode;
 static struct { bool on, trusted, stop_was_absent; uint8_t misses; } m_watch;
 static watch_mode_t watch_mode(void) { return mode; }

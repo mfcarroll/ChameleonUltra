@@ -1855,6 +1855,7 @@ static data_frame_tx_t *cmd_processor_lf_emu_status(uint16_t cmd, uint16_t statu
         uint16_t refused;
         uint16_t checks;
         uint16_t differed;
+        uint8_t drives;
         look_t look[LF_CARRIER_LOG_N];
     } PACKED response = {
         .mode = s.mode,
@@ -1864,6 +1865,7 @@ static data_frame_tx_t *cmd_processor_lf_emu_status(uint16_t cmd, uint16_t statu
         .refused = U16HTONS(s.refused),
         .checks = U16HTONS(s.checks),
         .differed = U16HTONS(s.differed),
+        .drives = s.drives,
     };
     const uint8_t count = lf_carrier_log(looks);
     for (uint8_t i = 0; i < count; i++) {

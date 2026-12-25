@@ -94,6 +94,36 @@ static const nrf_pwm_sequence_t *m_pwm_seq = &sequence;
 static int64_t frame_us = 16384;
 static bool pwm_on;
 static int64_t pwm_start, pwm_stop, loop_us;  // pwm_stop: 0 while it loops
+
+// The pins. A card that drives the antenna leaves its own signal on LF_RSSI, unless LF_MOD's load empties the detector.
+#define LF_MOD 11
+#define LF_ANT_DRIVER 12
+#define NRF_PWM_CHANNEL_COUNT 4
+#define NRF_PWM_PIN_NOT_CONNECTED 0xFFFFFFFF
+static uint32_t pwm_pin = LF_MOD;
+static bool pin_level[16], pwm_enabled = true;
+static int64_t mod_since, own_signal_until, charged_at;
+static void nrf_gpio_pin_set(int pin) {
+    assert(!pwm_on && pin == LF_MOD);
+    if (!pin_level[pin]) mod_since = now;
+    pin_level[pin] = true;
+}
+static void nrf_gpio_pin_clear(int pin) {
+    assert(!pwm_on);
+    if (pin == LF_MOD && pin_level[pin] && now - mod_since >= 450) {
+        own_signal_until = 0;
+        charged_at = now + 150;
+    }
+    pin_level[pin] = false;
+}
+static void nrf_gpio_cfg_output(int pin) { (void)pin; }
+static void nrf_pwm_disable(int *registers) { (void)registers; assert(!pwm_on); pwm_enabled = false; }
+static void nrf_pwm_enable(int *registers) { (void)registers; pwm_enabled = true; }
+static void nrf_pwm_pins_set(int *registers, uint32_t pins[NRF_PWM_CHANNEL_COUNT]) {
+    (void)registers;
+    assert(!pwm_enabled && !pin_level[LF_MOD] && !pin_level[LF_ANT_DRIVER] && pins[1] == NRF_PWM_PIN_NOT_CONNECTED);
+    pwm_pin = pins[0];
+}
 const nrf_pwm_sequence_t *lf_wave_body(void) { return &parts[0]; }
 const nrf_pwm_sequence_t *lf_wave_last_entry(void) { return &parts[1]; }
 static uint32_t playback(uint16_t frames, uint32_t flags) {
@@ -104,7 +134,9 @@ static uint32_t playback(uint16_t frames, uint32_t flags) {
     const bool loops = flags & NRFX_PWM_FLAG_LOOP;
     assert(loops != !!(flags & NRFX_PWM_FLAG_STOP));
     pwm_stop = loops ? 0 : now + loop_us;
-    note(loops ? 'L' : 'B', field_number(now));
+    assert(pwm_enabled && (pwm_pin == LF_MOD || pwm_pin == LF_ANT_DRIVER));
+    // Upper case letters for a card that modulates the load
+    note(pwm_pin == LF_MOD ? (loops ? 'L' : 'B') : (loops ? 'l' : 'b'), field_number(now));
     return 1;
 }
 static uint32_t nrfx_pwm_simple_playback(const nrfx_pwm_t *p, const nrf_pwm_sequence_t *s, uint16_t n, uint32_t flags) {
@@ -138,7 +170,10 @@ static bool lpcomp_on = true;
 static void nrfx_lpcomp_enable(void) { lpcomp_on = true; }
 static void nrfx_lpcomp_disable(void) { lpcomp_on = false; }
 static void nrf_lpcomp_task_trigger(int task) { (void)task; }
-static int nrf_lpcomp_result_get(void) { assert(lpcomp_on); return level_at(now) >= 300 || pwm_on; }
+static int nrf_lpcomp_result_get(void) {
+    assert(lpcomp_on);
+    return (level_at(now) >= 300 && now >= charged_at) || pwm_on || now < own_signal_until;
+}
 
 // The SAADC. A sample is 200 without a field.
 typedef int16_t nrf_saadc_value_t;
@@ -277,7 +312,7 @@ static void hfclk_release(void) {}
 #define SLEEP_DELAY_MS_FIELD_125KHZ_LOST 4000
 #define TAG_FIELD_LED_ON()
 #define TAG_FIELD_LED_OFF()
-#define ANT_NO_MOD() assert(!pwm_on)
+#define ANT_NO_MOD() nrf_gpio_pin_clear(LF_MOD)
 static volatile bool m_is_lf_emulating, g_is_tag_emulating;
 static bool g_usb_led_marquee_enable;
 static void sleep_timer_stop(void) {}
@@ -293,11 +328,13 @@ static void measure(int64_t us) {
     now += us;
     measuring = false;
 }
+static int refused_looks;  // the next looks give no answer
 bool lf_carrier_look(lf_carrier_result_t *r) {
     const int from = field_number(now);
     if (adc_taken) return false;
     measure(8400);
-    const bool ok = from == field_number(now) && level_at(now) > 0;
+    const bool ok = from == field_number(now) && level_at(now) > 0 && refused_looks == 0;
+    refused_looks -= refused_looks > 0;
     *r = (lf_carrier_result_t) {.ppm10 = -1086, .ripple = ok ? 2000 : 10, .status = ok ? LF_CARRIER_OK : LF_CARRIER_WEAK};
     note('m', field_number(now));
     return true;
@@ -349,6 +386,8 @@ static void run(int64_t until) {
         if (what == 1) {
             pwm_on = false;
             pwm_stop = 0;
+            note('.', field_number(now));
+            if (pwm_pin == LF_ANT_DRIVER) own_signal_until = now + 15000;
             pwm_handler(NRFX_PWM_EVT_STOPPED);
         } else if (what == 2) {
             timer->next += timer->period;
@@ -368,7 +407,10 @@ static void begin(void) {
     window_at = -1;
     lpcomp_on = true;
     lent = adc_taken = timer_queue_full = false;
-    noise_floor = 0;
+    noise_floor = refused_looks = 0;
+    own_signal_until = charged_at = 0;
+    pin_level[LF_MOD] = pin_level[LF_ANT_DRIVER] = m_driven = false;
+    pwm_pin = LF_MOD;
     saadc.INTEN = saadc.INTENSET = 0x3F;
     saadc.ENABLE = 1;
     saadc.RESOLUTION = 2;
@@ -396,7 +438,7 @@ static void load(uint8_t mode, uint8_t modulation, int64_t us, uint32_t repeats)
     m_frames_per_burst = (uint16_t)((500000 + us - 1) / us);
     if (m_frames_per_burst < 2) m_frames_per_burst = 2;
     assert(lf_emu_options_set(SLOT, (lf_emu_slot_options_t) {mode, 0, 0}));
-    assert(lf_emu_trim_on_load(SLOT, 0, &mod, &plan) == (mode == LF_EMU_MODE_TRIM));
+    assert(lf_emu_trim_on_load(SLOT, 0, &mod, &plan) == (mode >= LF_EMU_MODE_TRIM));
 }
 static int count(char what, int64_t from, int64_t to) {
     int n = 0;
@@ -487,6 +529,89 @@ static void fsk(void) {
             assert(gap < 103000 || plays == 2);
         }
     }
+}
+
+// How much of [from, to) the card plays without a break, at the most
+static int64_t longest_play(int64_t from, int64_t to) {
+    int64_t longest = 0, start = -1;
+    for (int i = 0; i < note_count; i++) {
+        if (strchr("LBlb", notes[i].what) != NULL) start = notes[i].at;
+        if (notes[i].what == '.' || i == note_count - 1) {
+            const int64_t end = notes[i].what == '.' ? notes[i].at : now;
+            const int64_t a = start > from ? start : from, b = end < to ? end : to;
+            if (start >= 0 && b - a > longest) longest = b - a;
+            start = -1;
+        }
+    }
+    return longest;
+}
+
+static void drive(void) {
+    // A new reader: a look, then the drive from the first frame on. A second look after 0.5 s, and a check every 2 s.
+    load(LF_EMU_MODE_DRIVE, LF_MODULATION_FSK, 38400, 0);
+    begin();
+    reader(1000, 12000);
+    reader(9000000, 0);
+    run(12000000);
+    assert(first('l', 0) < 16000 && count('L', 0, 12000000) == 0 && count('B', 0, 12000000) == 0);
+    assert(count('m', 0, 12000000) == 2 && count('e', 0, 12000000) == 1);
+    assert(count('l', 0, 9000000) == 6 && count('P', 0, 9000000) == 6);  // the start, the look, four checks
+    // The watch took no samples, and the card's own signal didn't pass for a field
+    assert(windows == 0 && !lent && count('x', 0, 9000000) == 0 && first('x', 9000000) < 11100000);
+    assert(pwm_pin == LF_MOD && !m_driven && !timer->on && !pin_level[LF_MOD] && !pin_level[LF_ANT_DRIVER]);
+
+    // The same reader again: the short check, and no look. The first frame starts within 3 ms.
+    begin();
+    reader(1000, 12000);
+    reader(5000000, 0);
+    run(8000000);
+    assert(first('l', 0) < 4000 && count('m', 0, 8000000) == 0 && count('c', 0, 8000000) == 1);
+    assert(count('l', 0, 5000000) == 3 && first('s', 0) - first('l', 0) > 1998000);
+
+    // A reader that turns its field on for 80 ms every 250 ms, from a slot that knows no reader. One pulse is enough to
+    // start, and the drive then plays through the gaps. A pulse with one of its pauses still holds a whole frame.
+    load(LF_EMU_MODE_DRIVE, LF_MODULATION_FSK, 38400, 0);
+    begin();
+    for (int i = 0; i < 28; i++) {
+        reader(1000 + i * 250000LL, 12000);
+        reader(1000 + i * 250000LL + 80000, 0);
+    }
+    run(10000000);
+    assert(first('l', 0) < 16000 && count('m', 0, 10000000) == 2);
+    int whole = 0;
+    for (int i = 0; i < 28; i++) {
+        const int64_t play = longest_play(1000 + i * 250000LL, 1000 + i * 250000LL + 80000);
+        whole += play >= 2 * 38400;
+        assert(play > 38400);
+    }
+    printf("pulses of 80 ms: two whole frames in %d of 28\n", whole);
+    assert(whole >= 23);
+
+    // Without an answer the card modulates the load, under the watch. It drives as soon as a look has one.
+    load(LF_EMU_MODE_DRIVE, LF_MODULATION_FSK, 38400, 0);
+    begin();
+    refused_looks = 2;
+    reader(1000, 12000);
+    reader(4000000, 0);
+    run(7000000);
+    assert(count('L', 0, 7000000) == 2 && first('l', 0) > 1000000 && first('l', 0) < 1200000 && windows > 10 && !lent);
+
+    // No timer: bursts on the driver, and the field check after each
+    load(LF_EMU_MODE_DRIVE, LF_MODULATION_FSK, 38400, 0);
+    begin();
+    timer_queue_full = true;
+    reader(1000, 12000);
+    reader(2000000, 0);
+    run(3000000);
+    assert(count('b', 0, 3000000) == 4 && count('l', 0, 3000000) == 0 && count('x', 2000000, 2600000) == 1);
+
+    // The other modulations never drive
+    load(LF_EMU_MODE_DRIVE, LF_MODULATION_PSK, 16384, 0);
+    begin();
+    reader(1000, 12000);
+    reader(2000000, 0);
+    run(3000000);
+    assert(count('l', 0, 3000000) == 0 && count('b', 0, 3000000) == 0 && count('P', 0, 3000000) == 4);
 }
 
 static void weak(void) {
@@ -622,8 +747,9 @@ static void stock(void) {
         assert(count('s', 0, 4000000) == 0 && count('m', 0, 4000000) == 0);
         const int bursts = count('B', 0, 4000000);
         assert(bursts == 6);
-        for (int i = 0; i < bursts; i++) {
-            assert(notes[i].what == 'B' && notes[i].at == 1000 + i * (31 * 16384 + 2030));
+        // Each burst and its end
+        for (int i = 0; i < 2 * bursts; i += 2) {
+            assert(notes[i].what == 'B' && notes[i].at == 1000 + i / 2 * (31 * 16384 + 2030) && notes[i + 1].what == '.');
         }
     }
 }
@@ -645,6 +771,7 @@ int main(void) {
         assert(caught == 1000 && stop <= 10500 && back < 25000);
     }
     fsk();
+    drive();
     weak();
     busy();
     sense_off();
@@ -675,6 +802,7 @@ class TestLfFieldWatch(unittest.TestCase):
             cflags=(
                 "-Wno-unused-variable",
                 "-Wno-unused-function",
+                "-DPROJECT_CHAMELEON_ULTRA",
                 "-fsanitize=address,undefined",
                 "-fno-sanitize-recover=all",
             ),

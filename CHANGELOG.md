@@ -3,6 +3,7 @@ All notable changes to this project will be documented in this file.
 This project uses the changelog in accordance with [keepchangelog](http://keepachangelog.com/). Please use this to write notable changes, which is not the same as git commit log...
 
 ## [unreleased][unreleased]
+ - Added `lf emu options -m drive`: a slot can send an FSK card, such as HID Prox, with the antenna's driver, which reaches further (@mfcarroll)
  - Fix HID Prox, Paradox and ioProx emulation that another Chameleon couldn't read (@mfcarroll)
  - Added `lf raw identify`, which names the card type in a raw LF slot or a T55x7 dump, and `lf raw econfig` for T55x7 extended mode, maxblock 0, and the sequence terminator with FSK and direct modulation (@mfcarroll)
  - Fix a slot whose card can't be loaded (an unknown tag type or missing data) sending the card of another slot, and setting the type of an inactive slot replacing the active slot's card (@mfcarroll)

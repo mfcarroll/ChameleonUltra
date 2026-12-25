@@ -39,6 +39,11 @@
 #define PHASE_OFFSET (113u)
 #define PHASE_STEP (16u)
 
+// The same for a card that drives the antenna. What the reader hears depends on the phase of the driven signal against the
+// reader's carrier, and repeats every half carrier cycle. On one Ultra at a Proxmark3 the signal is within 2 % of its best
+// from 56 to 72, and at 32 and 96 it is weakest.
+#define DRIVE_OFFSET (64u)
+
 typedef struct {
     float ppm;
     float weight;  // 0: no estimate
@@ -49,9 +54,12 @@ static struct {
     uint8_t slot;
     bool active;
     bool psk;
+    bool drive;        // LF_EMU_MODE_DRIVE
+    bool heard;        // a measurement in this field gave the reader
     bool late_phase;   // of the last burst. It alternates across fields too
     bool settled;      // no more looks in this field
     uint16_t bursts;   // in this field
+    uint8_t agreed;    // strong looks in `known` since the load, up to CONFIRMED_LOOKS
     estimate_t known;  // from strong looks, in this field and before, or the stored value
     estimate_t weak;   // from this field's weak looks
     lf_emu_trim_status_t status;
@@ -101,6 +109,7 @@ static void look(void) {
         m_trim.status.refused++;
         return;
     }
+    m_trim.heard = true;
     const float accuracy = (float)r.ripple / LOOK_ERROR_COUNTS;
     const estimate_t now = {
         .ppm = (float)r.ppm10 / 10.0f,
@@ -112,8 +121,10 @@ static void look(void) {
             // Another reader, or a wrong look, now or before. The stored value decides between the last two.
             const estimate_t stored = stored_estimate();
             m_trim.known = same_reader(&stored, &now) ? stored : (estimate_t) {0};
+            m_trim.agreed = 0;
         }
         average_in(&m_trim.known, &now);
+        m_trim.agreed += m_trim.agreed < CONFIRMED_LOOKS;
         set_trim(&m_trim.known);
         m_trim.settled = confirmed(&m_trim.known);
     } else {
@@ -132,7 +143,11 @@ static void look(void) {
 }
 
 bool lf_emu_mode_supported(uint8_t mode) {
+#if defined(PROJECT_CHAMELEON_LITE)
     return mode <= LF_EMU_MODE_TRIM;
+#else
+    return mode <= LF_EMU_MODE_DRIVE;
+#endif
 }
 
 bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t *mod, lf_emu_plan_t *plan) {
@@ -140,7 +155,11 @@ bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t 
     m_trim.slot = slot;
     m_trim.status.mode = LF_EMU_MODE_STOCK;
     const uint8_t mode = lf_emu_options_get(slot).mode;
-    const bool wanted = mode == LF_EMU_MODE_TRIM || (mode == LF_EMU_MODE_DEFAULT && (emu_flags & LF_EMU_TRIM));
+    if (mode != LF_EMU_MODE_DEFAULT) {
+        emu_flags = mode == LF_EMU_MODE_TRIM ? LF_EMU_TRIM : mode == LF_EMU_MODE_DRIVE ? LF_EMU_DRIVE : 0;
+    }
+    const bool drive = (emu_flags & LF_EMU_DRIVE) && lf_emu_mode_supported(LF_EMU_MODE_DRIVE);
+    const bool wanted = drive || (emu_flags & LF_EMU_TRIM);
     // At 134.2 kHz the carrier's harmonics fold onto its own line for common readers, and a look there can be over
     // 100 ppm off. lf_carrier.h has the ranges.
     // If these cards get the trim, render them after a refused look too: LF_TICKS_PER_CYCLE_134 is about 1890 ppm fast,
@@ -149,7 +168,9 @@ bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t 
         return false;
     }
     m_trim.active = true;
-    m_trim.status.mode = LF_EMU_MODE_TRIM;
+    // ASK and PSK hold a level for longer than a subcarrier period, and the driver would then feed a constant current
+    m_trim.drive = drive && mod->modulation == LF_MODULATION_FSK;
+    m_trim.status.mode = m_trim.drive ? LF_EMU_MODE_DRIVE : LF_EMU_MODE_TRIM;
     m_trim.psk = mod->modulation == LF_MODULATION_PSK;
     m_trim.known = stored_estimate();
     set_trim(&m_trim.known);
@@ -166,6 +187,11 @@ bool lf_emu_trim_phased(void) {
     return m_trim.active && m_trim.psk;
 }
 
+bool lf_emu_trim_drives(void) {
+    // A driven card at the wrong frequency fades in and out, so a card that hasn't heard its reader modulates the load
+    return m_trim.drive && m_trim.heard;
+}
+
 bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     if (!m_trim.active) {
         return false;
@@ -173,6 +199,7 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     const int32_t rendered = m_trim.status.trim_ppm10;
     m_trim.status.fields++;
     m_trim.bursts = 0;
+    m_trim.heard = false;
     m_trim.settled = false;
     m_trim.weak = (estimate_t) {0};
     set_trim(&m_trim.known);
@@ -184,9 +211,15 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     } else {
         m_trim.status.checks++;
         // If the check can't run, a look can't either, and the known reader is the best guess
-        if (lf_carrier_check(m_trim.status.trim_ppm10, &differs) && differs) {
+        const bool ran = lf_carrier_check(m_trim.status.trim_ppm10, &differs);
+        if (ran && differs) {
             m_trim.status.differed++;
             look();
+        } else if (ran) {
+            m_trim.heard = true;
+            // A pause costs a driven card more than another one, so it only takes another look if its trim comes from flash:
+            // a reader drifts from one visit to the next.
+            m_trim.settled = m_trim.drive && m_trim.agreed >= CONFIRMED_LOOKS;
         }
     }
     plan->trim_ppm10 = m_trim.status.trim_ppm10;
@@ -194,8 +227,13 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
 }
 
 bool lf_emu_trim_on_burst(uint8_t *offset) {
-    if (!lf_emu_trim_phased() || !lf_carrier_find_crest(m_trim.status.trim_ppm10)) {
+    const bool drives = lf_emu_trim_drives();
+    if ((!drives && !lf_emu_trim_phased()) || !lf_carrier_find_crest(m_trim.status.trim_ppm10)) {
         return false;
+    }
+    if (drives) {
+        *offset = DRIVE_OFFSET;
+        return true;
     }
     m_trim.late_phase = !m_trim.late_phase;
     *offset = m_trim.late_phase ? PHASE_OFFSET + PHASE_STEP : PHASE_OFFSET - PHASE_STEP;
@@ -241,4 +279,5 @@ void lf_emu_trim_on_field_lost(void) {
 
 void lf_emu_trim_status(lf_emu_trim_status_t *s) {
     *s = m_trim.status;
+    s->drives = lf_emu_trim_drives();
 }

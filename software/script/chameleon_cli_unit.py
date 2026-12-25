@@ -12683,15 +12683,17 @@ class LFEmuOptions(SlotIndexArgsUnit):
         parser = ArgumentParserNoExit()
         parser.description = (
             "Show or set how a slot plays its LF card. The trim matches the card to the frequency of the reader's field. "
-            "Try it if a reader reads a PSK card only now and then. Not every card type can use it: `lf emu status` shows "
-            "how the active slot plays."
+            "Try it if a reader reads a PSK card only now and then. The drive also sends the card with the antenna's driver, "
+            "which reaches further. Only FSK cards, such as HID Prox, can use it. `lf emu status` shows how the active slot "
+            "plays."
         )
         self.add_slot_args(parser)
         parser.add_argument(
             "-m",
             "--mode",
-            choices=self.MODES[:3],
-            help="default: what the card type uses. stock: no trim. trim: match the reader",
+            choices=self.MODES[:4],
+            help="default: what the card type uses. stock: no trim. trim: match the reader. drive: match the reader and "
+            "drive the antenna (ChameleonUltra only)",
         )
         parser.add_argument(
             "--forget",
@@ -12744,8 +12746,14 @@ class LFEmuStatus(DeviceRequiredUnit):
     def on_exec(self, args: argparse.Namespace):
         status = self.cmd.lf_emu_status(args.look)
         print(f" - Mode: {LFEmuOptions.MODES[status['mode']]}")
-        if status["mode"] == 2:
+        if status["mode"] in (2, 3):
             print(f"   Trim in use: {status['trim'] / 10:+.1f} ppm")
+        if status["mode"] == 3:
+            print(
+                "   The last field drove the antenna"
+                if status["drives"]
+                else "   No reader measured in the last field: the card wasn't driven"
+            )
         print(
             f"   Since the card was loaded: {status['fields']} fields, {status['looks']} measurements "
             f"({status['refused']} without an answer), {status['checks']} short checks "

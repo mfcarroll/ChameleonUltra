@@ -1109,7 +1109,8 @@ class ChameleonCMD:
         """
         Get how a slot plays its LF card, or set it if a mode is given.
 
-        :param mode: 0 the type's default, 1 stock, 2 trim. The firmware refuses 3 (drive) and 4 (auto) as not implemented
+        :param mode: 0 the type's default, 1 stock, 2 trim, 3 drive. The firmware refuses 4 (auto) as not implemented, and
+            a ChameleonLite refuses 3 too
         :param flags: bit 0 says that learned_ppm holds a measured value
         :param learned_ppm: the reader's carrier frequency against this unit's clock
         :return: (mode, flags, learned_ppm)
@@ -1128,7 +1129,8 @@ class ChameleonCMD:
         Get how the active slot plays its LF card, and the last measurements of the reader's carrier.
 
         :param look: measure the carrier first. The emulated card stops for about 11 ms.
-        :return: a dict. "mode" is 1 for stock and 2 for trim. "trim" is the trim in use. "looks" counts the
+        :return: a dict. "mode" is 1 for stock, 2 for trim and 3 for drive. "drives" is 1 if the current or last field got
+            as far as driving the antenna. "trim" is the trim in use. "looks" counts the
             measurements since the slot was loaded, "refused" those without an answer, "checks" the short checks for a
             learned reader and "differed" those that found another one. "log" holds the last measurements, newest first,
             as (offset, ripple, SNR in dB, status), with status 0 for a good one. Trims and offsets are in tenths of a
@@ -1138,8 +1140,8 @@ class ChameleonCMD:
             Command.LF_EMU_STATUS, struct.pack("!B", 1) if look else None
         )
         if resp.status == Status.SUCCESS:
-            header = struct.Struct("!BiHHHHH")
-            names = ("mode", "trim", "fields", "looks", "refused", "checks", "differed")
+            header = struct.Struct("!BiHHHHHB")
+            names = "mode trim fields looks refused checks differed drives".split()
             resp.parsed = dict(zip(names, header.unpack_from(resp.data)))
             resp.parsed["log"] = list(
                 struct.iter_unpack("!iHBB", resp.data[header.size :])

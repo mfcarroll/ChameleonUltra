@@ -111,10 +111,11 @@ bool lf_emu_options_set(uint8_t slot, lf_emu_slot_options_t value) {
     options[slot] = value;
     return true;
 }
-bool lf_emu_mode_supported(uint8_t mode) { return mode <= LF_EMU_MODE_TRIM; }
+bool lf_emu_mode_supported(uint8_t mode) { return mode <= LF_EMU_MODE_DRIVE; }
 void lf_emu_trim_status(lf_emu_trim_status_t *s) {
     *s = (lf_emu_trim_status_t) {
         .mode = LF_EMU_MODE_TRIM, .trim_ppm10 = -1086, .fields = 0x102, .looks = 3, .refused = 4, .checks = 5, .differed = 6,
+        .drives = true,
     };
 }
 static void lf_tag_data_reload(tag_specific_type_t type) { loads += type == slot_type; }
@@ -235,13 +236,13 @@ int main(void) {
     record[0] = 2;
     assert(run(IDENTIFY, record, 40) == STATUS_PAR_ERR);
     // Modes that aren't built are refused, and the slot keeps its options. The active slot loads its card again.
-    assert((RUN(OPTIONS, 7, LF_EMU_MODE_DRIVE, 0, 0, 0) == STATUS_NOT_IMPLEMENTED));
     assert((RUN(OPTIONS, 7, LF_EMU_MODE_AUTO, 0, 0, 0) == STATUS_NOT_IMPLEMENTED));
     assert(options[7].mode == LF_EMU_MODE_TRIM && loads == 1);
+    assert((RUN(OPTIONS, 7, LF_EMU_MODE_DRIVE, 0, 0, 0) == STATUS_SUCCESS && options[7].mode == LF_EMU_MODE_DRIVE));
     assert((RUN(OPTIONS, 0) == STATUS_SUCCESS && loads == 1));
     assert((RUN(OPTIONS, 0, LF_EMU_MODE_TRIM, 0, 0, 0) == STATUS_SUCCESS && loads == 2));
 
-    static const uint8_t header[] = {2, 0xFF, 0xFF, 0xFB, 0xC2, 1, 2, 0, 3, 0, 4, 0, 5, 0, 6};
+    static const uint8_t header[] = {2, 0xFF, 0xFF, 0xFB, 0xC2, 1, 2, 0, 3, 0, 4, 0, 5, 0, 6, 1};
     static const uint8_t look[] = {0xFF, 0xFF, 0xFB, 0xC2, 6, 0xA4, 40, 0};
     assert(run(EMU_STATUS, NULL, 0) == STATUS_SUCCESS);
     assert(frame.length == sizeof(header) && memcmp(frame.data, header, sizeof(header)) == 0);

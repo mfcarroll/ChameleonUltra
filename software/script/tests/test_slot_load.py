@@ -51,6 +51,7 @@ enum { LF_MOD, LF_RSSI };
 enum { RGB_BLUE, RGB_GREEN };
 #define TAG_FIELD_LED_ON() ((void)0);
 #define TAG_FIELD_LED_OFF() ((void)0);
+static inline void nrf_gpio_pin_set(int pin) { (void)pin; }
 static inline void nrf_gpio_pin_clear(int pin) { (void)pin; }
 static inline void nrf_gpio_cfg_output(int pin) { (void)pin; }
 static inline void bsp_delay_us(uint32_t us) { (void)us; }
