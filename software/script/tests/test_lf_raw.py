@@ -198,6 +198,17 @@ class TestLfRaw(unittest.TestCase):
             (line,) = run_records([record])
             self.assertEqual(" ".join(f"{b:08X}" for b in blocks), line.strip())
 
+    def test_undamped_period_of_a_slow_fsk_terminator(self):
+        # RF/255 and three tone periods of 75 cycles leave 285 undamped cycles. At 134.2 kHz that is 33,915 ticks, and an
+        # entry holds 32,766.
+        mod = lf_raw.Modulation(lf_raw.FSK, 0, 255, 75, 75, lf_raw.TERMINATOR, 32)
+        faster = mod._replace(flags=lf_raw.TERMINATOR | lf_raw.CARRIER_134)
+        frame = bytes(lf_raw.FRAME_MAX_BYTES)
+        records = [bytes([1, 0, 0, 0]) + m.pack() + frame for m in (mod, faster)]
+        valid, invalid = run_records(records)
+        self.assertNotEqual("invalid", valid)
+        self.assertEqual("invalid", invalid)
+
     def test_client_refuses(self):
         for blocks in (
             [0x00148040, 0],  # one block short

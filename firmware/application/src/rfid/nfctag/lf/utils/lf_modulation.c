@@ -46,6 +46,9 @@ static bool put(lf_wave_t *w, uint16_t channel_0, uint16_t counter_top) {
     return true;
 }
 
+// The largest counter_top whose compare value, one more, stays below the polarity bit
+#define COUNTER_TOP_MAX (POLARITY - 2)
+
 // Holds one level for a whole entry. LF_MOD is low, which leaves the antenna undamped, until the counter reaches the
 // compare value. For an undamped entry that value is above counter_top. If they were equal, the output could glitch for
 // one tick.
@@ -123,8 +126,10 @@ static bool fsk_terminator(const lf_modulation_t *m, uint8_t div, lf_wave_t *w) 
                 return false;
             }
         }
-        // This also makes up for the tone's rounding, so the frame starts on a bit boundary
-        if (!put_level(w, true, (2u * m->bit_cycles - tone_cycles) * w->ticks_per_cycle)) {
+        // This also makes up for the tone's rounding, so the frame starts on a bit boundary. At 134.2 kHz, the slowest
+        // bits don't fit one entry.
+        const uint32_t undamped = (2u * m->bit_cycles - tone_cycles) * w->ticks_per_cycle;
+        if (undamped > COUNTER_TOP_MAX || !put_level(w, true, (uint16_t)undamped)) {
             return false;
         }
     }
