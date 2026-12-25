@@ -32,6 +32,7 @@ _Static_assert(LF_CARRIER_WORK_N * sizeof(float) <= LF_ADC_BUF_SIZE * sizeof(nrf
 static bool m_count_ready = false;      // the PPI channels are allocated
 static nrf_ppi_channel_t m_ppi_end;     // the SAADC's END captures COUNT_END
 static nrf_ppi_channel_t m_ppi_start;   // COUNT_START starts the PWM
+static uint32_t m_capture_end;          // COUNT_END of the last capture
 static lf_carrier_crest_t m_crest;
 
 static lf_carrier_result_t m_log[LF_CARRIER_LOG_N];
@@ -78,6 +79,8 @@ static bool capture(nrf_saadc_value_t *buf, uint16_t n) {
     if (done) {
         nrf_saadc_task_trigger(NRF_SAADC_TASK_SAMPLE);  // the SAADC's own timer takes the rest
         done = wait_for(NRF_SAADC_EVENT_END, n * 10u + 200u);
+        // Read this before the STOP task, which can raise END again. Only lf_carrier_find_crest() uses it.
+        m_capture_end = nrf_timer_cc_read(COUNT, COUNT_END);
     }
     nrf_gpio_pin_clear(LF_MOD);
 
@@ -157,8 +160,7 @@ bool lf_carrier_find_crest(int32_t ppm10) {
     if (count_begin()) {
         // END comes a fixed time after the last sample. PHASE_OFFSET in lf_emu_trim.c was measured with that delay in it.
         found = capture(samples, SKIP_N + LF_CARRIER_CREST_N) &&
-                lf_carrier_crest(samples + SKIP_N, LF_CARRIER_LOOK_HZ, ppm10, nrf_timer_cc_read(COUNT, COUNT_END),
-                                 &m_crest);
+                lf_carrier_crest(samples + SKIP_N, LF_CARRIER_LOOK_HZ, ppm10, m_capture_end, &m_crest);
         nrfx_ppi_channel_disable(m_ppi_end);
         if (!found) {
             count_end();
@@ -168,8 +170,8 @@ bool lf_carrier_find_crest(int32_t ppm10) {
     return found;
 }
 
-void lf_carrier_start_burst(uint32_t start_task, uint8_t offset, uint32_t burst_ticks) {
-    const int32_t start_offset = offset - lf_carrier_drift(&m_crest, burst_ticks) / 2;
+void lf_carrier_start_burst(uint32_t start_task, uint8_t offset, uint32_t frame_ticks, uint16_t frames) {
+    const int32_t start_offset = offset - lf_carrier_drift(&m_crest, frame_ticks, frames) / 2;
     // The channel goes on while COUNT_START holds a count that has passed. From then on, a match always starts the PWM.
     nrf_timer_cc_write(COUNT, COUNT_START, count_now() - 1u);
     nrf_timer_event_clear(COUNT, COUNT_START_EVENT);

@@ -135,7 +135,8 @@ uint32_t lf_carrier_next(const lf_carrier_crest_t *c, int32_t offset, uint32_t e
     return first + (uint32_t)((periods * c->period_q16 + 0xFFFFu) >> 16);
 }
 
-int32_t lf_carrier_drift(const lf_carrier_crest_t *c, uint32_t ticks) {
-    const uint32_t over = (uint32_t)(((uint64_t)ticks << 16) % c->period_q16);
-    return (over > c->period_q16 / 2u ? (int32_t)(over - c->period_q16) : (int32_t)over) / 65536;
+int32_t lf_carrier_drift(const lf_carrier_crest_t *c, uint32_t frame_ticks, uint16_t frames) {
+    const uint32_t over = (uint32_t)(((uint64_t)frame_ticks << 16) % c->period_q16);
+    const int64_t per_frame = over > c->period_q16 / 2u ? (int64_t)over - c->period_q16 : (int64_t)over;
+    return (int32_t)(per_frame * frames / 65536);
 }

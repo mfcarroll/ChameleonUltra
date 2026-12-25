@@ -63,6 +63,7 @@ bool lf_carrier_crest(const int16_t *x, uint32_t nominal_hz, int32_t ppm10, uint
 // c->at.
 uint32_t lf_carrier_next(const lf_carrier_crest_t *c, int32_t offset, uint32_t earliest);
 
-// How many ticks the end of a waveform of this length is from its start's phase. > 0: it ends late. A frame is a whole
-// number of carrier cycles, but its trim is a whole number of ticks, so a burst drifts a little.
-int32_t lf_carrier_drift(const lf_carrier_crest_t *c, uint32_t ticks);
+// How many ticks after its first phase a burst ends. < 0: it ends early. A frame is a whole number of carrier cycles, but
+// its trim is a whole number of ticks. That makes a burst of half a second drift by up to about 20 ticks, or 60 for the
+// shortest raw frames.
+int32_t lf_carrier_drift(const lf_carrier_crest_t *c, uint32_t frame_ticks, uint16_t frames);

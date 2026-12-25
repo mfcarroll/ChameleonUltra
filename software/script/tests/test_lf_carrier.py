@@ -158,11 +158,13 @@ int main(int argc, char **argv) {
                 printf("%f %d %u\n", period, offset, ahead);
                 return 1;
             }
-            // A burst that is this many ticks off a whole number of cycles
-            const double off = (uniform() - 0.5) * 0.9 * period;
-            const uint32_t length = (uint32_t)llround(period * floor(uniform() * 65000) + 1000 * period + off);
-            if (fabs(lf_carrier_drift(&c, length) - off) > 2.1) {
-                printf("%f %f %u\\n", period, off, length);
+            // Each frame is this many ticks off a whole number of cycles. All of them can come to more than half a cycle.
+            const uint16_t frames = 2 + (uint16_t)(uniform() * 254);
+            const double cycles = 512 + floor(uniform() * 7000);
+            const uint32_t length = (uint32_t)llround(period * cycles + uniform() * 2 - 1);
+            const double off = (length - period * cycles) * frames;
+            if (fabs(lf_carrier_drift(&c, length, frames) - off) > 1.1 + cycles * frames / 131072) {
+                printf("%f %f %u\n", period, off, length);
                 return 1;
             }
         }
@@ -371,7 +373,7 @@ class TestLfCarrier(unittest.TestCase):
             self.assertLess(ripple, 50)
 
     def test_crest(self):
-        # In ticks of the 128 in a carrier cycle. A burst's phase has 40 to spare.
+        # In ticks of the 128 in a carrier cycle. A burst's phase has about 30 to spare.
         for ripple, limit, worst in ((1700, 1.0, 4), (400, 2.5, 9), (100, 9.0, 35)):
             for ppm in (-10448, -108.6, 0, 2068):
                 with self.subTest(ripple=ripple, ppm=ppm):

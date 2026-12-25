@@ -36,8 +36,8 @@ static bool lf_emu_trim_on_burst(uint8_t *offset) {
     *offset = 77;
     return phased;
 }
-static void lf_carrier_start_burst(uint32_t start_task, uint8_t offset, uint32_t burst_ticks) {
-    assert(phased && !started && start_task == 0x4001C008 && offset == 77 && burst_ticks == played_ticks);
+static void lf_carrier_start_burst(uint32_t start_task, uint8_t offset, uint32_t frame_ticks, uint16_t frames) {
+    assert(phased && !started && start_task == 0x4001C008 && offset == 77 && frame_ticks * frames == played_ticks);
     started = true;
 }
 

@@ -250,7 +250,7 @@ PHASE = r"""
 // reads of an untrimmed card, whose phase slides through the whole cycle.
 static const double curve[17] = {0.05, 0.33, 0.72, 1.00, 0.97, 0.92, 0.87, 0.84, 0.80,
                                  0.77, 0.73, 0.69, 0.64, 0.59, 0.50, 0.34, 0.05};
-// That phase at the Proxmark3, in ticks after the crest that lf_carrier_find_crest() gives
+// That phase at the Proxmark3, in ticks after the crest that lf_carrier_find_crest() gives. Not measured yet.
 #define PROXMARK_NULL (7)
 // Reads with less than this failed
 #define READABLE (0.25)
@@ -300,7 +300,7 @@ static void play(bool aligned) {
         assert(lf_emu_trim_on_burst(&offset));
         now += 2000 + rand() % 512;  // the arithmetic
         // As lf_carrier_start_burst()
-        const double start = aligned ? (double)lf_carrier_next(&crest, offset - lf_carrier_drift(&crest, burst) / 2,
+        const double start = aligned ? (double)lf_carrier_next(&crest, offset - lf_carrier_drift(&crest, played.ticks, burst / played.ticks) / 2,
                                                                (uint32_t)now + 1024)
                                      : now + rand() % 128;
         for (int p = 0; p < PARTS; p++) {

@@ -74,7 +74,7 @@ static void play_burst(void) {
                                                flags);
     }
     if (phased) {
-        lf_carrier_start_burst(start_task, offset, m_frames_per_burst * m_frame_ticks);
+        lf_carrier_start_burst(start_task, offset, m_frame_ticks, m_frames_per_burst);
     }
 }
 
@@ -106,7 +106,8 @@ bool is_lf_field_exists(void) {
  *
  * This function is called from interrupt context so it is very important
  * to return quickly. Don't put busy loops or any other CPU intensive actions here.
- * The one exception is a slot that plays trimmed: lf_emu_trim_on_field() takes about 9 ms.
+ * The one exception is a slot that plays trimmed: lf_emu_trim_on_field() takes about 9 ms, and play_burst() about 1 ms
+ * for a PSK card.
  * It is also not allowed to call soft device functions from it (if LPCOMP IRQ
  * priority is set to APP_IRQ_PRIORITY_HIGH).
  */

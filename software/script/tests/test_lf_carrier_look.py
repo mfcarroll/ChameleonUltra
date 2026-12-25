@@ -253,6 +253,12 @@ void nrf_saadc_task_trigger(nrf_saadc_task_t task) {
         end_at = now_us + dma_n * 158 / 16;
     } else {
         events[NRF_SAADC_EVENT_STOPPED] = true;
+        // The SDK's driver says that STOP can raise END again
+        for (int c = 0; c < 2; c++) {
+            if (ppi[c].on && ppi[c].event == 0x300 + NRF_SAADC_EVENT_END) {
+                cc[2] = (uint32_t)ticks - base + 50;
+            }
+        }
         end_at = 0;
     }
 }
@@ -334,11 +340,11 @@ int main(void) {
         pwm_started = 0;
         // A burst that ends `drift` ticks late starts half of that early
         const double period = 128 / (1 + ppm / 1e6);
-        const int drift = i % 41 - 20;
-        lf_carrier_start_burst(PWM_TASK, offset, (uint32_t)lround(62500 * period) + drift);
+        const int drift = i % 5 - 2;
+        lf_carrier_start_burst(PWM_TASK, offset, (uint32_t)lround(7000 * period) + drift, 9);
         assert(pwm_started >= asked && pwm_started - asked < (i % 5 ? 1500 : 5000));
         assert(!counting && !ppi[0].on && !ppi[1].on);
-        const double turns = ((double)(pwm_started - carrier_start - DMA_LAG) - offset + drift / 2.0) / period;
+        const double turns = ((double)(pwm_started - carrier_start - DMA_LAG) - offset + (lround(7000 * period) + drift - 7000 * period) * 9 / 2) / period;
         assert(fabs(turns - round(turns)) * period < 4);
     }
     // No capture, or no carrier: the timer stops
