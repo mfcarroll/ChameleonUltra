@@ -29,7 +29,7 @@ typedef struct {
 // p must have a decode function, a frame of 1 to LF_FRAME_MAX_BITS bits and at most LF_PROTOCOL_DATA_MAX bytes of data
 void lf_frame_check_start(lf_frame_check_t *c, const protocol *p);
 
-// Forgets a stream's bits after an interruption. Its candidate stays.
+// Forgets a stream's bits after an interruption. Its candidate stays, so `cycles` must still count the time.
 void lf_frame_check_break(lf_frame_check_t *c, uint8_t stream);
 
 // Adds one bit to a stream. Returns true once two frames, a whole number of repeats apart, have decoded to the same

@@ -12,11 +12,12 @@ extern "C" {
 #define FSK_MAX_BITRATE   (128)
 
 typedef struct {
-    uint8_t bitrate; // 50 or 64
+    uint8_t bitrate; // carrier cycles per bit, 1 to FSK_MAX_BITRATE
     uint8_t c;
     bool dc_block;   // subtract a running DC baseline before Goertzel (off by default)
     bool dc_seen;    // running-baseline initialised
     float dc_run;    // IIR-tracked DC baseline
+    float contrast;  // of the newest bit: 1 if it holds only one of the two subcarriers, 0 if it holds as much of both
     uint16_t samples[FSK_MAX_BITRATE];
     float goertzel_fc_8;   // for a 0, fc/8 unless fsk_set_divisors() changes it
     float goertzel_fc_10;  // for a 1, fc/10 unless fsk_set_divisors() changes it

@@ -190,6 +190,49 @@ int main(void) {
 """
 )
 
+WEAK = (
+    FSK
+    + r"""
+// Without a checksum, only the reader keeps a misread bit out of the card
+static bool weak_decode(const uint8_t *frame, uint8_t *data) {
+    if (lf_bits_get(frame, 0, 16) != card_preamble) {
+        return false;
+    }
+    memcpy(data, frame + 2, 96 / 8 - 3);
+    return true;
+}
+
+int main(void) {
+    uint32_t wrong = 0;
+    uint32_t reads = 0;
+    uint32_t missed = 0;
+    for (size_t s = 0; s < 3; s += 2) {
+        for (size_t r = 0; r < COUNT(rates); r++) {
+            protocol p = fsk_type(s, rates[r], 96);
+            p.decode = weak_decode;
+            for (uint8_t i = 0; i < 4; i++) {
+                uint8_t card[CARD_DATA_MAX];
+                uint8_t data[LF_PROTOCOL_DATA_MAX];
+                random_card(card, p.data_size);
+                const air_t air = air_from_card(&p, card);
+                for (uint32_t start = 0; start < rates[r]; start++) {
+                    const uint32_t offset = random_below(96) * rates[r];
+                    const double noise = i % 2 ? 100 : 0;
+                    const uint32_t found = read_air(&p, &air, (capture_t) {offset + start, 1.0, 1000, noise, 8000, 0}, data);
+                    reads++;
+                    missed += found == 0;
+                    wrong += found && memcmp(data, card, p.data_size) != 0;
+                }
+                free(air.level);
+            }
+        }
+    }
+    fprintf(stderr, "no checksum: %u reads, %u wrong, %u missed\n", reads, wrong, missed);
+    return wrong != 0 || missed != 0;
+}
+"""
+)
+
 RULES = (
     FSK
     + r"""
@@ -216,6 +259,9 @@ int main(void) {
         assert(!lf_fsk_demod_start(&d, &p));
         lf_fsk_demod_stop(&d);
     }
+    const protocol too_large = {.data_size = LF_PROTOCOL_DATA_MAX + 1, .mod = fsk_type(0, 50, 96).mod, .decode = decode_96};
+    assert(!lf_fsk_demod_start(&d, &too_large));
+    lf_fsk_demod_stop(&d);
     protocol no_decode = fsk_type(0, 50, 96);
     no_decode.decode = NULL;
     assert(!lf_fsk_demod_start(&d, &no_decode));
@@ -241,6 +287,7 @@ static antenna_t antenna;
 static uint32_t now;
 static uint32_t batches_per_pass;
 static bool negative;
+static uint32_t lost_batch;  // the number of a batch that never reaches the reader. 0: none
 void bsp_wdt_feed(void) {
     assert(field_on && callback != NULL);
     for (uint32_t b = 0; b < batches_per_pass; b++) {
@@ -251,6 +298,8 @@ void bsp_wdt_feed(void) {
             now++;
         }
         callback(buffer, BATCH);
+        // Two batches in a row, before the read loop runs: the first one is lost
+        b -= lost_batch != 0 && now / BATCH == lost_batch;
     }
     timer.time = now / 125;
 }
@@ -273,6 +322,12 @@ int main(void) {
     air = air_from_card(&p, card);
     capture = (capture_t) {123, 1.0, 1000, 50, 8000, false};
     assert(read_card(&p, card, 1));
+    // One batch lost: the read takes at most three frames after it, and it stops as soon as it has the card
+    for (lost_batch = 1; lost_batch < 7; lost_batch++) {
+        assert(read_card(&p, card, 1));
+        assert(now < (lost_batch + 2) * BATCH + 3 * 96 * 50);
+    }
+    lost_batch = 0;
     // Every other batch lost: no whole frame arrives
     assert(!read_card(&p, card, 2));
     // No card, and samples below zero
@@ -302,6 +357,9 @@ class TestLfFskReader(unittest.TestCase):
 
     def test_reports_no_wrong_card(self):
         print(run(NOISE), end="")
+
+    def test_misread_bits(self):
+        run(WEAK)
 
     def test_refuses_other_types(self):
         run(RULES)

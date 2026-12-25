@@ -13,13 +13,14 @@ typedef struct {
     // One of the two is then within a quarter of a bit of the card's boundaries.
     fsk_t *fsk[LF_FRAME_STREAMS];
     uint8_t skip;  // samples that the second decoder still leaves out
+    float contrast[LF_FRAME_STREAMS];  // running mean of fsk_t.contrast
 } lf_fsk_demod_t;
 
 // Returns false if this reader can't read the type, or if there isn't enough memory. Call lf_fsk_demod_stop() either way.
 bool lf_fsk_demod_start(lf_fsk_demod_t *d, const protocol *p);
 void lf_fsk_demod_stop(lf_fsk_demod_t *d);
 
-// Forgets the bits so far. Call it when samples are missing.
+// Starts over with the bits and the candidates. Call it when an unknown number of samples is missing.
 void lf_fsk_demod_break(lf_fsk_demod_t *d);
 
 // Returns true once it has a card, and writes p->data_size bytes to data
