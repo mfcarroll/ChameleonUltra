@@ -7932,6 +7932,16 @@ class LFEM410xEconfig(SlotIndexArgsAndGoUnit, LFEMIdArgsUnit):
         return parser
 
     def on_exec(self, args: argparse.Namespace):
+        # EM410x cards at other bit rates have their own tag types and commands
+        slot_info = self.cmd.get_slot_info()[SlotNumber.to_fw(self.slot_num)]
+        protocol = LF_PROTOCOLS.get(slot_info["lf"])
+        if protocol is not None and slot_info["lf"] not in (
+            TagSpecificType.EM410X,
+            TagSpecificType.EM410X_ELECTRA,
+        ):
+            raise ArgsParserError(
+                f"Slot {self.slot_num} is a {protocol.title} slot. Use `lf {protocol.name} econfig`"
+            )
         if args.id is not None:
             self.cmd.em410x_set_emu_id(bytes.fromhex(args.id))
             print(" - Set em410x tag id success.")
