@@ -225,6 +225,8 @@ class TestLfRaw(unittest.TestCase):
         valid, invalid = run_records(records)
         self.assertNotEqual("invalid", valid)
         self.assertEqual("invalid", invalid)
+        self.assertIsNone(lf_raw.refusal(mod, frame))
+        self.assertIsNotNone(lf_raw.refusal(faster, frame))
 
     def test_client_refuses(self):
         for blocks in (
@@ -263,6 +265,8 @@ class TestLfRaw(unittest.TestCase):
             assert mod is not None
             if rng.random() < 0.5:
                 mod = mod._replace(flags=mod.flags | lf_raw.TERMINATOR)
+            if rng.random() < 0.3:
+                mod = mod._replace(flags=mod.flags | lf_raw.CARRIER_134)
             records.append(bytes([1, 0, 0, 0]) + mod.pack() + frame.ljust(28, b"\x00"))
             playable.append(lf_raw.refusal(mod, frame) is None)
         output = run_records(records)

@@ -25,6 +25,9 @@ FRAME_MAX_BYTES = 28
 # The entries in the firmware's waveform buffer (LF_WAVE_MAX_ENTRIES) and the PWM's shortest period
 WAVE_MAX_ENTRIES = 1408
 COUNTER_TOP_MIN = 3
+# With CARRIER_134, the PWM runs at 16 MHz and an entry holds at most this many of its ticks
+TICKS_PER_CYCLE_134 = 119
+COUNTER_TOP_MAX = 0x7FFE
 
 # T5577 block 0
 RATES = (8, 16, 32, 40, 50, 64, 100, 128)
@@ -89,6 +92,7 @@ def describe_differences(flags: int) -> list[str]:
     texts = {
         TERMINATOR: "only one of the raw card and this type has a sequence terminator",
         INVERT: "this type swaps the raw card's two signal levels",
+        CARRIER_134: "only one of the raw card and this type plays at 134.2 kHz",
     }
     known = [text for flag, text in texts.items() if flags & flag]
     unknown = flags & ~sum(texts)
@@ -147,14 +151,16 @@ def fsk_entries(mod: Modulation, frame: bytes) -> int:
     """The waveform entries that an FSK frame takes, one per subcarrier period. 0 if a bit is too short for one."""
     divs = (mod.sub_div_0, mod.sub_div_1)[:: -1 if mod.flags & INVERT else 1]
     edge = (mod.flags & FSK_EDGE_MASK) >> FSK_EDGE_SHIFT
+    ticks = TICKS_PER_CYCLE_134 if mod.flags & CARRIER_134 else 1
     entries = 0
     if mod.flags & TERMINATOR:
         periods = (mod.bit_cycles + divs[1] // 2) // divs[1]
         # An undamped entry follows the tone and fills two bit periods
+        undamped = (2 * mod.bit_cycles - periods * divs[1]) * ticks
         if (
             periods == 0
-            or 2 * mod.bit_cycles - periods * divs[1] < COUNTER_TOP_MIN
-            or divs[1] < COUNTER_TOP_MIN
+            or not COUNTER_TOP_MIN <= undamped <= COUNTER_TOP_MAX
+            or divs[1] * ticks < COUNTER_TOP_MIN
         ):
             return 0
         entries = 2 * (periods + 1)
@@ -169,7 +175,7 @@ def fsk_entries(mod: Modulation, frame: bytes) -> int:
             periods = -(-left // div)
         else:
             periods = -((div - 2 * left) // (2 * div))
-        if periods <= 0 or div < COUNTER_TOP_MIN:
+        if periods <= 0 or div * ticks < COUNTER_TOP_MIN:
             return 0
         cycles += periods * div
         entries += periods
@@ -178,7 +184,7 @@ def fsk_entries(mod: Modulation, frame: bytes) -> int:
 
 def has_known_values(mod: Modulation) -> bool:
     """The twin of only_known_values() in the firmware's lf_raw.c, with the ranges that the modulators check"""
-    flags = INVERT | TWICE
+    flags = INVERT | TWICE | CARRIER_134
     if mod.modulation == ASK:
         flags |= TERMINATOR
         known = mod.coding <= BIPHASE and mod.sub_div_0 == mod.sub_div_1 == 0
@@ -218,6 +224,8 @@ def refusal(mod: Modulation, frame: bytes) -> Union[str, None]:
         return f"PSK needs a bit rate that is a multiple of its subcarrier, and RF/{mod.bit_cycles} isn't one of fc/{mod.sub_div_0}"
     if mod.modulation == ASK:
         shortest = mod.bit_cycles // 2 if mod.coding == BIPHASE else mod.bit_cycles
+        if mod.flags & CARRIER_134:
+            shortest *= TICKS_PER_CYCLE_134
         if shortest < COUNTER_TOP_MIN:
             return f"RF/{mod.bit_cycles} is too fast for the Chameleon with this modulation"
         if mod.coding != NRZ and mod.bit_cycles % 2:

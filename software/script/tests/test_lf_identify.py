@@ -182,15 +182,20 @@ class TestIdentify(unittest.TestCase):
             self.assertEqual({number: data} if fdxb else {}, matches)
 
     def test_only_a_terminator_differs(self):
-        """Every type here plays its own T55x7 clone's signal, except for the terminator."""
+        """A type plays its own T55x7 clone's signal, except for the terminator, FDX-B's carrier and PAC's levels."""
+        always = {
+            TagSpecificType.FDXB: lf_raw.CARRIER_134,
+            TagSpecificType.PAC: lf_raw.INVERT,
+        }
         records, expected = [], []
         for number, data, blocks in self.cards:
             records.append(lf_raw.record_from_t55xx(blocks))
-            expected.append((number, (data, 0)))
+            differences = always.get(number, 0)
+            expected.append((number, (data, differences)))
             if blocks[0] & 0x08 and not blocks[0] & 0x20000:
                 blocks = [blocks[0] ^ 0x08, *blocks[1:]]
                 records.append(lf_raw.record_from_t55xx(blocks))
-                expected.append((number, (data, lf_raw.TERMINATOR)))
+                expected.append((number, (data, differences | lf_raw.TERMINATOR)))
         self.assertIn(lf_raw.TERMINATOR, [match[1] for _, match in expected])
         for (number, match), matches in zip(expected, identify_signals(records)):
             self.assertEqual(match, matches.get(number), TagSpecificType(number))
