@@ -15,8 +15,12 @@ from lf_protocols import LFProtocol
 ASK, FSK, PSK = 1, 2, 3
 NRZ, MANCHESTER, BIPHASE = 0, 1, 2
 INVERT, TWICE, TERMINATOR = 0x01, 0x02, 0x04
+# Where an FSK bit ends, in bits 4 and 5 of the flags
+FSK_EDGE_SHIFT, FSK_EDGE_MASK = 4, 0x30
+FSK_CEIL, FSK_FIXED = 1, 2
 
-RECORD_VERSION = 1
+# The record version, then three zeros
+RECORD_HEADER = bytes([1, 0, 0, 0])
 FRAME_MAX_BYTES = 28
 # The entries in the firmware's waveform buffer (LF_WAVE_MAX_ENTRIES) and the PWM's shortest period
 WAVE_MAX_ENTRIES = 1408
@@ -139,23 +143,60 @@ def modulation_from_t55xx(block0: int) -> Union[Modulation, None]:
 
 def fsk_entries(mod: Modulation, frame: bytes) -> int:
     """The waveform entries that an FSK frame takes, one per subcarrier period. 0 if a bit is too short for one."""
+    divs = (mod.sub_div_0, mod.sub_div_1)[:: -1 if mod.flags & INVERT else 1]
+    edge = (mod.flags & FSK_EDGE_MASK) >> FSK_EDGE_SHIFT
     entries = 0
     if mod.flags & TERMINATOR:
-        periods = (mod.bit_cycles + mod.sub_div_1 // 2) // mod.sub_div_1
-        if periods == 0:
+        periods = (mod.bit_cycles + divs[1] // 2) // divs[1]
+        # An undamped entry follows the tone and fills two bit periods
+        if (
+            periods == 0
+            or 2 * mod.bit_cycles - periods * divs[1] < COUNTER_TOP_MIN
+            or divs[1] < COUNTER_TOP_MIN
+        ):
             return 0
         entries = 2 * (periods + 1)
     cycles = 0
-    for i in range(mod.frame_bits):
-        div = mod.sub_div_1 if frame[i // 8] >> (7 - i % 8) & 1 else mod.sub_div_0
-        periods = 0
-        while 2 * cycles + div < 2 * (i + 1) * mod.bit_cycles:
-            cycles += div
-            periods += 1
-        if periods == 0:
+    for i in range(mod.frame_bits * (2 if mod.flags & TWICE else 1)):
+        k = i % mod.frame_bits
+        div = divs[frame[k // 8] >> (7 - k % 8) & 1]
+        left = (i + 1) * mod.bit_cycles - cycles
+        if edge == FSK_FIXED:
+            periods = (mod.bit_cycles + div // 2) // div
+        elif edge == FSK_CEIL:
+            periods = -(-left // div)
+        else:
+            periods = -((div - 2 * left) // (2 * div))
+        if periods <= 0 or div < COUNTER_TOP_MIN:
             return 0
+        cycles += periods * div
         entries += periods
     return entries
+
+
+def has_known_values(mod: Modulation) -> bool:
+    """The twin of only_known_values() in the firmware's lf_raw.c, with the ranges that the modulators check"""
+    flags = INVERT | TWICE
+    if mod.modulation == ASK:
+        flags |= TERMINATOR
+        known = mod.coding <= BIPHASE and mod.sub_div_0 == mod.sub_div_1 == 0
+    elif mod.modulation == FSK:
+        flags |= TERMINATOR | FSK_EDGE_MASK
+        known = (
+            mod.coding == 0
+            and 0 not in (mod.sub_div_0, mod.sub_div_1)
+            and mod.flags & FSK_EDGE_MASK != FSK_EDGE_MASK
+        )
+    elif mod.modulation == PSK:
+        known = 1 <= mod.coding <= 3 and mod.sub_div_0 != 0 and mod.sub_div_1 == 0
+    else:
+        return False
+    return (
+        known
+        and not mod.flags & ~flags
+        and mod.bit_cycles != 0
+        and 1 <= mod.frame_bits <= FRAME_MAX_BYTES * 8
+    )
 
 
 def refusal(mod: Modulation, frame: bytes) -> Union[str, None]:
@@ -164,12 +205,23 @@ def refusal(mod: Modulation, frame: bytes) -> Union[str, None]:
         mod.modulation == PSK or (mod.modulation == ASK and mod.coding == BIPHASE)
     ):
         return "The Chameleon can't play the sequence terminator (block 0 bit 0x00000008) with biphase or PSK"
+    if not has_known_values(mod):
+        return "The Chameleon doesn't know this air format"
+    if mod.flags & TERMINATOR and (
+        mod.flags & TWICE
+        or (mod.modulation == ASK and (mod.coding == NRZ) != bool(mod.flags & INVERT))
+    ):
+        return "The Chameleon can't play the sequence terminator with this air format's flags"
     if mod.modulation == PSK and mod.bit_cycles % mod.sub_div_0:
         return f"PSK needs a bit rate that is a multiple of its subcarrier, and RF/{mod.bit_cycles} isn't one of fc/{mod.sub_div_0}"
     if mod.modulation == ASK:
         shortest = mod.bit_cycles // 2 if mod.coding == BIPHASE else mod.bit_cycles
         if shortest < COUNTER_TOP_MIN:
             return f"RF/{mod.bit_cycles} is too fast for the Chameleon with this modulation"
+        if mod.coding != NRZ and mod.bit_cycles % 2:
+            return (
+                f"RF/{mod.bit_cycles} has no middle of the bit in whole carrier cycles"
+            )
     if mod.modulation == FSK:
         entries = fsk_entries(mod, frame)
         if entries == 0:
@@ -224,8 +276,7 @@ def record_from_t55xx(blocks: list[int]) -> bytes:
     reason = refusal(mod, frame)
     if reason is not None:
         raise ArgsParserError(reason)
-    header = bytes([RECORD_VERSION, 0, 0, 0]) + mod.pack()
-    return header + frame.ljust(FRAME_MAX_BYTES, b"\x00")
+    return RECORD_HEADER + mod.pack() + frame.ljust(FRAME_MAX_BYTES, b"\x00")
 
 
 def blocks_from_dump(path: Path) -> list[int]:
@@ -278,9 +329,16 @@ class RawLF(LFProtocol):
         return record_from_t55xx([int(word, 16) for word in words])
 
     def describe_card(self, card_data: bytes) -> list[tuple[str, str]]:
-        if len(card_data) != 12 + FRAME_MAX_BYTES or card_data[0] != RECORD_VERSION:
-            return [("Data", card_data.hex().upper())]
+        if len(card_data) != 12 + FRAME_MAX_BYTES or card_data[:4] != RECORD_HEADER:
+            raise ValueError("This isn't a raw LF record")
         mod = Modulation(*struct.unpack("<6BH", card_data[4:12]))
+        reason = refusal(mod, card_data[12:])
+        if reason is not None:
+            raise ValueError(reason)
+        if int.from_bytes(card_data[12:], "big") % (
+            1 << (FRAME_MAX_BYTES * 8 - mod.frame_bits)
+        ):
+            raise ValueError("The raw LF record has bits past the end of its frame")
         frame = card_data[12 : 12 + (mod.frame_bits + 7) // 8]
         return [("Format", str(mod)), ("Frame", frame.hex().upper())]
 
