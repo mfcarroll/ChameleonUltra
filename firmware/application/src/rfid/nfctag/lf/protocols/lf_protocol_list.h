@@ -40,7 +40,7 @@ LF_PROTOCOL(em410x_electra)
 // 209, Keri NXT
 // LF_PROTOCOL(keri_nxt)
 // 210, FDX-A
-// LF_PROTOCOL(fdxa)
+LF_PROTOCOL(fdxa)
 // 301, Indala 224-bit
 // LF_PROTOCOL(indala_224)
 // 302, Keri
