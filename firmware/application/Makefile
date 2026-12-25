@@ -42,6 +42,7 @@ SRC_FILES += \
   $(PROJ_DIR)/rfid/nfctag/lf/utils/lf_modulation.c \
   $(PROJ_DIR)/rfid/nfctag/lf/utils/lf_bits.c \
   $(PROJ_DIR)/rfid/nfctag/lf/utils/lf_wave.c \
+  $(PROJ_DIR)/rfid/nfctag/lf/utils/line_fit.c \
   $(PROJ_DIR)/rfid/nfctag/lf/protocols/em410x.c \
   $(PROJ_DIR)/rfid/nfctag/lf/protocols/hidprox.c \
   $(PROJ_DIR)/rfid/nfctag/lf/protocols/pac.c \
