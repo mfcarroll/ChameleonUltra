@@ -25,8 +25,8 @@ bool lf_carrier_check(int32_t learned_ppm10, bool *differs);
 
 // These two start a burst at a chosen phase of the reader's carrier. TIMER1 counts at 16 MHz from the first call to the
 // end of the second.
-// Finds a crest of the carrier, which runs at ppm10. It takes about 1 ms, with LF_MOD on. If this returns false, start the burst
-// without lf_carrier_start_burst().
+// Finds a crest of the carrier, which runs at ppm10. It takes about 1 ms, with LF_MOD on. If this returns false, start
+// the burst without lf_carrier_start_burst().
 bool lf_carrier_find_crest(int32_t ppm10);
 // Starts a burst of frames x frame_ticks so that its middle is offset ticks after a crest. Returns once the PWM has
 // started, within about 0.1 ms. start_task is what nrfx's playback functions return with NRFX_PWM_FLAG_START_VIA_TASK.

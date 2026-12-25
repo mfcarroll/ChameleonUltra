@@ -64,6 +64,6 @@ bool lf_carrier_crest(const int16_t *x, uint32_t nominal_hz, int32_t ppm10, uint
 uint32_t lf_carrier_next(const lf_carrier_crest_t *c, int32_t offset, uint32_t earliest);
 
 // How many ticks after its first phase a burst ends. < 0: it ends early. A frame is a whole number of carrier cycles, but
-// its trim is a whole number of ticks. That makes a burst of half a second drift by up to about 20 ticks, or 60 for the
-// shortest raw frames.
+// its trim is a whole number of ticks. A burst of half a second drifts by up to about 20 ticks for most cards,
+// and 120 for the shortest raw frame.
 int32_t lf_carrier_drift(const lf_carrier_crest_t *c, uint32_t frame_ticks, uint16_t frames);

@@ -301,8 +301,8 @@ static void play(bool aligned) {
         assert(lf_emu_trim_on_burst(&offset));
         now += 2000 + rand() % 512;  // the arithmetic
         // As lf_carrier_start_burst()
-        const double start = aligned ? (double)lf_carrier_next(&crest, offset - lf_carrier_drift(&crest, played.ticks, burst / played.ticks) / 2,
-                                                               (uint32_t)now + 1024)
+        const int32_t drift = lf_carrier_drift(&crest, played.ticks, burst / played.ticks);
+        const double start = aligned ? (double)lf_carrier_next(&crest, offset - drift / 2, (uint32_t)now + 1024)
                                      : now + rand() % 128;
         for (int p = 0; p < PARTS; p++) {
             // The part's phase, from the whole frames before it

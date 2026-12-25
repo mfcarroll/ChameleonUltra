@@ -344,7 +344,8 @@ int main(void) {
         lf_carrier_start_burst(PWM_TASK, offset, (uint32_t)lround(7000 * period) + drift, 9);
         assert(pwm_started >= asked && pwm_started - asked < (i % 5 ? 1500 : 5000));
         assert(!counting && !ppi[0].on && !ppi[1].on);
-        const double turns = ((double)(pwm_started - carrier_start - DMA_LAG) - offset + (lround(7000 * period) + drift - 7000 * period) * 9 / 2) / period;
+        const double off = (lround(7000 * period) + drift - 7000 * period) * 9;
+        const double turns = ((double)(pwm_started - carrier_start - DMA_LAG) - offset + off / 2) / period;
         assert(fabs(turns - round(turns)) * period < 4);
     }
     // No capture, or no carrier: the timer stops
