@@ -72,7 +72,8 @@ static uint32_t repeats_in(const protocol *p, const uint8_t *card, uint32_t apar
     const bool manchester = m->modulation == LF_MODULATION_ASK && m->coding == LF_ASK_MANCHESTER;
     const uint32_t silence = manchester ? PM3_SILENCE_BITS * m->bit_cycles : 0;
     // A Chameleon plays LF_MODF_CARRIER_134 from its own clock, so its frames are shorter in this reader's cycles. A card
-    // that takes its clock from the field sends the full length.
+    // that takes its clock from the field sends the full length. From 14 repeats on, the two lengths can't be told apart,
+    // so a gap that long can count one repeat too few.
     const uint32_t ticks = m->flags & LF_MODF_CARRIER_134 ? LF_TICKS_PER_CYCLE_134 : TICKS_PER_CYCLE_125;
     // A type with the T5577 terminator can also be on a card that doesn't send it
     const uint32_t periods[] = {
