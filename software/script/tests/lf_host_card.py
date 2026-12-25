@@ -24,7 +24,7 @@ static uint32_t random_below(uint32_t limit) {
 }
 
 // A made-up card: a preamble of 16 bits, data up to the last 8 bits, and a CRC-8 of the data
-#define CARD_PREAMBLE 0xFA2C
+static uint16_t card_preamble = 0xFA2C;
 #define CARD_DATA_MAX (LF_FRAME_MAX_BYTES - 3)
 static uint8_t card_crc(const uint8_t *data, uint8_t size) {
     uint8_t crc = 0x5A;
@@ -39,13 +39,13 @@ static uint8_t card_crc(const uint8_t *data, uint8_t size) {
 
 #define CARD_CODEC(bits)                                                                          \
     static bool encode_##bits(const uint8_t *data, uint8_t *frame) {                              \
-        lf_bits_set(frame, 0, 16, CARD_PREAMBLE);                                                 \
+        lf_bits_set(frame, 0, 16, card_preamble);                                                 \
         memcpy(frame + 2, data, bits / 8 - 3);                                                    \
         frame[bits / 8 - 1] = card_crc(data, bits / 8 - 3);                                       \
         return true;                                                                              \
     }                                                                                             \
     static bool decode_##bits(const uint8_t *frame, uint8_t *data) {                              \
-        if (lf_bits_get(frame, 0, 16) != CARD_PREAMBLE ||                                         \
+        if (lf_bits_get(frame, 0, 16) != card_preamble ||                                         \
                 frame[bits / 8 - 1] != card_crc(frame + 2, bits / 8 - 3)) {                       \
             return false;                                                                         \
         }                                                                                         \

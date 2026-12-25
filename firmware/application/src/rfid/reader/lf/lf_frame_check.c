@@ -4,18 +4,24 @@
 
 #include "utils/lf_bits.h"
 
-// Two decodes this close to one frame length apart come from separate frames. The slack covers a start position that
-// differs between the two streams and a card whose clock isn't exact.
-#define SEPARATE_FRAME_SLACK_BITS (2)
+// How far the time between two frames of one card may be from a whole number of frame lengths. It covers the half bit
+// between the two streams and a card whose clock isn't exact.
+#define FRAME_SLACK_BITS (2)
 // A candidate that no other frame confirms gives way to a new one after this many frame lengths
 #define CANDIDATE_FRAMES (3)
 // Room for a wrong candidate to expire and for two good frames after it
 #define TIMEOUT_FRAMES (8)
 #define CARRIER_CYCLES_PER_MS (125)
 
+// The longest time from one frame to the next, in carrier cycles
 static uint32_t frame_cycles(const protocol *p) {
     const uint16_t extra_bits = (p->mod.flags & LF_MODF_TERMINATOR) ? LF_TERMINATOR_BITS : 0;
     return (uint32_t)(p->mod.frame_bits + extra_bits) * p->mod.bit_cycles;
+}
+
+// Whether `cycles` is close to one or more times `period`
+static bool is_multiple(uint32_t cycles, uint32_t period, uint32_t slack) {
+    return cycles + slack >= period && (cycles + slack) % period <= 2 * slack;
 }
 
 void lf_frame_check_start(lf_frame_check_t *c, const protocol *p) {
@@ -40,14 +46,18 @@ static void push(lf_frame_stream_t *s, uint16_t frame_bits, bool bit) {
     }
 }
 
-// Whether an earlier frame, from either stream, decoded to the same card
+// Whether an earlier frame, from either stream, decoded to the same card. A card repeats its frame, so the two must be a
+// whole number of frame lengths apart. That refuses a longer card of another type that happens to hold a valid frame.
 static bool confirmed(const lf_frame_check_t *c, const uint8_t *card) {
-    const uint32_t separate = (uint32_t)c->p->mod.frame_bits * c->p->mod.bit_cycles;
-    const uint32_t slack = (uint32_t)SEPARATE_FRAME_SLACK_BITS * c->p->mod.bit_cycles;
+    const lf_modulation_t *m = &c->p->mod;
+    const uint32_t slack = (uint32_t)FRAME_SLACK_BITS * m->bit_cycles;
     for (uint8_t i = 0; i < LF_FRAME_STREAMS; i++) {
         const lf_frame_stream_t *s = &c->stream[i];
-        if (s->has_candidate && c->cycles - s->candidate_cycles + slack >= separate &&
-                memcmp(s->candidate, card, c->p->data_size) == 0) {
+        const uint32_t apart = c->cycles - s->candidate_cycles;
+        // A type with the T5577 terminator can also be on a card that doesn't send it
+        if (s->has_candidate && memcmp(s->candidate, card, c->p->data_size) == 0 &&
+                (is_multiple(apart, (uint32_t)m->frame_bits * m->bit_cycles, slack) ||
+                 is_multiple(apart, frame_cycles(c->p), slack))) {
             return true;
         }
     }
@@ -56,9 +66,12 @@ static bool confirmed(const lf_frame_check_t *c, const uint8_t *card) {
 
 bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *data) {
     lf_frame_stream_t *s = &c->stream[stream];
-    uint8_t card[LF_PROTOCOL_DATA_MAX] = {0};
     push(s, c->p->mod.frame_bits, bit);
-    if (s->count < c->p->mod.frame_bits || !lf_protocol_search(c->p, s->bits, c->p->mod.frame_bits, card)) {
+    if (s->count < c->p->mod.frame_bits) {
+        return false;
+    }
+    uint8_t card[LF_PROTOCOL_DATA_MAX] = {0};
+    if (!lf_protocol_search(c->p, s->bits, c->p->mod.frame_bits, card)) {
         return false;
     }
     if (confirmed(c, card)) {

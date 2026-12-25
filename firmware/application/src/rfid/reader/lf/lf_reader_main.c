@@ -311,7 +311,7 @@ uint8_t write_indala_to_t55xx(uint8_t *data, uint8_t *new_passwd, uint8_t *old_p
 }
 
 /**
- * Search a card of any thin codec that a shared reader can demodulate. data gets p->data_size bytes.
+ * Search for a card of any thin codec that a shared reader can demodulate. data gets p->data_size bytes.
  */
 uint8_t scan_lf_protocol(const protocol *p, uint8_t *data) {
     if (p->decode == NULL) {

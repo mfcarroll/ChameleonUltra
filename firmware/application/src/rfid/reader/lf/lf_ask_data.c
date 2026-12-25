@@ -7,15 +7,16 @@
 // Edges that wait for the demodulator. A power of two.
 #define EDGE_COUNT (128)
 
-// The interrupt only writes m_head and the read loop only writes m_tail. Both count up and wrap at 65536.
-static uint16_t *volatile m_edges;  // on the stack of lf_ask_read() while it runs
+// While a read runs, only the interrupt writes m_head and only the read loop writes m_tail. Both count up and wrap at
+// 65536.
+static volatile uint16_t *volatile m_edges;  // on the stack of lf_ask_read() while it runs
 static volatile uint16_t m_head;
 static volatile uint16_t m_tail;
 
 static void edge_cb(void) {
     const uint16_t head = m_head;
     if ((uint16_t)(head - m_tail) >= EDGE_COUNT) {
-        // Leave the counter running, so that the next interval includes this one
+        // The counter keeps running. The next interval then covers the time up to this edge as well.
         return;
     }
     const uint32_t interval = get_lf_counter_value();
@@ -25,7 +26,7 @@ static void edge_cb(void) {
 }
 
 bool lf_ask_read(const protocol *p, uint8_t *data, uint32_t timeout_ms) {
-    uint16_t edges[EDGE_COUNT];
+    volatile uint16_t edges[EDGE_COUNT];
     lf_ask_demod_t demod;
     if (!lf_ask_demod_start(&demod, p)) {
         return false;

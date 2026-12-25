@@ -5,7 +5,7 @@
 
 #include "protocols/protocols.h"
 
-// Looks for a thin codec's card in demodulated bits. The ASK and FSK readers share it.
+// Looks for a thin codec's card in demodulated bits, whatever the modulation was
 //
 // A demodulator doesn't know where its first bit starts. It makes two guesses and demodulates each into a bit stream of
 // its own. Each stream keeps its newest frame_bits bits, and every new bit is one more start position to try.
@@ -32,8 +32,8 @@ void lf_frame_check_start(lf_frame_check_t *c, const protocol *p);
 // Forgets a stream's bits after an interruption. Its candidate stays.
 void lf_frame_check_break(lf_frame_check_t *c, uint8_t stream);
 
-// Adds one bit to a stream. Returns true once two separate frames have decoded to the same card, and writes p->data_size
-// bytes to data.
+// Adds one bit to a stream. Returns true once two frames, a whole number of frame lengths apart, have decoded to the same
+// card. It then writes p->data_size bytes to data.
 bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *data);
 
 // How long to look for a card of this type, in ms. At least min_ms.

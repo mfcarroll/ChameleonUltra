@@ -116,10 +116,19 @@ int main(void) {
             for (size_t l = 0; l < COUNT(lengths); l++) {
                 const protocol p = ask_type(coding, rates[r], lengths[l]);
                 read_all(&p, p.mod.frame_bits != 96 ? 37 : p.mod.bit_cycles <= 32 ? 1 : 11, 0);
-                // An interval has two edges, and each can move by just under an eighth of a bit
+                // An interval has two edges, and each can move by just under an eighth of a bit. That is 0 cycles at
+                // RF/8, so this says nothing about RF/8 on real edges.
                 read_all(&p, 37, (uint8_t)((rates[r] - 1) / 8));
             }
         }
+    }
+    // The terminator holds the level right before the frame, so the frame's first two bits decide its last interval
+    static const uint16_t preambles[] = {0xBA2C, 0x7A2C, 0x3A2C};
+    for (size_t i = 0; i < COUNT(preambles); i++) {
+        card_preamble = preambles[i];
+        const protocol p = ask_type(2, 32, 96);
+        read_all(&p, 7, 0);
+        read_all(&p, 7, 3);
     }
     printf("%u reads, slowest %u.%02u frames\n", reads, slowest / 100, slowest % 100);
     return 0;
@@ -261,6 +270,32 @@ int main(void) {
     assert(!feed_frame(&c, good, data));
     lf_frame_check_break(&c, 0);
     assert(feed_frame(&c, good, data) == 64);
+    // The time between them must be a whole number of frame lengths. A longer card of another type can hold this frame.
+    for (uint16_t gap = 1; gap < 64; gap++) {
+        lf_frame_check_start(&c, &p);
+        assert(!feed_frame(&c, good, data));
+        c.cycles += gap * 32;
+        const bool near = gap <= 2 || gap >= 62;
+        assert((feed_frame(&c, good, data) == 64) == near);
+    }
+    // With the terminator, each frame comes 4 bits later. Some cards of these types don't send it.
+    protocol term = p;
+    term.mod.flags = LF_MODF_TERMINATOR;
+    for (uint16_t gap = 0; gap < 64; gap++) {
+        lf_frame_check_start(&c, &term);
+        assert(!feed_frame(&c, good, data));
+        c.cycles += gap * 32;
+        assert((feed_frame(&c, good, data) == 64) == (gap <= 6 || gap >= 62));
+    }
+
+    // Eight frames, or the caller's time if that is longer
+    assert(lf_frame_timeout_ms(&p, 500) == 500);
+    p.mod.bit_cycles = 128;
+    p.mod.frame_bits = 224;
+    assert(lf_frame_timeout_ms(&p, 500) == 8 * 224 * 128 / 125);
+    p.mod.bit_cycles = 32;
+    p.mod.frame_bits = 64;
+
     // A wrong candidate gives way
     lf_frame_check_start(&c, &p);
     assert(!feed_frame(&c, bad, data));
@@ -355,12 +390,53 @@ int main(void) {
     assert(read_card(&p, card, 4000));
     // More edges than fit, every time. The 128 that fit hold one frame, and the next burst confirms it.
     assert(read_card(&p, card, 20000));
+    // Intervals of more than 255 cycles
+    const protocol slow = ask_type(0, 128, 96);
+    const air_t fast_air = air;
+    air = air_from_card(&slow, card);
+    assert(read_card(&slow, card, 1));
+    free(air.level);
+    air = fast_air;
     // No card in the field
     free(air.level);
     air.level = NULL;
     assert(!read_card(&p, card, 1) && timer.time == 501);
     // A type that this reader can't read leaves the field off
     assert(!read_card(&(protocol) {.mod = p.mod}, card, 1));
+    return 0;
+}
+"""
+)
+
+
+EDGES = (
+    ASK
+    + r"""
+// The bits that stream i has after one interval, as a number with a 1 in front. 1 if the interval is refused.
+static uint32_t bits_after(size_t coding, uint8_t half_bits, uint8_t i) {
+    const protocol p = ask_type(coding, 32, 64);
+    lf_ask_demod_t d;
+    uint8_t data[LF_PROTOCOL_DATA_MAX];
+    assert(lf_ask_demod_start(&d, &p));
+    assert(!lf_ask_demod_feed(&d, half_bits * 16, data));
+    const lf_frame_stream_t *s = &d.check.stream[i];
+    return (1u << s->count) | (lf_bits_get(s->bits, 32, 32) & ((1u << s->count) - 1));
+}
+
+int main(void) {
+    // Stream 0 starts at a bit boundary and stream 1 in the middle of a bit. Rows: 0 to 6 half bits.
+    static const uint32_t manchester[7][2] = {{1, 1}, {1, 1}, {3, 2}, {6, 3}, {1, 6}, {1, 1}, {1, 1}};
+    static const uint32_t terminator[7][2] = {{1, 1}, {1, 1}, {3, 2}, {6, 3}, {7, 6}, {14, 1}, {1, 1}};
+    static const uint32_t biphase[7][2] = {{1, 1}, {1, 1}, {3, 3}, {5, 2}, {4, 1}, {1, 1}, {1, 1}};
+    static const uint32_t inverted[7][2] = {{1, 1}, {1, 1}, {2, 2}, {6, 3}, {7, 1}, {1, 1}, {1, 1}};
+    for (uint8_t h = 0; h < 7; h++) {
+        for (uint8_t i = 0; i < 2; i++) {
+            assert(bits_after(0, h, i) == manchester[h][i]);
+            assert(bits_after(2, h, i) == terminator[h][i]);
+            assert(bits_after(3, h, i) == biphase[h][i]);
+            assert(bits_after(4, h, i) == inverted[h][i]);
+        }
+    }
     return 0;
 }
 """
@@ -382,6 +458,9 @@ class TestLfAskReader(unittest.TestCase):
 
     def test_rules(self):
         run(RULES)
+
+    def test_edge_tables(self):
+        run(EDGES)
 
     def test_read_loop(self):
         compile_and_run(

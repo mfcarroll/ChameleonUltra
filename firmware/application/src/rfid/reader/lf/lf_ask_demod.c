@@ -12,8 +12,9 @@ bool lf_ask_demod_start(lf_ask_demod_t *d, const protocol *p) {
     return true;
 }
 
-// The bits that end between two rising edges, first bit first. A 1 is a bit that starts high, so 1 0 is high, low, low,
-// high. Returns the number of bits, or 0 if Manchester can't have this interval.
+// Finds the bits that become known at a rising edge, from the half bits since the previous one. The first bit is the most
+// significant one. A 1 starts high and a 0 starts low. Returns the number of bits, or 0 if Manchester can't have this
+// interval.
 //
 // The T5577 terminator holds the level for a whole bit, twice. From a bit boundary that makes intervals of 4 and 5 half
 // bits. Counting the held bit as a 1 keeps the frame's bits after it in place.
@@ -51,7 +52,7 @@ static uint8_t manchester_bits(bool mid_bit, uint8_t half_bits, bool terminator,
     }
 }
 
-// The same for biphase. A 1 is a bit with a level change in its middle.
+// Does for biphase what manchester_bits() does for Manchester. A 1 is a bit with a level change in its middle.
 static uint8_t biphase_bits(bool mid_bit, uint8_t half_bits, uint8_t *bits) {
     switch (half_bits) {
         case 2:
@@ -72,7 +73,7 @@ bool lf_ask_demod_feed(lf_ask_demod_t *d, uint16_t interval, uint8_t *data) {
     const lf_modulation_t *m = &d->check.p->mod;
     const bool terminator = m->flags & LF_MODF_TERMINATOR;
     const bool biphase = m->coding == LF_ASK_BIPHASE;
-    // Rounded to the nearest half bit, so an edge can be a quarter of a bit off
+    // This rounds to the nearest half bit. An interval can be up to a quarter of a bit off.
     const uint32_t half_bits = (4u * interval + m->bit_cycles) / (2u * m->bit_cycles);
     bool found = false;
 

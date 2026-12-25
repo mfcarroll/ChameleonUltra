@@ -30,6 +30,7 @@ typedef struct {
 typedef bool (*lf_encode_t)(const uint8_t *data, uint8_t *frame);
 // Turns one frame, aligned at its first bit, into slot data. Returns false if the frame isn't this type or a check
 // fails. lf_protocol_search() calls it for every rotation and both polarities, so check every fixed bit and checksum.
+// The frame has mod.frame_bits bits, whatever describe() would say. A shorter card fills the rest with its next frame.
 typedef bool (*lf_decode_t)(const uint8_t *frame, uint8_t *data);
 // Fills in the air description from the slot data, for a type whose air format depends on its data
 typedef bool (*lf_describe_t)(const uint8_t *data, lf_modulation_t *mod);
