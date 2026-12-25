@@ -345,6 +345,8 @@ class TagSpecificType(enum.IntEnum):
     Viking = 170
     # Noralsy
     Jablotron = 180
+    # The general raw type, which stores its own air format
+    LF_RAW = 191
 
     # FSK Tag-Talk-First      200
     HIDProx = 200
@@ -447,6 +449,8 @@ class TagSpecificType(enum.IntEnum):
             return "Viking"
         elif self == TagSpecificType.Jablotron:
             return "Jablotron"
+        elif self == TagSpecificType.LF_RAW:
+            return "Raw LF"
         elif self == TagSpecificType.IDTECK:
             return "IDTECK"
         elif self == TagSpecificType.Indala:

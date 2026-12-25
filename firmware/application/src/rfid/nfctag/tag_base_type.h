@@ -67,7 +67,7 @@ typedef enum {
     // TAG_TYPE_NEDAP = 185,
     // 190: raw Manchester, in the layout of PR #568
     // The general raw type, which stores its own air format
-    // TAG_TYPE_LF_RAW = 191,
+    TAG_TYPE_LF_RAW = 191,
 
     //////// FSK Tag-Talk-First   200
     TAG_TYPE_HID_PROX = 200,
