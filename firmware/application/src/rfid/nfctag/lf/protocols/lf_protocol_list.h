@@ -50,4 +50,4 @@ LF_PROTOCOL(nexwatch)
 // 320, Motorola Flexpass
 // LF_PROTOCOL(flexpass)
 // 321, Trovan
-// LF_PROTOCOL(trovan)
+LF_PROTOCOL(trovan)
