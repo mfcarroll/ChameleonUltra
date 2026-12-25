@@ -7,6 +7,8 @@
 // How far the time between two frames of one card may be from a whole number of frame lengths. It covers the half bit
 // between the two streams and a card whose clock isn't exact.
 #define FRAME_SLACK_BITS (2)
+// Proxmark3's ASK Manchester simulation plays this many bits of silence before every frame
+#define PM3_SILENCE_BITS (8)
 // A candidate that no other frame confirms gives way to a new one after this many frame lengths
 #define CANDIDATE_FRAMES (3)
 // Room for a wrong candidate to expire and for two good frames after it
@@ -46,18 +48,27 @@ static void push(lf_frame_stream_t *s, uint16_t frame_bits, bool bit) {
     }
 }
 
-// Whether an earlier frame, from either stream, decoded to the same card. A card repeats its frame, so the two must be a
-// whole number of frame lengths apart. That refuses a longer card of another type that happens to hold a valid frame.
-static bool confirmed(const lf_frame_check_t *c, const uint8_t *card) {
-    const lf_modulation_t *m = &c->p->mod;
+// Whether two frames of this type can be `apart` carrier cycles apart
+static bool can_repeat(const protocol *p, uint32_t apart) {
+    const lf_modulation_t *m = &p->mod;
     const uint32_t slack = (uint32_t)FRAME_SLACK_BITS * m->bit_cycles;
+    const bool manchester = m->modulation == LF_MODULATION_ASK && m->coding == LF_ASK_MANCHESTER;
+    const uint32_t silence = manchester ? PM3_SILENCE_BITS * m->bit_cycles : 0;
+    // A type with the T5577 terminator can also be on a card that doesn't send it
+    const uint32_t without_terminator = (uint32_t)m->frame_bits * m->bit_cycles;
+    const uint32_t with_terminator = frame_cycles(p);
+    return is_multiple(apart, without_terminator, slack) || is_multiple(apart, with_terminator, slack) ||
+           is_multiple(apart, without_terminator + silence, slack) ||
+           is_multiple(apart, with_terminator + silence, slack);
+}
+
+// Whether an earlier frame, from either stream, decoded to the same card. A card repeats its frame, so the two must be a
+// whole number of repeats apart. That refuses a longer card of another type that happens to hold a valid frame.
+static bool confirmed(const lf_frame_check_t *c, const uint8_t *card) {
     for (uint8_t i = 0; i < LF_FRAME_STREAMS; i++) {
         const lf_frame_stream_t *s = &c->stream[i];
-        const uint32_t apart = c->cycles - s->candidate_cycles;
-        // A type with the T5577 terminator can also be on a card that doesn't send it
         if (s->has_candidate && memcmp(s->candidate, card, c->p->data_size) == 0 &&
-                (is_multiple(apart, (uint32_t)m->frame_bits * m->bit_cycles, slack) ||
-                 is_multiple(apart, frame_cycles(c->p), slack))) {
+                can_repeat(c->p, c->cycles - s->candidate_cycles)) {
             return true;
         }
     }

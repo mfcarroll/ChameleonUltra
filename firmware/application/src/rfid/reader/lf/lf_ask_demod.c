@@ -69,16 +69,39 @@ static uint8_t biphase_bits(bool mid_bit, uint8_t half_bits, uint8_t *bits) {
     }
 }
 
+// Adds `count` bits to a stream, the first one in the most significant place
+static bool add_bits(lf_ask_demod_t *d, uint8_t stream, uint8_t bits, uint8_t count, uint8_t *data) {
+    while (count > 0) {
+        count--;
+        if (lf_frame_check_bit(&d->check, stream, (bits >> count) & 1u, data)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Handles an interval that is too long for Manchester, such as the silence between two frames of a Proxmark3 simulation.
+// The frame before it may lack its last bit and the frame after it its first bits. Only one value fits each of them,
+// because any other would have made a rising edge.
+static bool manchester_silence(lf_ask_demod_t *d, uint8_t stream, bool mid_bit_after, uint8_t *data) {
+    if (add_bits(d, stream, 0x1, 1, data)) {
+        return true;
+    }
+    lf_frame_check_break(&d->check, stream);
+    return mid_bit_after ? add_bits(d, stream, 0x2, 2, data) : add_bits(d, stream, 0x1, 1, data);
+}
+
 bool lf_ask_demod_feed(lf_ask_demod_t *d, uint16_t interval, uint8_t *data) {
     const lf_modulation_t *m = &d->check.p->mod;
     const bool terminator = m->flags & LF_MODF_TERMINATOR;
     const bool biphase = m->coding == LF_ASK_BIPHASE;
     // This rounds to the nearest half bit. An interval can be up to a quarter of a bit off.
     const uint32_t half_bits = (4u * interval + m->bit_cycles) / (2u * m->bit_cycles);
+    const bool toggle = half_bits % 2;
     bool found = false;
 
     d->check.cycles += interval;
-    for (uint8_t i = 0; i < LF_FRAME_STREAMS; i++) {
+    for (uint8_t i = 0; i < LF_FRAME_STREAMS && !found; i++) {
         const bool mid_bit = d->mid_bit != (i == 1);
         uint8_t bits = 0;
         uint8_t count = 0;
@@ -86,17 +109,15 @@ bool lf_ask_demod_feed(lf_ask_demod_t *d, uint16_t interval, uint8_t *data) {
             count = biphase ? biphase_bits(mid_bit, (uint8_t)half_bits, &bits)
                     : manchester_bits(mid_bit, (uint8_t)half_bits, terminator, &bits);
         }
-        if (count == 0) {
+        if (count > 0) {
+            // Inverting all three bits is fine, because add_bits() only reads `count` of them
+            found = add_bits(d, i, biphase && (m->flags & LF_MODF_INVERT) ? (uint8_t)~bits : bits, count, data);
+        } else if (!biphase && half_bits > 4) {
+            found = manchester_silence(d, i, mid_bit != toggle, data);
+        } else {
             lf_frame_check_break(&d->check, i);
         }
-        while (count > 0 && !found) {
-            count--;
-            const bool bit = (bits >> count) & 1u;
-            found = lf_frame_check_bit(&d->check, i, bit != (biphase && (m->flags & LF_MODF_INVERT)), data);
-        }
     }
-    if (half_bits % 2) {
-        d->mid_bit = !d->mid_bit;
-    }
+    d->mid_bit = d->mid_bit != toggle;
     return found;
 }

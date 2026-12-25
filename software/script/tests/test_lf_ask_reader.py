@@ -130,6 +130,35 @@ int main(void) {
         read_all(&p, 7, 0);
         read_all(&p, 7, 3);
     }
+    // Proxmark3 holds one level for 8 bit times before each frame, and plays its terminator before that
+    for (uint32_t i = 0; i < 128; i++) {
+        card_preamble = (uint16_t)((i % 8) << 13 | 0x1A2C);
+        const protocol p = ask_type(i & 8 ? 2 : 0, i & 16 ? 64 : 32, 96);
+        uint8_t card[CARD_DATA_MAX];
+        random_card(card, p.data_size);
+        const air_t played = air_from_card(&p, card);
+        const uint32_t silence = 8u * p.mod.bit_cycles;
+        const uint32_t split = p.mod.flags ? 4u * p.mod.bit_cycles : 0;
+        air_t air = {malloc(played.cycles + silence), played.cycles + silence};
+        // The rendered terminator is in front of the frame. The loop turns it into: terminator, silence, frame.
+        memcpy(air.level, played.level, split);
+        memset(air.level + split, (i >> 5) & 1, silence);
+        memcpy(air.level + split + silence, played.level + split, played.cycles - split);
+        for (uint32_t start = 0; start < air.cycles; start += 13) {
+            for (uint8_t inverted = 0; inverted < 2; inverted++) {
+                uint8_t data[LF_PROTOCOL_DATA_MAX];
+                const uint32_t cycles = read_air(&p, &air, (capture_t) {inverted, start, 3, 0}, data);
+                if (cycles == 0 || memcmp(data, card, p.data_size) != 0) {
+                    fprintf(stderr, "silence: case %u start %u inverted %u: %s\n", i, start, inverted,
+                            cycles ? "wrong card" : "no card");
+                    exit(1);
+                }
+                reads++;
+            }
+        }
+        free(air.level);
+        free(played.level);
+    }
     printf("%u reads, slowest %u.%02u frames\n", reads, slowest / 100, slowest % 100);
     return 0;
 }
@@ -270,12 +299,13 @@ int main(void) {
     assert(!feed_frame(&c, good, data));
     lf_frame_check_break(&c, 0);
     assert(feed_frame(&c, good, data) == 64);
-    // The time between them must be a whole number of frame lengths. A longer card of another type can hold this frame.
+    // The time between them must be a whole number of repeats. A longer card of another type can hold this frame.
     for (uint16_t gap = 1; gap < 64; gap++) {
         lf_frame_check_start(&c, &p);
         assert(!feed_frame(&c, good, data));
         c.cycles += gap * 32;
-        const bool near = gap <= 2 || gap >= 62;
+        // 8 more bits are the silence in a Proxmark3 simulation
+        const bool near = gap <= 2 || (gap >= 6 && gap <= 10) || gap >= 62;
         assert((feed_frame(&c, good, data) == 64) == near);
     }
     // With the terminator, each frame comes 4 bits later. Some cards of these types don't send it.
@@ -285,7 +315,7 @@ int main(void) {
         lf_frame_check_start(&c, &term);
         assert(!feed_frame(&c, good, data));
         c.cycles += gap * 32;
-        assert((feed_frame(&c, good, data) == 64) == (gap <= 6 || gap >= 62));
+        assert((feed_frame(&c, good, data) == 64) == (gap <= 14 || gap >= 62));
     }
 
     // Eight frames, or the caller's time if that is longer
@@ -425,8 +455,8 @@ static uint32_t bits_after(size_t coding, uint8_t half_bits, uint8_t i) {
 
 int main(void) {
     // Stream 0 starts at a bit boundary and stream 1 in the middle of a bit. Rows: 0 to 6 half bits.
-    static const uint32_t manchester[7][2] = {{1, 1}, {1, 1}, {3, 2}, {6, 3}, {1, 6}, {1, 1}, {1, 1}};
-    static const uint32_t terminator[7][2] = {{1, 1}, {1, 1}, {3, 2}, {6, 3}, {7, 6}, {14, 1}, {1, 1}};
+    static const uint32_t manchester[7][2] = {{1, 1}, {1, 1}, {3, 2}, {6, 3}, {1, 6}, {6, 3}, {3, 6}};
+    static const uint32_t terminator[7][2] = {{1, 1}, {1, 1}, {3, 2}, {6, 3}, {7, 6}, {14, 3}, {3, 6}};
     static const uint32_t biphase[7][2] = {{1, 1}, {1, 1}, {3, 3}, {5, 2}, {4, 1}, {1, 1}, {1, 1}};
     static const uint32_t inverted[7][2] = {{1, 1}, {1, 1}, {2, 2}, {6, 3}, {7, 1}, {1, 1}, {1, 1}};
     for (uint8_t h = 0; h < 7; h++) {
