@@ -11,9 +11,8 @@
 
 // IDTECK: 64-bit PSK1 frame at RF/32. The 32-bit fixed preamble 0x4944544B
 // ("IDTK") occupies the first four bytes of the frame; the remaining four
-// bytes are the card payload (a one-byte checksum followed by a 24-bit card
-// number in a byte-reversed layout, matching the format used by common
-// IDTECK readers; see cmdlfidteck.c in the Proxmark3 client for details).
+// bytes are the card payload. The payload is scrambled: it holds a checksum
+// and the card number, but not in the clear.
 
 #define IDTECK_T55XX_BLOCK_COUNT  (3)   // config word + 2 data blocks
 
@@ -32,8 +31,8 @@ static uint8_t *idteck_get_data(idteck_codec *d) {
     return d->data;
 }
 
-// Checks the preamble only. Don't refuse a wrong checksum here: a slot can hold such a card, and a new slot's default
-// card is one.
+// Checks the preamble only. Both IDTECK cards in Proxmark3's traces fail the byte sum that the CLI and Proxmark3 compute.
+// A comment in Proxmark3's cmdlfidteck.c applies the sum to a descrambled payload. The descrambling isn't published.
 static bool idteck_decode(const uint8_t *frame, uint8_t *data) {
     if (lf_bits_get(frame, 0, 32) != IDTECK_PREAMBLE) {
         return false;
