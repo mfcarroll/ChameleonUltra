@@ -331,6 +331,13 @@ int main(void) {
     lf_frame_check_start(&c, &p);
     assert(!feed_frame(&c, good, data) && !feed_frame(&c, bad, data) && !feed_frame(&c, good, data));
     assert(!feed_frame(&c, bad, data) && !feed_frame(&c, bad, data) && feed_frame(&c, good, data) == 64);
+    // A type of more than 112 bits is read from two frames with a wrong one between them
+    protocol longest = p;
+    longest.mod.frame_bits = 128;
+    lf_frame_check_start(&c, &longest);
+    assert(!feed_frame(&c, good, data) && !feed_frame(&c, empty, data));
+    assert(!feed_frame(&c, bad, data) && !feed_frame(&c, empty, data));
+    assert(!feed_frame(&c, good, data) && feed_frame(&c, empty, data) == 64 && memcmp(data, good, 8) == 0);
     // An interruption between two frames doesn't matter
     lf_frame_check_start(&c, &p);
     assert(!feed_frame(&c, good, data));
