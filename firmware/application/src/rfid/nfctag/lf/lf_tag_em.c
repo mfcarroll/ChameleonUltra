@@ -19,7 +19,6 @@
 #include "protocols/pac.h"
 #include "protocols/paradox.h"
 #include "protocols/pyramid.h"
-#include "protocols/viking.h"
 #include "syssleep.h"
 #include "tag_emulation.h"
 #include "tag_persistence.h"
@@ -160,7 +159,7 @@ static void pwm_init(void) {
     }
     cfg.irq_priority = APP_IRQ_PRIORITY_LOW;
     // Base clock depends on the currently-loaded tag type. Legacy ASK/FSK
-    // protocols (HID, ioProx, Viking, PAC) use 125kHz base so that
+    // protocols (HID, ioProx, PAC) use 125kHz base so that
     // their hardcoded counter_top values (8-64 range) produce the correct
     // absolute timing. Paradox uses the same FSK2a timing as HID Prox.
     // PSK1 protocols need finer resolution for the 16us
@@ -363,15 +362,6 @@ static int lf_tag_data_load(tag_specific_type_t type, tag_data_buffer_t *buffer)
         return LF_PARADOX_TAG_ID_SIZE;
     }
 
-    if (type == TAG_TYPE_VIKING && buffer->length >= LF_VIKING_TAG_ID_SIZE) {
-        m_tag_type = type;
-        void *codec = viking.alloc();
-        m_pwm_seq = viking.modulator(codec, buffer->buffer);
-        viking.free(codec);
-        NRF_LOG_INFO("load lf viking data finish.");
-        return LF_VIKING_TAG_ID_SIZE;
-    }
-
     if (type == TAG_TYPE_PAC && buffer->length >= LF_PAC_TAG_ID_SIZE) {
         m_tag_type = type;
         void *codec = pac.alloc();
@@ -494,17 +484,6 @@ int lf_tag_paradox_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buff
     return m_tag_type == TAG_TYPE_PARADOX ? LF_PARADOX_TAG_ID_SIZE : 0;
 }
 
-/** @brief Id card deposit card number before callback
- * @param type      Refined tag type
- * @param buffer    Data buffer
- * @return The length of the data that needs to be saved is that it does not save when 0
- */
-int lf_tag_viking_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
-    // Make sure to load this tag before allowing saving
-    // Just save the original card package directly
-    return m_tag_type == TAG_TYPE_VIKING ? LF_VIKING_TAG_ID_SIZE : 0;
-}
-
 bool lf_tag_data_factory(uint8_t slot, tag_specific_type_t tag_type, uint8_t *tag_id, uint16_t length) {
     // write data to flash
     tag_sense_type_t sense_type = get_sense_type_from_tag_type(tag_type);
@@ -567,17 +546,6 @@ bool lf_tag_paradox_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
         0x00, 0x00, 0x40, 0x00, 0x7A, 0xF0
     };
     return lf_tag_data_factory(slot, tag_type, (uint8_t *)tag_id, sizeof(tag_id));
-}
-
-/** @brief Id card deposit card number before callback
- * @param slot      Card slot number
- * @param tag_type  Refined tag type
- * @return Whether the format is successful, if the formatting is successful, it will return to True, otherwise False will be returned
- */
-bool lf_tag_viking_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
-    // default id
-    uint8_t tag_id[4] = {0xDE, 0xAD, 0xBE, 0xEF};
-    return lf_tag_data_factory(slot, tag_type, tag_id, sizeof(tag_id));
 }
 
 int lf_tag_pac_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {

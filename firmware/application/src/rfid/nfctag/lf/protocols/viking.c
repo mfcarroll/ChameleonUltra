@@ -4,8 +4,7 @@
 #include <string.h>
 
 #include "em410x.h"
-#include "nordic_common.h"
-#include "nrf_pwm.h"
+#include "hex_utils.h"
 #include "parity.h"
 #include "protocols.h"
 #include "t55xx.h"
@@ -32,15 +31,6 @@
 #include "nrf_log_default_backends.h"
 NRF_LOG_MODULE_REGISTER();
 
-static nrf_pwm_values_wave_form_t m_viking_pwm_seq_vals[VIKING_RAW_SIZE] = {};
-
-nrf_pwm_sequence_t const m_viking_pwm_seq = {
-    .values.p_wave_form = m_viking_pwm_seq_vals,
-    .length = NRF_PWM_VALUES_LENGTH(m_viking_pwm_seq_vals),
-    .repeats = 0,
-    .end_delay = 0,
-};
-
 typedef struct {
     uint8_t data[VIKING_DATA_SIZE];
     // The XOR checksum misses two flips in the same bit position of any two bytes.
@@ -52,7 +42,7 @@ typedef struct {
     manchester *modem;
 } viking_codec;
 
-static uint64_t viking_raw_data(uint8_t *uid) {
+static uint64_t viking_raw_data(const uint8_t *uid) {
     uint64_t raw = VIKING_HEADER;
     uint8_t crc = 0x5A;
     for (int8_t i = 0; i < VIKING_DATA_SIZE; i++) {
@@ -207,19 +197,12 @@ static bool viking_decoder_feed(viking_codec *d, uint16_t interval) {
     return false;
 };
 
-static const nrf_pwm_sequence_t *viking_modulator(viking_codec *d, uint8_t *buf) {
-    uint64_t lo = viking_raw_data(buf);
-    for (int i = 0; i < VIKING_RAW_SIZE; i++) {
-        uint16_t msb = 0x00;
-        if (IS_SET(lo, VIKING_RAW_SIZE - i - 1)) {
-            msb = (1 << 15);
-        }
-        m_viking_pwm_seq_vals[i].channel_0 = msb | 16;
-        m_viking_pwm_seq_vals[i].counter_top = 32;
+static bool viking_encode(const uint8_t *data, uint8_t *frame) {
+    num_to_bytes(viking_raw_data(data), VIKING_RAW_SIZE / 8, frame);
+    return true;
+}
 
-    }
-    return &m_viking_pwm_seq;
-};
+static const uint8_t viking_factory_data[VIKING_DATA_SIZE] = {0xDE, 0xAD, 0xBE, 0xEF};
 
 // Viking card
 const protocol viking = {
@@ -228,7 +211,15 @@ const protocol viking = {
     .alloc = (codec_alloc)viking_alloc,
     .free = (codec_free)viking_free,
     .get_data = (codec_get_data)viking_get_data,
-    .modulator = (modulator)viking_modulator,
+    .mod =
+    {
+        .modulation = LF_MODULATION_ASK,
+        .coding = LF_ASK_MANCHESTER,
+        .bit_cycles = 32,
+        .frame_bits = VIKING_RAW_SIZE,
+    },
+    .encode = viking_encode,
+    .factory_data = viking_factory_data,
     .decoder =
     {
         .start = (decoder_start)viking_decoder_start,

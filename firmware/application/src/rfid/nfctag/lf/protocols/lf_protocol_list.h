@@ -25,6 +25,8 @@ LF_PROTOCOL(instafob)
 // LF_PROTOCOL(presco)
 // 165, Visa2000
 LF_PROTOCOL(visa2000)
+// 170, Viking
+LF_PROTOCOL(viking)
 // 175, Noralsy
 LF_PROTOCOL(noralsy)
 // 185, Nedap
