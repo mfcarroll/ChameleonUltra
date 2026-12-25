@@ -31,7 +31,7 @@ static bool wave_start(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t
     w->repeats = 0;
     w->longest = 0;
     w->ticks = 0;
-    // Starting at half rounds the end of each entry to the nearest tick, not down
+    // Starting at half rounds to the nearest tick, not down
     w->remainder = w->nominal_ticks / 2;
     if (w->trim_ticks != 0 && (uint32_t)abs(w->trim_ticks) >= w->nominal_ticks) {
         return false;

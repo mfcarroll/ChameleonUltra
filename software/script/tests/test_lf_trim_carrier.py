@@ -146,18 +146,20 @@ int main(void) {
         const bool psk = card_mod.modulation == LF_MODULATION_PSK;
         load();
         for (size_t o = 0; psk && o < sizeof(offsets) / sizeof(offsets[0]); o++) {
-            // Without a trim, a fade comes every 8 us / offset
+            // Without a trim, a fade comes every carrier cycle / offset. At 134.2 kHz the waveform itself is also off.
             load();
-            const double each = offsets[o] == 0 ? INFINITY : 8e-6 / fabs(offsets[o] * 1e-6);
-            take_samples(offsets[o], 0.5, offsets[o] == 0 ? 1 : each < 0.1 ? 1 : 10 * each);
+            const double untrimmed = fabs(residual(offsets[o]));
+            const bool same = untrimmed < 0.001;
+            const double each = same ? INFINITY : 1e6 / (untrimmed * carrier_hz);
+            take_samples(offsets[o], 0.5, same ? 1 : each < 0.1 ? 1 : 10 * each);
             const uint32_t n = find_fades(times, 4096);
-            if (offsets[o] == 0) {
+            if (same) {
                 assert(n == 0);
             } else {
                 assert(n >= 9);
                 const double spacing = (times[n - 1] - times[0]) / (n - 1);
                 assert(fabs(spacing / each - 1) < 0.015);
-                if (offsets[o] == -108.6) {
+                if (offsets[o] == -108.6 && carrier_hz == 125000) {
                     assert(fabs(spacing - 0.07366) < 0.0003);
                     assert(fabs(times[0] - 0.07366 / 2) < 0.001);
                 }
@@ -182,6 +184,7 @@ int main(void) {
                 // From the middle of a cycle, a fade is half a cycle (64 ticks) away. Each edge can be off by up to
                 // plays / 2 + 0.5 ticks, and the search looks up to a frame ahead.
                 const double loose = 0.02 + (lf_wave_psk_periods(&card_mod, LF_WAVE_MAX_ENTRIES) / 2.0 + 0.5) / 64;
+                assert(off > 1);
                 const double fade = 0.5e6 / (off * carrier_hz);
                 take_samples(offsets[o], 0.5, 1.2 * fade + 0.1);
                 assert(find_fades(times, 1) == 1);
@@ -237,13 +240,14 @@ int main(void) {
 """
 
 
-# Raw records in the shapes of types whose PSK entries hold more than one period, of the longest FSK type, and of a card
-# for 134.2 kHz readers
+# Raw records in the shapes of types whose PSK entries hold more than one period, of the longest FSK type, and of two
+# cards for 134.2 kHz readers
 SHAPES = {
     "psk1_96": (3, 1, 32, 2, 0, 0, 96),
     "psk2_224_twice": (3, 2, 32, 2, 0, 2, 224),
     "fsk2a_224": (2, 0, 50, 8, 10, 0, 224),
     "diphase_134": (1, 2, 32, 0, 0, 1 | 2 | 8, 128),
+    "psk1_134": (3, 1, 32, 2, 0, 8, 64),
 }
 
 
