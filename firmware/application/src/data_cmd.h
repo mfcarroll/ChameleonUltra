@@ -245,7 +245,7 @@
 #define DATA_CMD_LF_EMU_OPTIONS                 (5062)
 // Provisional ID, for bench work and testers' reports. An optional byte of 1 measures the reader's carrier first.
 // Answers with how the loaded card plays, and the last measurements.
-#define DATA_CMD_LF_EMU_STATUS                  (5063)
+#define DATA_CMD_LF_EMU_STATUS                  (5064)
 
 #define DATA_CMD_EM4X05_SCAN                    (3030)
 #define DATA_CMD_EM4X05_READSNIFF               (3032)
