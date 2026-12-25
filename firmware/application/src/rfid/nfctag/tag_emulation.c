@@ -93,7 +93,6 @@ static uint16_t m_slot_config_crc;
  */
 static const tag_base_handler_map_t tag_base_map[] = {
     // LF tag emulation
-    {TAG_SENSE_LF, TAG_TYPE_IOPROX,      lf_tag_data_loadcb,           lf_tag_ioprox_data_savecb,    lf_tag_ioprox_data_factory,    &m_tag_data_lf},
     {TAG_SENSE_LF, TAG_TYPE_PARADOX,     lf_tag_data_loadcb,           lf_tag_paradox_data_savecb,  lf_tag_paradox_data_factory,  &m_tag_data_lf},
     {TAG_SENSE_LF, TAG_TYPE_VIKING,      lf_tag_data_loadcb,           lf_tag_viking_data_savecb,    lf_tag_viking_data_factory,    &m_tag_data_lf},
     {TAG_SENSE_LF, TAG_TYPE_PAC,         lf_tag_data_loadcb,           lf_tag_pac_data_savecb,       lf_tag_pac_data_factory,       &m_tag_data_lf},

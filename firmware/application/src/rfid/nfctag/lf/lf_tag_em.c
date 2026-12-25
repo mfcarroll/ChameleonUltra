@@ -13,7 +13,6 @@
 #include "nrfx_pwm.h"
 #include "protocols/idteck.h"
 #include "protocols/indala.h"
-#include "protocols/ioprox.h"
 #include "protocols/jablotron.h"
 #include "protocols/pac.h"
 #include "protocols/paradox.h"
@@ -183,7 +182,7 @@ static void pwm_init(void) {
     }
     cfg.irq_priority = APP_IRQ_PRIORITY_LOW;
     // Base clock depends on the currently-loaded tag type. Legacy ASK/FSK
-    // protocols (ioProx, Viking, PAC) use 125kHz base so that
+    // protocols (Viking, PAC) use 125kHz base so that
     // their hardcoded counter_top values (8-64 range) produce the correct
     // absolute timing. Paradox uses FSK2a at RF/50.
     // PSK1 protocols need finer resolution for the 16us
@@ -359,15 +358,6 @@ static int lf_tag_data_load(tag_specific_type_t type, tag_data_buffer_t *buffer)
         return thin->data_size;
     }
 
-    if (type == TAG_TYPE_IOPROX && buffer->length >= LF_IOPROX_TAG_ID_SIZE) {
-        m_tag_type = type;
-        void *codec = ioprox.alloc();
-        m_pwm_seq = ioprox.modulator(codec, buffer->buffer);
-        ioprox.free(codec);
-        NRF_LOG_INFO("load lf ioprox data finish.");
-        return LF_IOPROX_TAG_ID_SIZE;
-    }
-
     if (type == TAG_TYPE_PARADOX && buffer->length >= LF_PARADOX_TAG_ID_SIZE) {
         m_tag_type = type;
         void *codec = paradox.alloc();
@@ -481,17 +471,6 @@ int lf_tag_data_loadcb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
     return ret;
 }
 
-/** @brief Id card deposit card number before callback
- * @param type      Refined tag type
- * @param buffer    Data buffer
- * @return The length of the data that needs to be saved is that it does not save when 0
- */
-int lf_tag_ioprox_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
-    // Make sure to load this tag before allowing saving
-    // Just save the original card package directly
-    return m_tag_type == TAG_TYPE_IOPROX ? LF_IOPROX_TAG_ID_SIZE : 0;
-}
-
 /** @brief Paradox data save callback. */
 int lf_tag_paradox_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
     return m_tag_type == TAG_TYPE_PARADOX ? LF_PARADOX_TAG_ID_SIZE : 0;
@@ -539,18 +518,6 @@ bool lf_tag_protocol_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
     }
     memcpy(tag_id, p->factory_data, p->data_size);
     return lf_tag_data_factory(slot, tag_type, tag_id, p->data_size);
-}
-
-/** @brief Id card deposit card number before callback
- * @param slot      Card slot number
- * @param tag_type  Refined tag type
- * @return Whether the format is successful, if the formatting is successful, it will return to True, otherwise False will be returned
- */
-bool lf_tag_ioprox_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
-    uint8_t tag_id[16] = {
-        0x01, 0xAA, 0x30, 0x39, 0x00, 0x78, 0x6A, 0xA0, 0x33, 0x09, 0xCF, 0xEF, 0x00, 0x00, 0x00, 0x00
-    };
-    return lf_tag_data_factory(slot, tag_type, tag_id, sizeof(tag_id));
 }
 
 /** @brief Paradox default data. */

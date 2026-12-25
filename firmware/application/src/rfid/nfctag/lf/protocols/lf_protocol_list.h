@@ -33,6 +33,8 @@ LF_PROTOCOL(em410x_electra)
 LF_PROTOCOL(lf_raw)
 // 200, HID Prox
 LF_PROTOCOL(hidprox)
+// 201, ioProx
+LF_PROTOCOL(ioprox)
 // 205, AWID
 // LF_PROTOCOL(awid)
 // 207, WatchNET

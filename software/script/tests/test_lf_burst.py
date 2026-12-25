@@ -227,7 +227,7 @@ static nrf_pwm_sequence_t *old_modulator(void *codec, uint8_t *data) {
     return &seq;
 }
 #define OLD_TYPE {.alloc = old_alloc, .free = old_free, .modulator = old_modulator}
-const protocol ioprox = OLD_TYPE, paradox = OLD_TYPE, viking = OLD_TYPE, pac = OLD_TYPE;
+const protocol paradox = OLD_TYPE, viking = OLD_TYPE, pac = OLD_TYPE;
 const protocol jablotron = OLD_TYPE, idteck = OLD_TYPE, pyramid = OLD_TYPE, indala = OLD_TYPE;
 
 // Type 105 is a thin codec, and its air format changes from case to case
@@ -319,8 +319,9 @@ class TestBurst(unittest.TestCase):
             path, "static nrf_pwm_clk_t pwm_clk_for_type(", "static void pwm_init("
         )
         load = source_text(
-            path, "static int lf_tag_data_load(", "/** @brief Id card deposit"
+            path, "static int lf_tag_data_load(", "/** @brief lf card data loader"
         )
+        load += source_text(path, "int lf_tag_data_loadcb(", "}\n") + "}\n"
         compile_and_run(
             LOAD_PRELUDE + sizes + clock + load + LOAD_TEST,
             sources=(
