@@ -388,6 +388,53 @@ int main(void) {
 }
 """
 
+# Counts the branches that the modulators take, with the compiler's coverage calls
+WORK = r"""
+#include <assert.h>
+#include <stdio.h>
+#include "utils/lf_modulation.h"
+
+#ifndef __clang__
+__attribute__((no_sanitize_coverage))
+#endif
+void __sanitizer_cov_trace_pc(void);
+static uint32_t steps;
+void __sanitizer_cov_trace_pc(void) {
+    steps++;
+}
+
+int main(void) {
+    static nrf_pwm_values_wave_form_t v[2 * LF_FRAME_MAX_BITS];
+    const uint8_t frame[LF_FRAME_MAX_BYTES] = {0xA5, 0x3C};
+    // The longest raw cards: 224 bits, written twice
+    static const uint8_t rates[] = {128, 247, 255};
+    for (size_t r = 0; r < sizeof(rates); r++) {
+        const lf_modulation_t m = {
+            .modulation = LF_MODULATION_ASK, .coding = LF_ASK_NRZ, .bit_cycles = rates[r], .flags = LF_MODF_TWICE,
+            .frame_bits = LF_FRAME_MAX_BITS,
+        };
+        for (int32_t sign = -1; sign <= 1; sign += 2) {
+            lf_wave_t w = {.v = v, .cap = 2 * LF_FRAME_MAX_BITS, .ticks_per_cycle = 128};
+            assert(lf_wave_render(&m, frame, &w));
+            const int32_t most = lf_wave_trim_ticks(&m, &w, sign * LF_TRIM_MAX_PPM10);
+            const uint32_t nominal = w.nominal_ticks = w.ticks;
+
+            w.trim_ticks = sign;
+            steps = 0;
+            assert(lf_wave_render(&m, frame, &w) && w.ticks == nominal - sign);
+            const uint32_t smallest = steps;
+            w.trim_ticks = most;
+            steps = 0;
+            assert(lf_wave_render(&m, frame, &w) && w.ticks == nominal - most);
+            // A trim of any size takes the same few steps for each entry
+            assert(smallest > w.n && steps <= smallest + 2 * w.n && steps <= 40 * w.n);
+            printf("RF/%u: %d ticks, %u steps, %u with one tick\n", rates[r], most, steps, smallest);
+        }
+    }
+    return 0;
+}
+"""
+
 
 def thin_names():
     """The types that lf_protocol_list.h turns on"""
@@ -515,6 +562,14 @@ class TestWaveTrim(unittest.TestCase):
 
     def test_limits(self):
         compile_and_run(LIMITS, sources=("utils/lf_modulation.c", "utils/lf_wave.c"))
+
+    def test_work_per_entry(self):
+        """The largest trim costs no more than the smallest, so a render's time is bounded."""
+        compile_and_run(
+            WORK,
+            sources=("utils/lf_modulation.c",),
+            cflags=("-fsanitize-coverage=trace-pc",),
+        )
 
 
 if __name__ == "__main__":

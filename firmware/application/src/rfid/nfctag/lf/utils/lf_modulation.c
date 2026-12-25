@@ -44,11 +44,9 @@ static bool wave_start(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t
 // add up. lf_wave_trim_ticks() keeps the sum below 32 bits.
 static uint16_t trim_entry(lf_wave_t *w, uint16_t counter_top) {
     w->remainder += (uint32_t)counter_top * (uint32_t)abs(w->trim_ticks);
-    while (w->remainder >= w->nominal_ticks) {
-        w->remainder -= w->nominal_ticks;
-        counter_top += w->trim_ticks > 0 ? -1 : 1;
-    }
-    return counter_top;
+    const uint16_t ticks = w->remainder / w->nominal_ticks;
+    w->remainder %= w->nominal_ticks;
+    return w->trim_ticks > 0 ? counter_top - ticks : counter_top + ticks;
 }
 
 // channel_0 has three kinds of compare value: 0 and any value above counter_top hold a level, and counter_top / 2 changes
