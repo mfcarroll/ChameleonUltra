@@ -108,5 +108,5 @@ uint8_t lf_wave_psk_periods(const lf_modulation_t *m, uint16_t cap);
 // The trim_ticks that match a reader's carrier. ppm10 is that carrier against 125 kHz, or against 134.2 kHz with
 // LF_MODF_CARRIER_134, by this unit's clock and in tenths of a ppm. `nominal` is the waveform rendered without a trim, and
 // needs no buffer. The result is a multiple of the plays per entry. It falls short of ppm10 if counter_top or the 32-bit
-// remainder can't hold more. Only bits of more than 247 cycles or very long raw frames get there.
+// remainder can't hold more. Only entries of more than 247 cycles or very long raw frames get there.
 int32_t lf_wave_trim_ticks(const lf_modulation_t *m, const lf_wave_t *nominal, int32_t ppm10);

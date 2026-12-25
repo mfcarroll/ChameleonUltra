@@ -214,8 +214,8 @@ static void check_trim(int32_t ppm10, const lf_wave_t *w, uint8_t ticks_per_cycl
         clamped++;
     }
 
-    // An entry's edges are off by up to half a tick at its ends, for each play, and by another half in the middle
-    // An odd counter_top adds a little in the middle.
+    // An entry's edges are off by up to half a tick at its ends, for each play, and by another half in the middle.
+    // An odd nominal counter_top adds a little in the middle.
     const double limit = plays / 2.0 + 0.52;
     assert(trimmed.n == nominal.n && trimmed.first == nominal.first);
     for (uint32_t i = 0; i < nominal.n; i++) {
@@ -427,7 +427,7 @@ int main(void) {
             steps = 0;
             assert(lf_wave_render(&m, frame, &w) && w.ticks == nominal - most);
             // A trim of any size takes the same few steps for each entry
-            assert(smallest > w.n && steps <= smallest + 2 * w.n && steps <= 40 * w.n);
+            assert(smallest > w.n && steps <= smallest + 16 && steps <= 40 * w.n);
             printf("RF/%u: %d ticks, %u steps, %u with one tick\n", rates[r], most, steps, smallest);
         }
     }
@@ -564,7 +564,7 @@ class TestWaveTrim(unittest.TestCase):
         compile_and_run(LIMITS, sources=("utils/lf_modulation.c", "utils/lf_wave.c"))
 
     def test_work_per_entry(self):
-        """The largest trim costs no more than the smallest, so a render's time is bounded."""
+        """The number of steps per entry doesn't grow with the trim."""
         compile_and_run(
             WORK,
             sources=("utils/lf_modulation.c",),
