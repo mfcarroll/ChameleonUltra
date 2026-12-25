@@ -168,6 +168,7 @@ static nrf_pwm_clk_t pwm_clk_for_type(tag_specific_type_t type) {
 static nrf_pwm_clk_t pwm_clk_for_ticks(uint8_t ticks_per_cycle) {
     switch (ticks_per_cycle) {
         case LF_TICKS_PER_CYCLE_134:
+        case LF_TICKS_PER_CYCLE_TRIM:
             return NRF_PWM_CLK_16MHz;
         case 8:
             return NRF_PWM_CLK_1MHz;

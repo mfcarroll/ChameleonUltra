@@ -87,7 +87,7 @@ static const protocol any = {.data_size = LF_FRAME_MAX_BYTES, .describe = descri
 static void check(const uint8_t *frame) {
     // The frame's waveform, one entry per period
     static nrf_pwm_values_wave_form_t v[2 * LF_FRAME_MAX_BITS * 64];
-    lf_wave_t w = {.v = v, .cap = sizeof(v) / sizeof(v[0]), .ticks_per_cycle = lf_wave_ticks_per_cycle(&mod)};
+    lf_wave_t w = {.v = v, .cap = sizeof(v) / sizeof(v[0]), .ticks_per_cycle = lf_wave_ticks_per_cycle(&mod, false), .psk_periods = 1};
     assert(lf_wave_render(&mod, frame, &w) && w.repeats == 0);
     uint8_t *expected = lf_host_wave_levels(&w);
     const uint32_t ticks = lf_host_wave_ticks(&w);
@@ -172,6 +172,7 @@ int main(void) {
         {1, NRF_PWM_CLK_125kHz, 16},  // 32.8 ms
         {8, NRF_PWM_CLK_1MHz, 16},    // 32.8 ms
         {LF_TICKS_PER_CYCLE_134, NRF_PWM_CLK_16MHz, 17},  // 30.5 ms
+        {LF_TICKS_PER_CYCLE_TRIM, NRF_PWM_CLK_16MHz, 16},  // 32.8 ms
     };
     m_pwm_seq = &seq;
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {

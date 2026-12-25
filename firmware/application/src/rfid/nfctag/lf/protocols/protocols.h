@@ -69,6 +69,11 @@ bool lf_protocol_valid(const protocol *p, const uint8_t *data);
 // buffer keeps what it held. ticks_per_cycle gets the PWM ticks per carrier cycle, which decide the base clock.
 const nrf_pwm_sequence_t *lf_protocol_load(const protocol *p, const uint8_t *data, uint8_t *ticks_per_cycle);
 
+// Writes the waveform of the last lf_protocol_load() into the shared buffer again, at a 16 MHz base clock and in time with
+// a reader's carrier. trim_ppm10 is that carrier as lf_wave_trim_ticks() takes it. Returns NULL if nothing was loaded.
+// Stop the PWM first. Don't call this after a load of a type that isn't a thin codec: it would play the card before it.
+const nrf_pwm_sequence_t *lf_protocol_render(int32_t trim_ppm10, uint8_t *ticks_per_cycle);
+
 // Writes block 0 and the frame, 32 bits to a block. blks needs room for 8 blocks. Returns the number of blocks, or 0 if
 // this data can't go on a T5577.
 uint8_t lf_protocol_t55xx_blocks(const protocol *p, const uint8_t *data, uint32_t *blks);
