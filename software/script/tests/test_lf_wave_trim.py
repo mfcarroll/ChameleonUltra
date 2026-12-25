@@ -176,7 +176,8 @@ static lf_wave_t direct(uint8_t ticks_per_cycle, uint8_t psk_periods) {
 // The kind of an entry's compare value: always low, always high, or a change in the middle
 static int kind(const nrf_pwm_values_wave_form_t *v) {
     const uint16_t compare = v->channel_0 & 0x7FFF;
-    assert(compare == 0 || compare == v->counter_top / 2 || compare == v->counter_top + 1);
+    // The edge of an odd FSK period is half a carrier cycle in front of the middle
+    assert(compare == 0 || (compare >= v->counter_top / 3 && compare <= v->counter_top / 2) || compare == v->counter_top + 1);
     return compare == 0 ? 0 : compare > v->counter_top ? 2 : 1;
 }
 
@@ -285,9 +286,8 @@ int main(void) {
         assert(nominal.ticks == stock.ticks * scale && nominal.n == stock.n && nominal.first == stock.first);
         assert(w.ticks == nominal.ticks);
         for (uint32_t i = 0; i < nominal.n; i++) {
-            // At 125 kHz, a period of 5 or 11 cycles changes half a cycle early. The new clock can place that edge.
-            const uint32_t late = nominal.at[i] - stock.at[i] * scale;
-            assert(late == 0 || (ticks == 1 && late == scale / 2));
+            // Every edge stays on its carrier cycle. A driven card with a period of 11 cycles depends on it.
+            assert(nominal.at[i] == stock.at[i] * scale);
         }
         if (fast == LF_TICKS_PER_CYCLE_TRIM) {
             assert(lf_wave_trim_ticks(&card_mod, &w, 0) == 0);

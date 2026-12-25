@@ -55,18 +55,20 @@ static uint16_t trim_entry(lf_wave_t *w, uint16_t counter_top) {
     return w->trim_ticks > 0 ? counter_top - ticks : counter_top + ticks;
 }
 
-// channel_0 has three kinds of compare value: 0 and any value above counter_top hold a level, and counter_top / 2 changes
-// it in the middle
+// channel_0 has three kinds of compare value: 0 and any value above counter_top hold a level, and one in between changes it
+// there
 static bool put(lf_wave_t *w, uint16_t channel_0, uint16_t counter_top) {
     if (w->n >= w->cap) {
         return false;
     }
     if (w->trim_ticks != 0) {
         const uint16_t compare = channel_0 & ~POLARITY;
-        const bool held = compare > counter_top;
+        const uint16_t nominal = counter_top;
         counter_top = trim_entry(w, counter_top);
         if (compare != 0) {
-            channel_0 = (channel_0 & POLARITY) | (held ? counter_top + 1 : counter_top / 2);
+            // To the nearest tick, and half a tick goes down
+            const uint32_t edge = (2u * compare * counter_top + nominal - 1u) / (2u * nominal);
+            channel_0 = (channel_0 & POLARITY) | (compare > nominal ? counter_top + 1 : edge);
         }
     }
     if (counter_top < COUNTER_TOP_MIN || counter_top > COUNTER_TOP_MAX) {
@@ -152,9 +154,14 @@ bool lf_mod_ask(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w) {
     return true;
 }
 
+// One subcarrier period. Its middle edge falls on a whole carrier cycle, also if `cycles` is odd. A card that drives the
+// antenna needs that: at half a cycle, the edge would push the reader's level the other way.
+static bool put_period(lf_wave_t *w, uint16_t cycles) {
+    return put(w, cycles / 2 * w->ticks_per_cycle, cycles * w->ticks_per_cycle);
+}
+
 // Four bit periods in front of an FSK frame: the tone of a 1, an undamped period, and both again
 static bool fsk_terminator(const lf_modulation_t *m, uint8_t div, lf_wave_t *w) {
-    const uint16_t top = div * w->ticks_per_cycle;
     const uint8_t periods = (uint8_t)((m->bit_cycles + div / 2u) / div);
     const uint16_t tone_cycles = periods * div;
     if (periods == 0 || tone_cycles >= 2u * m->bit_cycles) {
@@ -162,7 +169,7 @@ static bool fsk_terminator(const lf_modulation_t *m, uint8_t div, lf_wave_t *w) 
     }
     for (uint8_t i = 0; i < LF_TERMINATOR_BITS / 2; i++) {
         for (uint8_t period = 0; period < periods; period++) {
-            if (!put(w, top / 2, top)) {
+            if (!put_period(w, div)) {
                 return false;
             }
         }
@@ -243,8 +250,7 @@ bool lf_mod_fsk(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w) {
         }
         cycles += (uint32_t)periods * div;
         for (uint16_t period = 0; period < periods && n < end.end; period++, n++) {
-            const uint16_t top = (div + (n >= end.longer_from)) * w->ticks_per_cycle;
-            if (!put(w, top / 2, top)) {
+            if (!put_period(w, div + (n >= end.longer_from))) {
                 return false;
             }
         }
