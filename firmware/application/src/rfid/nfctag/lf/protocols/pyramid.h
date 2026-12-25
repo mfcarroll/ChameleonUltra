@@ -7,7 +7,7 @@
 // Farpointe / Pyramid (FSK2a, RF/50, 128-bit frame).
 //
 // Emulation: the full 128-bit on-air frame (preamble + Wiegand data + parity +
-// CRC) is stored verbatim as 16 bytes and replayed by the modulator; no
+// CRC) is stored verbatim as 16 bytes and replayed as it is; no
 // encoding is performed on-device.
 //
 // Reading: ADC samples are FSK-demodulated to a raw bitstream, the 24-bit
