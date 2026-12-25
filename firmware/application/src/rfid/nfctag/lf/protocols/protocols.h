@@ -53,6 +53,13 @@ typedef struct {
 // The thin codec in lf_protocol_list.h with this type, or NULL
 const protocol *lf_protocol_find(tag_specific_type_t type);
 
+// Whether encode() accepts this data and its waveform fits the shared buffer
+bool lf_protocol_valid(const protocol *p, const uint8_t *data);
+
+// Writes this data's waveform into the shared buffer (see lf_wave.h). Returns NULL if the data isn't valid, and then the
+// buffer keeps what it held. ticks_per_cycle gets the PWM ticks per carrier cycle, which decide the base clock.
+const nrf_pwm_sequence_t *lf_protocol_load(const protocol *p, const uint8_t *data, uint8_t *ticks_per_cycle);
+
 // Writes block 0 and the frame, 32 bits to a block. blks needs room for 8 blocks. Returns the number of blocks, or 0 if
 // this data can't go on a T5577.
 uint8_t lf_protocol_t55xx_blocks(const protocol *p, const uint8_t *data, uint32_t *blks);
@@ -60,9 +67,10 @@ uint8_t lf_protocol_t55xx_blocks(const protocol *p, const uint8_t *data, uint32_
 // Block 0 for this description, without the password bit. Returns 0 if a T5577 can't produce it.
 uint32_t lf_modulation_to_t55xx(const lf_modulation_t *m);
 
-// The reverse of lf_modulation_to_t55xx(). Returns false if block 0 asks for something the modulators can't play.
+// The reverse of lf_modulation_to_t55xx(). Returns false for a block 0 that lf_modulation_t can't describe. The password
+// bit has no effect. A terminator sets LF_MODF_TERMINATOR, and lf_wave_render() refuses that description.
 bool lf_modulation_from_t55xx(uint32_t block0, lf_modulation_t *m);
 
-// Looks for one frame in a window of demodulated bits, at every start position and in both polarities. The window needs
-// at least one whole frame.
+// Looks for one frame in a window of nbits demodulated bits, at every start position and in both polarities. The bits
+// are packed like a frame. A window of twice the frame's length always holds a whole frame.
 bool lf_protocol_search(const protocol *p, const uint8_t *bits, uint16_t nbits, uint8_t *data);

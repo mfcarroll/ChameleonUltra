@@ -1,6 +1,7 @@
 #include "lf_tag_em.h"
 
 #include <stdint.h>
+#include <string.h>
 
 #include "bsp_delay.h"
 #include "fds_util.h"
@@ -23,6 +24,7 @@
 #include "syssleep.h"
 #include "tag_emulation.h"
 #include "tag_persistence.h"
+#include "utils.h"
 
 #define NRF_LOG_MODULE_NAME tag_em410x
 #include "nrf_log.h"
@@ -43,6 +45,8 @@ static tag_specific_type_t m_tag_type = TAG_TYPE_UNDEFINED;
 // The pwm to broadcast modulated card id
 const nrfx_pwm_t m_broadcast = NRFX_PWM_INSTANCE(0);
 const nrf_pwm_sequence_t *m_pwm_seq = NULL;
+// The PWM base clock for the loaded waveform
+static nrf_pwm_clk_t m_pwm_clk = NRF_PWM_CLK_125kHz;
 
 // pwm_handler() checks the field between bursts. Each check pauses the signal and restarts the frame.
 // Bursts last about 500 ms. That keeps the pauses rare, and the device still notices a reader leave within 500 ms.
@@ -162,7 +166,8 @@ static void pwm_init(void) {
     // PSK1 protocols need finer resolution for the 16us
     // subcarrier period, so pwm_init uses 1MHz base with counter_top=16.
     // See tag_base_type.h IS_PSK1_TYPE for the list of qualifying types.
-    cfg.base_clock = pwm_clk_for_type(m_tag_type);
+    // A thin codec's air description decides its clock.
+    cfg.base_clock = m_pwm_clk;
     cfg.count_mode = NRF_PWM_MODE_UP;
     cfg.load_mode = NRF_PWM_LOAD_WAVE_FORM;
     cfg.step_mode = NRF_PWM_STEP_AUTO;
@@ -318,6 +323,21 @@ void lf_tag_125khz_sense_switch(bool enable) {
 static int lf_tag_data_load(tag_specific_type_t type, tag_data_buffer_t *buffer) {
     // ensure buffer size is large enough for specific tag type,
     // so that tag data (e.g., card numbers) can be converted to corresponding pwm sequence here.
+    const protocol *thin = lf_protocol_find(type);
+    if (thin != NULL) {
+        uint8_t ticks_per_cycle;
+        const nrf_pwm_sequence_t *seq =
+            buffer->length >= thin->data_size ? lf_protocol_load(thin, buffer->buffer, &ticks_per_cycle) : NULL;
+        if (seq == NULL) {
+            NRF_LOG_ERROR("invalid data for tag type: %d.", type);
+            return 0;
+        }
+        m_tag_type = type;
+        m_pwm_seq = seq;
+        m_pwm_clk = ticks_per_cycle == 8 ? NRF_PWM_CLK_1MHz : NRF_PWM_CLK_125kHz;
+        return thin->data_size;
+    }
+
     if ((type == TAG_TYPE_EM410X || type == TAG_TYPE_EM410X_ELECTRA) && buffer->length >= lf_em410x_id_size(type)) {
         const protocol *p = type == TAG_TYPE_EM410X_ELECTRA ? &em410x_electra : &em410x_64;
         m_tag_type = type;
@@ -413,7 +433,7 @@ static int lf_tag_data_load(tag_specific_type_t type, tag_data_buffer_t *buffer)
     return 0;
 }
 
-// Sizes bursts for the loaded waveform, at the clock pwm_init() picks for its type
+// Sizes bursts for the loaded waveform, at the clock pwm_init() will use
 static void update_frames_per_burst(void) {
     const size_t entries = (size_t)m_pwm_seq->length / 4u;
     uint64_t ticks = 0;
@@ -421,7 +441,7 @@ static void update_frames_per_burst(void) {
         ticks += m_pwm_seq->values.p_wave_form[i].counter_top;
     }
     ticks *= (uint64_t)m_pwm_seq->repeats + 1u;
-    const uint32_t hz = (pwm_clk_for_type(m_tag_type) == NRF_PWM_CLK_1MHz) ? 1000000u : 125000u;
+    const uint32_t hz = (m_pwm_clk == NRF_PWM_CLK_1MHz) ? 1000000u : 125000u;
     const uint64_t frame_us = ticks * 1000000u / hz;
     // pwm_handler() reads the count between bursts, so write it once
     uint64_t n = LF_TAG_BURST_MIN_FRAMES;
@@ -448,6 +468,9 @@ int lf_tag_data_loadcb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
     const bool was_emulating = sensing && lf_emulation_stop();
     const int ret = lf_tag_data_load(type, buffer);
     if (ret > 0) {
+        if (lf_protocol_find(type) == NULL) {
+            m_pwm_clk = pwm_clk_for_type(type);
+        }
         update_frames_per_burst();
     }
     if (sensing) {
@@ -524,6 +547,24 @@ bool lf_tag_data_factory(uint8_t slot, tag_specific_type_t tag_type, uint8_t *ta
         NRF_LOG_ERROR("Factory slot data error.");
     }
     return ret;
+}
+
+/** @brief Data length to save for a thin codec, or 0 if its data isn't the data loaded now */
+int lf_tag_protocol_data_savecb(tag_specific_type_t type, tag_data_buffer_t *buffer) {
+    const protocol *p = lf_protocol_find(type);
+    return p != NULL && m_tag_type == type ? (int)p->data_size : 0;
+}
+
+/** @brief Writes a thin codec's default data to a slot */
+bool lf_tag_protocol_data_factory(uint8_t slot, tag_specific_type_t tag_type) {
+    // FDS needs word-aligned data and writes whole words
+    uint8_t tag_id[LF_PROTOCOL_DATA_MAX] ALIGN_U32 = {0};
+    const protocol *p = lf_protocol_find(tag_type);
+    if (p == NULL || p->factory_data == NULL || p->data_size > sizeof(tag_id)) {
+        return false;
+    }
+    memcpy(tag_id, p->factory_data, p->data_size);
+    return lf_tag_data_factory(slot, tag_type, tag_id, p->data_size);
 }
 
 /** @brief Id card deposit card number before callback

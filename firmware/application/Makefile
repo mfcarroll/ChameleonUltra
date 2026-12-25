@@ -52,6 +52,8 @@ SRC_FILES += \
   $(PROJ_DIR)/rfid/nfctag/lf/protocols/wiegand.c \
   $(PROJ_DIR)/rfid/nfctag/lf/protocols/idteck.c \
   $(PROJ_DIR)/rfid/nfctag/lf/protocols/pyramid.c \
+  $(PROJ_DIR)/rfid/nfctag/lf/protocols/lf_protocol.c \
+  $(PROJ_DIR)/rfid/nfctag/lf/protocols/lf_protocol_registry.c \
   $(wildcard $(PROJ_DIR)/rfid/nfctag/lf/protocols/thin/*.c) \
   $(PROJ_DIR)/utils/dataframe.c \
   $(PROJ_DIR)/utils/battery_health.c \

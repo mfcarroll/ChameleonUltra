@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""Host tests for the thin codec functions in protocols/lf_protocol.c, with a made-up card type."""
+
+import unittest
+
+from lf_host import compile_and_run
+
+SOURCES = ("protocols/lf_protocol.c", "utils/lf_modulation.c", "utils/lf_wave.c")
+
+ACME = r"""
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "lf_host_wave.h"
+#include "protocols/protocols.h"
+#include "protocols/t55xx.h"
+#include "utils/lf_wave.h"
+
+// 64 bits: 0xFF80, a 4-byte card number, the sum of its bytes, zero. A first byte of 0xEE isn't valid.
+static bool acme_encode(const uint8_t *data, uint8_t *frame) {
+    lf_bits_set(frame, 0, 16, 0xFF80);
+    memcpy(frame + 2, data, 4);
+    frame[6] = (uint8_t)(data[0] + data[1] + data[2] + data[3]);
+    return data[0] != 0xEE;
+}
+
+static bool acme_decode(const uint8_t *frame, uint8_t *data) {
+    if (lf_bits_get(frame, 0, 16) != 0xFF80 || frame[7] != 0 ||
+            frame[6] != (uint8_t)(frame[2] + frame[3] + frame[4] + frame[5])) {
+        return false;
+    }
+    memcpy(data, frame + 2, 4);
+    return true;
+}
+
+static const protocol acme = {
+    .data_size = 4,
+    .mod = {.modulation = LF_MODULATION_ASK, .coding = LF_ASK_MANCHESTER, .bit_cycles = 32, .frame_bits = 64},
+    .encode = acme_encode,
+    .decode = acme_decode,
+};
+
+static const uint8_t card[4] = {0x00, 0x00, 0x05, 0x39};
+static const uint8_t card_frame[8] = {0xFF, 0x80, 0x00, 0x00, 0x05, 0x39, 0x3E, 0x00};
+"""
+
+LOAD = (
+    ACME
+    + r"""
+// The first byte picks PSK1 at RF/32 with 224 bits, FSK at RF/50 with 224 bits, or a bad description
+static bool acme_describe(const uint8_t *data, lf_modulation_t *mod) {
+    if (data[0] == 1) {
+        *mod = (lf_modulation_t) {LF_MODULATION_PSK, LF_PSK_1, 128, 2, 0, 0, 224};
+    } else if (data[0] == 2) {
+        *mod = (lf_modulation_t) {LF_MODULATION_FSK, 0, 50, 8, 10, 0, 224};
+    } else if (data[0] == 3) {
+        mod->frame_bits = 0xFFFF;
+    }
+    return data[0] != 4;
+}
+
+int main(void) {
+    static nrf_pwm_values_wave_form_t before[LF_WAVE_MAX_ENTRIES];
+    uint8_t ticks = 0;
+    const nrf_pwm_sequence_t *seq = lf_protocol_load(&acme, card, &ticks);
+    assert(seq != NULL && ticks == 1);
+    assert(seq->values.p_wave_form == lf_wave_buffer() && seq->length == 64 * 4 && seq->repeats == 0);
+    lf_wave_t w = {.v = seq->values.p_wave_form, .n = seq->length / 4, .ticks_per_cycle = ticks};
+    assert(lf_host_wave_matches(&acme.mod, &w, card_frame));
+
+    protocol variable = acme;
+    variable.describe = acme_describe;
+    assert(lf_protocol_valid(&variable, card));
+
+    // Invalid data leaves the buffer and the sequence alone. The FSK frame needs more entries than the buffer has.
+    memcpy(before, lf_wave_buffer(), sizeof(before));
+    for (uint8_t first = 2; first <= 5; first++) {
+        const uint8_t data[4] = {first == 5 ? 0xEE : first};
+        assert(!lf_protocol_valid(&variable, data));
+        assert(lf_protocol_load(&variable, data, &ticks) == NULL);
+        assert(memcmp(before, lf_wave_buffer(), sizeof(before)) == 0);
+        assert(seq->length == 64 * 4 && seq->repeats == 0 && ticks == 1);
+    }
+
+    // PSK uses one entry per bit
+    const uint8_t psk[4] = {1};
+    assert(lf_protocol_valid(&variable, psk));
+    seq = lf_protocol_load(&variable, psk, &ticks);
+    assert(seq != NULL && ticks == 8 && seq->length == 224 * 4 && seq->repeats == 63);
+
+    // An entry that isn't a thin codec
+    const protocol old = {.data_size = 4};
+    assert(!lf_protocol_valid(&old, card));
+    assert(lf_protocol_load(&old, card, &ticks) == NULL);
+    return 0;
+}
+"""
+)
+
+SEARCH = (
+    ACME
+    + r"""
+int main(void) {
+    uint8_t data[4];
+    for (uint16_t shift = 0; shift < 64; shift++) {
+        for (int inverted = 0; inverted < 2; inverted++) {
+            // Two frames' worth of a repeating card, starting anywhere in the frame
+            uint8_t window[16] = {0};
+            for (uint16_t i = 0; i < 128; i++) {
+                lf_bit_set(window, i, lf_bit_get(card_frame, (i + shift) % 64) != inverted);
+            }
+            memset(data, 0, sizeof(data));
+            assert(lf_protocol_search(&acme, window, 128, data));
+            assert(memcmp(data, card, sizeof(card)) == 0);
+            // One bit short of a whole frame
+            memset(data, 0x5A, sizeof(data));
+            assert(!lf_protocol_search(&acme, window, 63, data));
+            assert(data[0] == 0x5A);
+            // A window that only just holds the frame
+            const uint16_t start = (64 - shift) % 64;
+            assert(lf_protocol_search(&acme, window, start + 64, data));
+            assert(start == 0 || !lf_protocol_search(&acme, window, start + 63, data));
+        }
+    }
+    const uint8_t noise[16] = {0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0, 0x12, 0x34};
+    assert(!lf_protocol_search(&acme, noise, 128, data));
+    protocol no_decode = acme;
+    no_decode.decode = NULL;
+    assert(!lf_protocol_search(&no_decode, noise, 128, data));
+    return 0;
+}
+"""
+)
+
+T55XX = (
+    ACME
+    + r"""
+static void same(const lf_modulation_t *a, const lf_modulation_t *b) {
+    assert(memcmp(a, b, sizeof(*a)) == 0);
+}
+
+int main(void) {
+    // Block 0 as the firmware and Proxmark write it for known types
+    static const struct {
+        lf_modulation_t mod;
+        uint32_t block0;
+    } known[] = {
+        {{LF_MODULATION_ASK, LF_ASK_MANCHESTER, 64, 0, 0, 0, 64}, T5577_EM410X_64_CONFIG},
+        {{LF_MODULATION_ASK, LF_ASK_MANCHESTER, 64, 0, 0, 0, 128}, T5577_EM410X_ELECTRA_CONFIG},
+        {{LF_MODULATION_ASK, LF_ASK_MANCHESTER, 32, 0, 0, 0, 64}, T5577_VIKING_CONFIG},
+        {{LF_MODULATION_ASK, LF_ASK_NRZ, 32, 0, 0, 0, 128}, T5577_PAC_CONFIG},
+        {{LF_MODULATION_ASK, LF_ASK_BIPHASE, 64, 0, 0, LF_MODF_INVERT | LF_MODF_TWICE, 64}, T5577_JABLOTRON_CONFIG},
+        {{LF_MODULATION_FSK, 0, 50, 8, 10, 0, 96}, T5577_HIDPROX_CONFIG},
+        {{LF_MODULATION_FSK, 0, 64, 8, 10, 0, 64}, T5577_IOPROX_CONFIG},
+        {{LF_MODULATION_PSK, LF_PSK_1, 32, 2, 0, 0, 64}, T5577_INDALA_64_CONFIG},
+    };
+    for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
+        lf_modulation_t back;
+        assert(lf_modulation_to_t55xx(&known[i].mod) == known[i].block0);
+        assert(lf_modulation_from_t55xx(known[i].block0, &back));
+        same(&back, &known[i].mod);
+        assert(lf_modulation_from_t55xx(known[i].block0 | T5577_PWD, &back));
+        same(&back, &known[i].mod);
+    }
+
+    // Every block 0 that converts to a description converts back
+    uint32_t converted = 0;
+    for (uint32_t word = 0; word < (1u << 21); word += 8) {
+        const uint32_t block0 = word & ~(uint32_t)(T5577_PWD | T5577_AOR | 0x100u);
+        lf_modulation_t m;
+        if (block0 != word || !lf_modulation_from_t55xx(block0, &m)) {
+            continue;
+        }
+        const bool psk = m.modulation == LF_MODULATION_PSK;
+        assert(lf_modulation_to_t55xx(&m) == (psk ? block0 : block0 & ~0xC00u));
+        converted++;
+    }
+    assert(converted > 0);
+    printf("%u\n", converted);
+
+    lf_modulation_t m = known[0].mod;
+    assert(!lf_modulation_from_t55xx(T5577_EM410X_64_CONFIG | T5577_X_MODE, &m));
+    assert(!lf_modulation_from_t55xx(T5577_BITRATE_RF_64 | T5577_MODULATION_MANCHESTER, &m));  // no data blocks
+    assert(!lf_modulation_from_t55xx(T5577_INDALA_64_CONFIG | 0xC00, &m));                    // reserved subcarrier
+    same(&m, &known[0].mod);
+
+    // What a T5577 can't send
+    m = known[0].mod, m.bit_cycles = 62;
+    assert(lf_modulation_to_t55xx(&m) == 0);
+    m = known[0].mod, m.flags = LF_MODF_INVERT;
+    assert(lf_modulation_to_t55xx(&m) == 0);
+    m = known[0].mod, m.frame_bits = 60;
+    assert(lf_modulation_to_t55xx(&m) == 0);
+    m = known[0].mod, m.frame_bits = 256;
+    assert(lf_modulation_to_t55xx(&m) == 0);
+    m = known[5].mod, m.sub_div_1 = 11;
+    assert(lf_modulation_to_t55xx(&m) == 0);
+    // Inverted FSK2a is FSK2
+    m = known[5].mod, m.flags = LF_MODF_INVERT;
+    assert(lf_modulation_to_t55xx(&m) == ((T5577_HIDPROX_CONFIG & ~T5577_MODULATION_FSK2a) | T5577_MODULATION_FSK2));
+
+    uint32_t blks[8] = {0};
+    assert(lf_protocol_t55xx_blocks(&acme, card, blks) == 3);
+    assert(blks[0] == T5577_VIKING_CONFIG && blks[3] == 0);
+    assert(blks[1] == lf_bits_get(card_frame, 0, 32) && blks[2] == lf_bits_get(card_frame, 32, 32));
+    protocol own_block0 = acme;
+    own_block0.t55xx_block0 = T5577_VIKING_CONFIG | T5577_ST_TERMINATOR;
+    assert(lf_protocol_t55xx_blocks(&own_block0, card, blks) == 3);
+    assert(blks[0] == (T5577_VIKING_CONFIG | T5577_ST_TERMINATOR));
+    const uint8_t invalid[4] = {0xEE};
+    assert(lf_protocol_t55xx_blocks(&acme, invalid, blks) == 0);
+    return 0;
+}
+"""
+)
+
+
+class TestLfProtocol(unittest.TestCase):
+    def test_load(self):
+        compile_and_run(LOAD, sources=SOURCES)
+
+    def test_search(self):
+        compile_and_run(SEARCH, sources=SOURCES)
+
+    def test_t55xx(self):
+        # 8 rates, 7 lengths, with and without the terminator. ASK and FSK ignore the 4 subcarrier values, and PSK
+        # accepts 3 of them.
+        expected = 8 * 7 * 2 * (8 * 4 + 3 * 3)
+        self.assertEqual(expected, int(compile_and_run(T55XX, sources=SOURCES)))
+
+
+if __name__ == "__main__":
+    unittest.main()

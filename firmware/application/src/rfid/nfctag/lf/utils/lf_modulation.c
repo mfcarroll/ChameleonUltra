@@ -12,7 +12,7 @@
 static bool wave_start(const lf_modulation_t *m, const uint8_t *frame, lf_wave_t *w) {
     w->n = 0;
     w->repeats = 0;
-    return w->v != NULL && frame != NULL && w->ticks_per_cycle != 0 && m->bit_cycles != 0 && m->frame_bits != 0 &&
+    return frame != NULL && w->ticks_per_cycle != 0 && m->bit_cycles != 0 && m->frame_bits != 0 &&
            m->frame_bits <= LF_FRAME_MAX_BITS && !(m->flags & LF_MODF_TERMINATOR);
 }
 
@@ -20,10 +20,13 @@ static bool put(lf_wave_t *w, uint16_t channel_0, uint16_t counter_top) {
     if (w->n >= w->cap || counter_top < COUNTER_TOP_MIN) {
         return false;
     }
-    w->v[w->n++] = (nrf_pwm_values_wave_form_t) {
-        .channel_0 = channel_0,
-        .counter_top = counter_top,
-    };
+    if (w->v != NULL) {
+        w->v[w->n] = (nrf_pwm_values_wave_form_t) {
+            .channel_0 = channel_0,
+            .counter_top = counter_top,
+        };
+    }
+    w->n++;
     return true;
 }
 

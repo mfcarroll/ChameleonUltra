@@ -61,7 +61,7 @@ typedef struct {
 _Static_assert(sizeof(lf_modulation_t) == 8, "lf_modulation_t has padding");
 
 typedef struct {
-    nrf_pwm_values_wave_form_t *v;  // in: where the entries go
+    nrf_pwm_values_wave_form_t *v;  // in: where the entries go. NULL to only count them
     uint16_t cap;                   // in: entries that fit in v
     uint8_t ticks_per_cycle;        // in: PWM ticks per carrier cycle. 1 at a 125 kHz base clock, 8 at 1 MHz
     bool allow_repeats;             // in: a PSK bit may be one entry that the PWM repeats

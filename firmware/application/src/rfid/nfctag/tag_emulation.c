@@ -9,6 +9,7 @@
 #include "nfc_mf1.h"
 #include "nfc_14a_4.h"
 #include "nfc_seos.h"
+#include "protocols/protocols.h"
 #include "rgb_marquee.h"
 #include "tag_persistence.h"
 
@@ -44,14 +45,14 @@ bool is_tag_specific_type_valid(tag_specific_type_t tag_type) {
     for (uint16_t i = 0; i < ARRAYLEN(tag_specific_type_hf_values); i++) {
         valid |= (tag_type == tag_specific_type_hf_values[i]);
     }
-    return valid;
+    return valid || lf_protocol_find(tag_type) != NULL;
 }
 // **********************  Specific parameters start **********************
 
 /**
  * Tag data stored in flash. Total length must be aligned by 4 bytes (whole words).
  */
-static uint8_t m_tag_data_buffer_lf[20];  // LF card data buffer
+static uint8_t m_tag_data_buffer_lf[LF_PROTOCOL_DATA_MAX];  // LF card data buffer
 static uint16_t m_tag_data_lf_crc;
 static tag_data_buffer_t m_tag_data_lf = {sizeof(m_tag_data_buffer_lf), m_tag_data_buffer_lf, &m_tag_data_lf_crc};
 
@@ -89,7 +90,7 @@ static uint16_t m_slot_config_crc;
  * The mapping structure is:
  * Field -type detailed tag type Loading data The notification of the notification of the notification of the notification of the call recovery data before saving the data of the realization data of the function card data
  */
-static tag_base_handler_map_t tag_base_map[] = {
+static const tag_base_handler_map_t tag_base_map[] = {
     // LF tag emulation
     {TAG_SENSE_LF, TAG_TYPE_EM410X,      lf_tag_data_loadcb,           lf_tag_em410x_data_savecb,    lf_tag_em410x_data_factory,    &m_tag_data_lf},
     {TAG_SENSE_LF, TAG_TYPE_EM410X_ELECTRA, lf_tag_data_loadcb,        lf_tag_em410x_data_savecb,    lf_tag_em410x_data_factory,    &m_tag_data_lf},
@@ -126,52 +127,54 @@ static tag_base_handler_map_t tag_base_map[] = {
 static void tag_emulation_load_config(void);
 static void tag_emulation_save_config(void);
 
+// The row for every type in lf_protocol_list.h
+static const tag_base_handler_map_t lf_protocol_handlers = {
+    .sense_type = TAG_SENSE_LF,
+    .data_on_load = lf_tag_data_loadcb,
+    .data_on_save = lf_tag_protocol_data_savecb,
+    .data_factory = lf_tag_protocol_data_factory,
+    .data_buffer = &m_tag_data_lf,
+};
+
+static const tag_base_handler_map_t *find_handlers(tag_specific_type_t type) {
+    for (int i = 0; i < ARRAY_SIZE(tag_base_map); i++) {
+        if (tag_base_map[i].tag_type == type) {
+            return &tag_base_map[i];
+        }
+    }
+    return lf_protocol_find(type) != NULL ? &lf_protocol_handlers : NULL;
+}
+
 /**
  * get the data loader for the specific type of tag
  */
 static tag_datas_loadcb_t get_data_loadcb_from_tag_type(tag_specific_type_t type) {
-    for (int i = 0; i < ARRAY_SIZE(tag_base_map); i++) {
-        if (tag_base_map[i].tag_type == type) {
-            return tag_base_map[i].data_on_load;
-        }
-    }
-    return NULL;
+    const tag_base_handler_map_t *handlers = find_handlers(type);
+    return handlers != NULL ? handlers->data_on_load : NULL;
 }
 
 /**
  * accordingToTheSpecifiedDetailedLabelType,ObtainTheOperationFunctionBeforeTheDataPreservationOfTheData
  */
 static tag_datas_savecb_t get_data_savecb_from_tag_type(tag_specific_type_t type) {
-    for (int i = 0; i < ARRAY_SIZE(tag_base_map); i++) {
-        if (tag_base_map[i].tag_type == type) {
-            return tag_base_map[i].data_on_save;
-        }
-    }
-    return NULL;
+    const tag_base_handler_map_t *handlers = find_handlers(type);
+    return handlers != NULL ? handlers->data_on_save : NULL;
 }
 
 /**
  * get factory data for specific tag type
  */
 static tag_datas_factory_t get_data_factory_from_tag_type(tag_specific_type_t type) {
-    for (int i = 0; i < ARRAY_SIZE(tag_base_map); i++) {
-        if (tag_base_map[i].tag_type == type) {
-            return tag_base_map[i].data_factory;
-        }
-    }
-    return NULL;
+    const tag_base_handler_map_t *handlers = find_handlers(type);
+    return handlers != NULL ? handlers->data_factory : NULL;
 }
 
 /**
  * accordingToTheSpecifiedDetailedLabelType,ObtainItsBasicFieldInductionType
  */
 tag_sense_type_t get_sense_type_from_tag_type(tag_specific_type_t type) {
-    for (int i = 0; i < ARRAY_SIZE(tag_base_map); i++) {
-        if (tag_base_map[i].tag_type == type) {
-            return tag_base_map[i].sense_type;
-        }
-    }
-    return TAG_SENSE_NO;
+    const tag_base_handler_map_t *handlers = find_handlers(type);
+    return handlers != NULL ? handlers->sense_type : TAG_SENSE_NO;
 }
 
 /**
@@ -181,10 +184,9 @@ tag_data_buffer_t *get_buffer_by_tag_type(tag_specific_type_t type) {
     if (type == TAG_TYPE_UNDEFINED) {
         return NULL;
     }
-    for (int i = 0; i < ARRAY_SIZE(tag_base_map); i++) {
-        if (tag_base_map[i].tag_type == type) {
-            return tag_base_map[i].data_buffer;
-        }
+    const tag_base_handler_map_t *handlers = find_handlers(type);
+    if (handlers != NULL) {
+        return handlers->data_buffer;
     }
     NRF_LOG_ERROR("no buffer valid for tag type %d.", type);
     return NULL;
