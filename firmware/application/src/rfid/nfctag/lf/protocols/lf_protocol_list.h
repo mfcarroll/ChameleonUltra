@@ -14,7 +14,7 @@ LF_PROTOCOL(em410x_electra)
 // 105, FDX-B
 // LF_PROTOCOL(fdxb)
 // 110, Securakey
-// LF_PROTOCOL(securakey)
+LF_PROTOCOL(securakey)
 // 120, Gallagher
 LF_PROTOCOL(gallagher)
 // 130, G-Prox II, also sold as Guardall
