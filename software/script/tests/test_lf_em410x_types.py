@@ -66,6 +66,13 @@ static data_frame_tx_t *data_frame_make(uint16_t cmd, uint16_t status, uint16_t 
 static const protocol *get_lf_protocol(uint16_t length, const uint8_t *data) {
     return length < 2 ? NULL : lf_protocol_find((tag_specific_type_t)(data[0] << 8 | data[1]));
 }
+// The reader for thin codecs, which this test doesn't cover
+static const protocol *shared_reader_type;
+static uint8_t scan_lf_protocol(const protocol *p, uint8_t *data) {
+    (void)data;
+    shared_reader_type = p;
+    return STATUS_NOT_IMPLEMENTED;
+}
 """
 
 SCAN_TEST = r"""
@@ -89,7 +96,8 @@ int main(void) {
             assert(scan(type) == STATUS_LF_TAG_NO_FOUND && frame.length == 0);
         }
     }
-    assert(scan(99) == STATUS_PAR_ERR);
+    assert(scan(99) == STATUS_PAR_ERR && shared_reader_type == NULL);
+    assert(scan(TAG_TYPE_EM410X) == STATUS_NOT_IMPLEMENTED && shared_reader_type->tag_type == TAG_TYPE_EM410X);
     return 0;
 }
 """
