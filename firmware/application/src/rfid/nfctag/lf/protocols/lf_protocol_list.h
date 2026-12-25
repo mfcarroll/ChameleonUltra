@@ -18,7 +18,7 @@ LF_PROTOCOL(em410x_electra)
 // 120, Gallagher
 // LF_PROTOCOL(gallagher)
 // 130, G-Prox II, also sold as Guardall
-// LF_PROTOCOL(gproxii)
+LF_PROTOCOL(gproxii)
 // 140, InstaFob
 // LF_PROTOCOL(instafob)
 // 160, Presco
