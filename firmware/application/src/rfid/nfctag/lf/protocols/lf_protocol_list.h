@@ -27,6 +27,8 @@ LF_PROTOCOL(em410x_electra)
 // LF_PROTOCOL(visa2000)
 // 175, Noralsy
 // LF_PROTOCOL(noralsy)
+// 180, Jablotron
+LF_PROTOCOL(jablotron)
 // 185, Nedap
 // LF_PROTOCOL(nedap)
 // 191, the general raw type
