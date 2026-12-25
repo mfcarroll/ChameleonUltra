@@ -116,6 +116,52 @@ int main(void) {
 """
 )
 
+PAC = (
+    r"""
+#include <stdbool.h>
+#include "protocols/pac.h"
+
+// The reader gets one ADC sample per carrier cycle
+static bool play(const protocol *p, void *codec, const uint8_t *levels, uint32_t cycles) {
+    for (uint32_t t = 0; t < 4 * cycles; t++) {
+        if (p->decoder.feed(codec, levels[t % cycles] ? 5000 : 1500)) {
+            return true;
+        }
+    }
+    return false;
+}
+"""
+    + COMMON
+    + r"""
+int main(void) {
+    const lf_modulation_t mod = {
+        .modulation = LF_MODULATION_ASK, .coding = LF_ASK_NRZ, .bit_cycles = 32, .frame_bits = 128,
+    };
+    uint8_t card[8];
+    uint32_t blocks[8];
+    for (uint16_t round = 0; round < 50; round++) {
+        for (uint8_t i = 0; i < sizeof(card); i++) {
+            card[i] = random_byte() & 0x7F;
+        }
+        assert(pac_t55xx_writer(card, blocks) == 5);
+        check(&pac, &mod, card, blocks);
+    }
+
+    // A '1' in place of the '0' in front of the card ID, with the right parity. A slot can't store it.
+    uint8_t frame[LF_FRAME_MAX_BYTES] = {0};
+    uint8_t data[LF_PROTOCOL_DATA_MAX];
+    for (uint8_t i = 0; i < 4; i++) {
+        lf_bits_set(frame, i * 32, 32, blocks[1 + i]);
+    }
+    assert(lf_bits_get(frame, 28, 10) == 0x01B);
+    lf_bits_set(frame, 28, 10, 0x119);
+    assert(read_card(&pac, &mod, frame, data) && memcmp(data, card, sizeof(card)) == 0);
+    assert(!pac.decode(frame, data) && !search_card(&pac, &mod, frame, false, data));
+    return 0;
+}
+"""
+)
+
 SOURCES = (
     "protocols/lf_protocol.c",
     "utils/lf_modulation.c",
@@ -129,6 +175,9 @@ CFLAGS = ("-O2", "-Wno-unused-parameter", "-Wno-sign-compare")
 class TestDecode(unittest.TestCase):
     def test_viking(self):
         compile_and_run(VIKING, sources=("protocols/viking.c", *SOURCES), cflags=CFLAGS)
+
+    def test_pac(self):
+        compile_and_run(PAC, sources=("protocols/pac.c", *SOURCES), cflags=CFLAGS)
 
 
 if __name__ == "__main__":

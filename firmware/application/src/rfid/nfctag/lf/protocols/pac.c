@@ -165,6 +165,22 @@ static bool try_decode_frame(pac_codec *d, bool inverted) {
     return true;
 }
 
+// Decodes a whole frame for the generic LF code. The slot data has no room for the '2' and the '0' in front of the card
+// ID, so this refuses a card with other characters there. The reader below accepts such a card.
+static bool pac_decode(const uint8_t *frame, uint8_t *data) {
+    pac_codec d = {0};
+    for (uint8_t i = 0; i < 8; i++) {
+        d.raw_hi = d.raw_hi << 8 | frame[i];
+        d.raw_lo = d.raw_lo << 8 | frame[8 + i];
+    }
+    if (!try_decode_frame(&d, false) || decode_uart_byte(&d, 8 + PAC_UART_FRAME_BITS, false) != '2' ||
+            decode_uart_byte(&d, 8 + 2 * PAC_UART_FRAME_BITS, false) != '0') {
+        return false;
+    }
+    memcpy(data, d.card_id, PAC_DATA_SIZE);
+    return true;
+}
+
 // Process a demodulated NRZ edge interval (in samples = carrier cycles).
 static bool pac_process_interval(pac_codec *d, uint32_t interval) {
     uint32_t nbits = (interval + PAC_HALF_BIT) / PAC_RF_PER_BIT;
@@ -397,4 +413,5 @@ const protocol pac = {
         .start = (decoder_start)pac_decoder_start,
         .feed = (decoder_feed)pac_decoder_feed,
     },
+    .decode = pac_decode,
 };
