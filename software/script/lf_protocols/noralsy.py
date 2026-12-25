@@ -89,6 +89,9 @@ class Noralsy(LFProtocol):
             raise ArgsParserError(str(e)) from e
 
     def describe_card(self, card_data: bytes) -> list[tuple[str, str]]:
+        # Building the card again from its frame shows data that the firmware refuses
+        if len(card_data) != DATA_SIZE or from_frame(to_frame(card_data)) != card_data:
+            raise ValueError("not a Noralsy card")
         digits = card_data.hex().upper()
         year = digits[11:13]
         # A digit above 9 isn't BCD, so the numbers stay text
