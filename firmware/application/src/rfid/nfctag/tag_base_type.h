@@ -48,7 +48,7 @@ typedef enum {
     // Gallagher
     // TAG_TYPE_GALLAGHER = 120,
     // G-Prox II, also sold as Guardall
-    // TAG_TYPE_GPROXII = 130,
+    TAG_TYPE_GPROXII = 130,
     // InstaFob
     // TAG_TYPE_INSTAFOB = 140,
     // PAC/Stanley
