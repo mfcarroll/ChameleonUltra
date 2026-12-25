@@ -90,7 +90,7 @@ class Keri(LFProtocol):
             raise ValueError("The first bit of the internal ID must be 1")
         internal_id = int.from_bytes(card_data, "big") & INTERNAL_ID_MAX
         fc, cn = unpack_ms(card_data)
-        # Nothing on the card says whether it is an Internal ID or an MS card
+        # No field says whether it is an Internal ID or an MS card. As in Proxmark, show both without checking the MS parity.
         return [("Internal ID", str(internal_id)), ("As MS", f"FC {fc}, Card {cn}")]
 
 
