@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Host test: each ASK type whose checks can miss one wrong bit asks the shared reader for a third equal frame."""
+"""Host test: each type that a shared reader takes sets three_frames if its checks can miss one wrong bit."""
 
 import unittest
 
 from lf_host import REGISTRY_SOURCES, compile_and_run
 
-# Prints "<type number> <three_frames> <wrong bits that gave another card>" for each ASK type with a decoder
+# Prints "<type number> <three_frames> <wrong bits that gave another card>" for each ASK and FSK type with a decoder
 ONE_WRONG_BIT = r"""
 #include <assert.h>
 #include <stdio.h>
@@ -18,12 +18,15 @@ ONE_WRONG_BIT = r"""
 int main(void) {
     const protocol *p;
     for (uint8_t t = 0; (p = lf_protocol_at(t)) != NULL; t++) {
-        if (p->decode == NULL || p->mod.modulation != LF_MODULATION_ASK) {
+        // No shared reader takes PSK
+        if (p->decode == NULL || p->mod.modulation == LF_MODULATION_PSK) {
             continue;
         }
         unsigned missed = 0;
         int cards = 0;
-        for (int i = 0; i < 100; i++) {
+        // Few random cards of some types are valid
+        for (int i = 0; cards < 50; i++) {
+            assert(i < 20000000);
             uint8_t data[LF_PROTOCOL_DATA_MAX] = {0};
             uint8_t frame[LF_FRAME_MAX_BYTES] = {0};
             uint8_t back[LF_PROTOCOL_DATA_MAX] = {0};
@@ -42,7 +45,6 @@ int main(void) {
                 lf_bit_set(frame, bit, !lf_bit_get(frame, bit));
             }
         }
-        assert(cards > 0);
         printf("%d %d %u\n", p->tag_type, p->three_frames, missed);
     }
     return 0;
@@ -56,7 +58,7 @@ class TestThreeFrames(unittest.TestCase):
         lines = compile_and_run(
             ONE_WRONG_BIT, sources=REGISTRY_SOURCES, cflags=cflags
         ).splitlines()
-        self.assertGreaterEqual(len(lines), 13)
+        self.assertGreaterEqual(len(lines), 20)
         for line in lines:
             tag_type, three_frames, missed = map(int, line.split())
             with self.subTest(tag_type=tag_type, missed=missed):

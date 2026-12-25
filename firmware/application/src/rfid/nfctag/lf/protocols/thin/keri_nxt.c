@@ -72,5 +72,6 @@ const protocol keri_nxt = {
     },
     .encode = keri_nxt_encode,
     .decode = keri_nxt_decode,
+    .three_frames = true,
     .factory_data = keri_nxt_factory_data,
 };
