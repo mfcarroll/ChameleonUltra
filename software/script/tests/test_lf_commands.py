@@ -191,6 +191,12 @@ SCAN_PRELUDE = r"""
 #define STATUS_LF_TAG_NO_FOUND 0x41
 #define STATUS_NOT_IMPLEMENTED 0x69
 
+#define LF_EM410X_ELECTRA_TAG_ID_SIZE 13
+static uint8_t scan_em410x(uint8_t *uid) {
+    (void)uid;
+    abort();
+}
+
 static uint32_t g_timeout_readem_ms = 500;
 uint32_t lf_frame_timeout_ms(const protocol *p, uint32_t min_ms) {
     (void)p;
@@ -218,8 +224,10 @@ static uint16_t scan(const uint8_t *request, uint16_t length) {
 }
 
 int main(void) {
-    static const uint8_t request[] = {0, 101, 0};
+    static const uint8_t request[] = {0, TAG_TYPE_PAC, 0};
     static const uint8_t unknown[] = {0, 99};
+    // The command has another reader for this test's usual type. test_lf_em410x_types.py covers it.
+    small.tag_type = TAG_TYPE_PAC;
     assert(scan(request, 1) == STATUS_PAR_ERR && scan(request, 3) == STATUS_PAR_ERR);
     assert(scan(unknown, 2) == STATUS_PAR_ERR);
 

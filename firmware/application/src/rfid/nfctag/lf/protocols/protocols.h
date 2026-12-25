@@ -29,7 +29,8 @@ typedef struct {
 // Returns false if the data isn't valid for this type.
 typedef bool (*lf_encode_t)(const uint8_t *data, uint8_t *frame);
 // Turns one frame, aligned at its first bit, into slot data. Returns false if the frame isn't this type or a check
-// fails. lf_protocol_search() calls it for every rotation and both polarities, so check every fixed bit and checksum.
+// fails. lf_protocol_search() calls it for every rotation, in both polarities except for biphase, so check every fixed
+// bit and checksum.
 // The frame has mod.frame_bits bits, whatever describe() would say. A shorter card fills the rest with its next frame.
 typedef bool (*lf_decode_t)(const uint8_t *frame, uint8_t *data);
 // Fills in the air description from the slot data, for a type whose air format depends on its data
@@ -94,6 +95,7 @@ const protocol *lf_protocol_at(uint8_t index);
 // it as type p sends the same bits. A sequence terminator may differ. `frame` has mod->frame_bits bits.
 bool lf_protocol_identify(const protocol *p, const lf_modulation_t *mod, const uint8_t *frame, uint8_t *data);
 
-// Looks for one frame in a window of nbits demodulated bits, at every start position and in both polarities. The bits
-// are packed like a frame. A window of twice the frame's length always holds a whole frame.
+// Looks for one frame in a window of nbits demodulated bits, at every start position. It tries both polarities, except
+// for biphase, where the demodulator knows the polarity. The bits are packed like a frame. A window of twice the frame's
+// length always holds a whole frame.
 bool lf_protocol_search(const protocol *p, const uint8_t *bits, uint16_t nbits, uint8_t *data);

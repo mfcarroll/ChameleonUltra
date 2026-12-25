@@ -14,7 +14,7 @@ from lf_protocols import LFProtocol
 # These values match lf_modulation.h
 ASK, FSK, PSK = 1, 2, 3
 NRZ, MANCHESTER, BIPHASE = 0, 1, 2
-INVERT, TWICE, TERMINATOR = 0x01, 0x02, 0x04
+INVERT, TWICE, TERMINATOR, CARRIER_134 = 0x01, 0x02, 0x04, 0x08
 
 RECORD_VERSION = 1
 FRAME_MAX_BYTES = 28
@@ -75,6 +75,8 @@ class Modulation(NamedTuple):
             name = f"unknown ({self.modulation})"
         if self.flags & TERMINATOR:
             name += " with terminator"
+        if self.flags & CARRIER_134:
+            name += " at 134.2 kHz"
         return f"{name}, RF/{self.bit_cycles}, {self.frame_bits} bits"
 
 

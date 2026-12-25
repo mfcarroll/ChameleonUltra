@@ -247,6 +247,91 @@ int main(void) {
 """
 )
 
+LONGER = (
+    ASK
+    + r"""
+// A card of 128 bits whose first half is a whole 64-bit card, as EM410x Electra is for EM410x
+int main(void) {
+    const protocol reader = ask_type(0, 64, 64);
+    lf_modulation_t longer = reader.mod;
+    longer.frame_bits = 128;
+    for (uint32_t i = 0; i < 1000; i++) {
+        uint8_t card[CARD_DATA_MAX];
+        uint8_t frame[LF_FRAME_MAX_BYTES] = {0};
+        uint8_t data[LF_PROTOCOL_DATA_MAX];
+        random_card(card, reader.data_size);
+        reader.encode(card, frame);
+        random_card(frame + 8, 8);
+        const air_t air = air_from_frame(&longer, frame);
+        const uint32_t start = random_below(air.cycles);
+        assert(!read_air(&reader, &air, (capture_t) {i & 1, start, 7, 0}, data));
+        assert(!read_air(&reader, &air, (capture_t) {i & 1, start, 7, 100}, data));
+        free(air.level);
+    }
+    return 0;
+}
+"""
+)
+
+CARRIER_134 = (
+    ASK
+    + r"""
+// What a 125 kHz reader sees of a card that a Chameleon plays with LF_MODF_CARRIER_134: a level for every cycle of the
+// reader's carrier, which lasts 128 ticks of 16 MHz
+static air_t air_from_134(const protocol *p, const uint8_t *card) {
+    static nrf_pwm_values_wave_form_t entries[1024];
+    uint8_t frame[LF_FRAME_MAX_BYTES] = {0};
+    lf_wave_t w = {.v = entries, .cap = 1024, .ticks_per_cycle = lf_wave_ticks_per_cycle(&p->mod)};
+    assert(p->encode(card, frame) && lf_wave_render(&p->mod, frame, &w));
+    const uint32_t ticks = lf_host_wave_ticks(&w);
+    assert(ticks % 128 == 0);
+    uint8_t *levels = lf_host_wave_levels(&w);
+    for (uint32_t t = 0; t < ticks / 128; t++) {
+        levels[t] = levels[t * 128];
+    }
+    return (air_t) {levels, ticks / 128};
+}
+
+int main(void) {
+    static const uint16_t lengths[] = {64, 96, 128};
+    for (size_t coding = 0; coding < COUNT(codings); coding++) {
+        for (uint32_t i = 0; i < 600; i++) {
+            protocol p = ask_type(coding, i & 1 ? 64 : 32, lengths[i % 3]);
+            p.mod.flags |= LF_MODF_CARRIER_134;
+            uint8_t card[CARD_DATA_MAX];
+            uint8_t data[LF_PROTOCOL_DATA_MAX];
+            random_card(card, p.data_size);
+            // Another Chameleon, and a card that takes its clock from the field
+            const air_t airs[] = {air_from_134(&p, card), air_from_card(&p, card)};
+            for (size_t a = 0; a < COUNT(airs); a++) {
+                const capture_t c = {i & 2, random_below(airs[a].cycles), 1, 0};
+                assert(read_air(&p, &airs[a], c, data) && memcmp(data, card, p.data_size) == 0);
+                free(airs[a].level);
+            }
+        }
+    }
+
+    // A card of twice the length that starts with a whole card
+    protocol reader = ask_type(0, 32, 64);
+    reader.mod.flags |= LF_MODF_CARRIER_134;
+    protocol longer = ask_type(0, 32, 128);
+    longer.mod.flags |= LF_MODF_CARRIER_134;
+    longer.encode = reader.encode;
+    for (uint32_t i = 0; i < 200; i++) {
+        uint8_t card[CARD_DATA_MAX];
+        uint8_t data[LF_PROTOCOL_DATA_MAX];
+        random_card(card, reader.data_size);
+        const air_t airs[] = {air_from_134(&longer, card), air_from_card(&longer, card)};
+        for (size_t a = 0; a < COUNT(airs); a++) {
+            assert(!read_air(&reader, &airs[a], (capture_t) {i & 1, random_below(airs[a].cycles), 1, 0}, data));
+            free(airs[a].level);
+        }
+    }
+    return 0;
+}
+"""
+)
+
 RULES = (
     ASK
     + r"""
@@ -298,24 +383,37 @@ int main(void) {
     // The second good frame is
     lf_frame_check_start(&c, &p);
     assert(!feed_frame(&c, good, data) && feed_frame(&c, good, data) == 64 && memcmp(data, good, 8) == 0);
-    // It may come after a wrong one, or after an interruption
+    // After a wrong one, it takes one more, right behind it or an odd number of repeats later
     lf_frame_check_start(&c, &p);
-    assert(!feed_frame(&c, good, data) && !feed_frame(&c, bad, data) && feed_frame(&c, good, data) == 64);
+    assert(!feed_frame(&c, good, data) && !feed_frame(&c, bad, data));
+    assert(!feed_frame(&c, good, data) && feed_frame(&c, good, data) == 64);
+    lf_frame_check_start(&c, &p);
+    assert(!feed_frame(&c, good, data) && !feed_frame(&c, bad, data) && !feed_frame(&c, good, data));
+    assert(!feed_frame(&c, bad, data) && !feed_frame(&c, bad, data) && feed_frame(&c, good, data) == 64);
+    // A type of more than 112 bits is read from two frames with a wrong one between them
+    protocol longest = p;
+    longest.mod.frame_bits = 128;
+    lf_frame_check_start(&c, &longest);
+    assert(!feed_frame(&c, good, data) && !feed_frame(&c, empty, data));
+    assert(!feed_frame(&c, bad, data) && !feed_frame(&c, empty, data));
+    assert(!feed_frame(&c, good, data) && feed_frame(&c, empty, data) == 64 && memcmp(data, good, 8) == 0);
+    // An interruption between two frames doesn't matter
     lf_frame_check_start(&c, &p);
     assert(!feed_frame(&c, good, data));
     lf_frame_check_break(&c, 0);
     assert(feed_frame(&c, good, data) == 64);
-    // The time between them must be a whole number of repeats. A longer card of another type can hold this frame.
+    // The time between two frames must be one repeat. A longer card of another type can hold this frame.
     for (uint16_t gap = 1; gap < 64; gap++) {
         lf_frame_check_start(&c, &p);
         assert(!feed_frame(&c, good, data));
         c.cycles += gap * 32;
         // 8 more bits are the silence in a Proxmark3 simulation
-        const bool near = gap <= 2 || (gap >= 6 && gap <= 10) || gap >= 62;
+        const bool near = gap <= 2 || (gap >= 6 && gap <= 10);
         assert((feed_frame(&c, good, data) == 64) == near);
     }
-    // Several repeats of the longer card must not add up to one either. 72 bits is Proxmark3's repeat.
-    for (uint16_t gap = 11; gap < 62; gap++) {
+    // Several repeats of the longer card must not add up to one either. 72 bits is Proxmark3's repeat. A card of 128
+    // bits is EM410x Electra, which starts with an EM410x frame.
+    for (uint16_t gap = 11; gap <= 160; gap++) {
         lf_frame_check_start(&c, &p);
         for (uint8_t i = 0; i < 12; i++) {
             assert(!feed_frame(&c, good, data));
@@ -336,7 +434,7 @@ int main(void) {
         lf_frame_check_start(&c, &term);
         assert(!feed_frame(&c, good, data));
         c.cycles += gap * 32;
-        assert((feed_frame(&c, good, data) == 64) == (gap <= 14 || gap >= 62));
+        assert((feed_frame(&c, good, data) == 64) == (gap <= 14));
     }
 
     // Eight frames, or the caller's time if that is longer
@@ -506,6 +604,12 @@ class TestLfAskReader(unittest.TestCase):
 
     def test_reports_no_wrong_card(self):
         print(run(NOISE), end="")
+
+    def test_refuses_a_longer_card(self):
+        run(LONGER)
+
+    def test_reads_a_chameleon_at_134_khz(self):
+        run(CARRIER_134)
 
     def test_rules(self):
         run(RULES)

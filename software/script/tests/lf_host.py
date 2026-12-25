@@ -179,6 +179,9 @@ static inline bool lf_host_wave_matches(const lf_modulation_t *m, const lf_wave_
 """,
 }
 
+# Every codec uses the functions in this file, so a test doesn't have to list it
+ALWAYS = ("utils/lf_bits.c",)
+
 
 def compile_and_run(
     test_source, sources=(), args=(), cflags=(), stdin=None, headers=None
@@ -220,7 +223,7 @@ def compile_and_run(
             *(f"-I{path}" for path in include_dirs),
             *cflags,
             str(harness),
-            *(str(LF / source) for source in sources),
+            *(str(LF / source) for source in dict.fromkeys((*sources, *ALWAYS))),
             "-lm",
             "-o",
             str(binary),

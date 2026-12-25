@@ -1215,6 +1215,15 @@ static data_frame_tx_t *cmd_processor_lf_protocol_scan(uint16_t cmd, uint16_t st
     if (length != LF_PROTOCOL_TYPE_SIZE || p == NULL) {
         return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
     }
+    if (p->tag_type == TAG_TYPE_EM410X_16 || p->tag_type == TAG_TYPE_EM410X_32) {
+        // The EM410x reader tries every rate at once. It puts the type it found in front of the ID.
+        uint8_t card[LF_PROTOCOL_TYPE_SIZE + LF_EM410X_ELECTRA_TAG_ID_SIZE] = {0};
+        status = scan_em410x(card);
+        if (status == STATUS_LF_TAG_OK && (tag_specific_type_t)((card[0] << 8) | card[1]) != p->tag_type) {
+            status = STATUS_LF_TAG_NO_FOUND;
+        }
+        return data_frame_make(cmd, status, status == STATUS_LF_TAG_OK ? p->data_size : 0, card + LF_PROTOCOL_TYPE_SIZE);
+    }
     uint8_t card_data[LF_PROTOCOL_DATA_MAX] = {0};
     status = scan_lf_protocol(p, card_data);
     return data_frame_make(cmd, status, status == STATUS_LF_TAG_OK ? p->data_size : 0, card_data);
