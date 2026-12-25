@@ -27,7 +27,7 @@ static uint8_t random_byte(void) {
 // What the type's own reader reports for a card that repeats this frame
 static bool read_card(const protocol *p, const lf_modulation_t *mod, const uint8_t *frame, uint8_t *data) {
     static nrf_pwm_values_wave_form_t v[1024];
-    lf_wave_t w = {.v = v, .cap = 1024, .ticks_per_cycle = lf_wave_ticks_per_cycle(mod)};
+    lf_wave_t w = {.v = v, .cap = 1024, .ticks_per_cycle = lf_wave_ticks_per_cycle(mod, false), .psk_periods = 1};
     assert(lf_wave_render(mod, frame, &w));
     uint8_t *levels = lf_host_wave_levels(&w);
     void *codec = p->alloc();

@@ -153,13 +153,18 @@ static bool describe_and_encode(const protocol *p, const uint8_t *data, lf_modul
     return p->encode != NULL && (p->describe == NULL || p->describe(data, mod)) && p->encode(data, frame);
 }
 
+// What lf_protocol_load() loaded last, for lf_protocol_render(). frame_bits is 0 before the first load.
+static struct {
+    lf_modulation_t mod;
+    uint8_t frame[LF_FRAME_MAX_BYTES];
+} m_loaded;
+
 // Without a buffer in `v`, the modulators only check the description and count the entries
 static bool render(const lf_modulation_t *mod, const uint8_t *frame, nrf_pwm_values_wave_form_t *v, lf_wave_t *w) {
     *w = (lf_wave_t) {
         .v = v,
         .cap = LF_WAVE_MAX_ENTRIES,
-        .ticks_per_cycle = lf_wave_ticks_per_cycle(mod),
-        .allow_repeats = true,
+        .ticks_per_cycle = lf_wave_ticks_per_cycle(mod, false),
     };
     return lf_wave_render(mod, frame, w);
 }
@@ -179,6 +184,28 @@ const nrf_pwm_sequence_t *lf_protocol_load(const protocol *p, const uint8_t *dat
         return NULL;
     }
     render(&mod, frame, lf_wave_buffer(), &w);
+    m_loaded.mod = mod;
+    memcpy(m_loaded.frame, frame, sizeof(m_loaded.frame));
+    *ticks_per_cycle = w.ticks_per_cycle;
+    return lf_wave_sequence(w.n, w.repeats);
+}
+
+const nrf_pwm_sequence_t *lf_protocol_render(int32_t trim_ppm10, uint8_t *ticks_per_cycle) {
+    const lf_modulation_t *mod = &m_loaded.mod;
+    lf_wave_t w = {
+        .cap = LF_WAVE_MAX_ENTRIES,
+        .ticks_per_cycle = lf_wave_ticks_per_cycle(mod, true),
+        .psk_periods = lf_wave_psk_periods(mod, LF_WAVE_MAX_ENTRIES),
+    };
+    if (!lf_wave_render(mod, m_loaded.frame, &w)) {
+        return NULL;
+    }
+    w.trim_ticks = lf_wave_trim_ticks(mod, &w, trim_ppm10);
+    w.nominal_ticks = w.ticks;
+    w.v = lf_wave_buffer();
+    if (!lf_wave_render(mod, m_loaded.frame, &w)) {
+        return NULL;
+    }
     *ticks_per_cycle = w.ticks_per_cycle;
     return lf_wave_sequence(w.n, w.repeats);
 }
