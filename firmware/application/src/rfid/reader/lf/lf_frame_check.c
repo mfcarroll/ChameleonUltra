@@ -22,9 +22,18 @@ static uint32_t frame_cycles(const lf_modulation_t *m) {
     return (uint32_t)(m->frame_bits + extra_bits) * m->bit_cycles;
 }
 
-// Whether `cycles` is close to one or more times `period`
-static bool is_multiple(uint32_t cycles, uint32_t period, uint32_t slack) {
-    return cycles + slack >= period && (cycles + slack) % period <= 2 * slack;
+// How many times `period` fits in `cycles`, or 0 if `cycles` isn't close to a multiple of it
+static uint32_t multiple(uint32_t cycles, uint32_t period, uint32_t slack) {
+    return (cycles + slack) % period <= 2 * slack ? (cycles + slack) / period : 0;
+}
+
+static uint32_t greatest_common_divisor(uint32_t a, uint32_t b) {
+    while (b != 0) {
+        const uint32_t rest = a % b;
+        a = b;
+        b = rest;
+    }
+    return a;
 }
 
 void lf_frame_check_start(lf_frame_check_t *c, const protocol *p) {
@@ -49,35 +58,42 @@ static void push(lf_frame_stream_t *s, uint16_t frame_bits, bool bit) {
     }
 }
 
-// Whether two frames of this card can be `apart` carrier cycles apart
-static bool can_repeat(const protocol *p, const uint8_t *card, uint32_t apart) {
+// How many repeats of this card fit in `apart` carrier cycles, or 0 if it isn't a whole number. Long cards return 1 for any
+// whole number.
+static uint32_t repeats_in(const protocol *p, const uint8_t *card, uint32_t apart) {
     lf_modulation_t described = p->mod;
     if (p->describe != NULL && !p->describe(card, &described)) {
-        return false;
+        return 0;
     }
     const lf_modulation_t *m = &described;
     const uint32_t slack = (uint32_t)FRAME_SLACK_BITS * m->bit_cycles;
     const bool manchester = m->modulation == LF_MODULATION_ASK && m->coding == LF_ASK_MANCHESTER;
     const uint32_t silence = manchester ? PM3_SILENCE_BITS * m->bit_cycles : 0;
     // A type with the T5577 terminator can also be on a card that doesn't send it
-    const uint32_t without_terminator = (uint32_t)m->frame_bits * m->bit_cycles;
-    const uint32_t with_terminator = frame_cycles(m);
-    return is_multiple(apart, without_terminator, slack) || is_multiple(apart, with_terminator, slack) ||
-           is_multiple(apart, without_terminator + silence, slack) ||
-           is_multiple(apart, with_terminator + silence, slack);
-}
-
-// Whether an earlier frame, from either stream, decoded to the same card. A card repeats its frame, so the two must be a
-// whole number of repeats apart. That refuses a longer card of another type that happens to hold a valid frame.
-static bool confirmed(const lf_frame_check_t *c, const uint8_t *card) {
-    for (uint8_t i = 0; i < LF_FRAME_STREAMS; i++) {
-        const lf_frame_stream_t *s = &c->stream[i];
-        if (s->has_candidate && memcmp(s->candidate, card, c->p->data_size) == 0 &&
-                can_repeat(c->p, card, c->cycles - s->candidate_cycles)) {
-            return true;
+    const uint32_t periods[] = {
+        (uint32_t)m->frame_bits * m->bit_cycles,
+        frame_cycles(m),
+        (uint32_t)m->frame_bits * m->bit_cycles + silence,
+        frame_cycles(m) + silence,
+    };
+    for (uint8_t i = 0; i < sizeof(periods) / sizeof(periods[0]); i++) {
+        const uint32_t repeats = multiple(apart, periods[i], slack);
+        if (repeats > 0) {
+            // No card is long enough to hold two of the longest frames, so any distance will do for them
+            return 2 * m->frame_bits > LF_FRAME_MAX_BITS ? 1 : repeats;
         }
     }
-    return false;
+    return 0;
+}
+
+// The greatest common divisor of the numbers of repeats between the candidate's frames, now that `card` came again. 0 if
+// it isn't the same card, or not a whole number of repeats later.
+static uint32_t repeats_between(const lf_frame_check_t *c, const lf_frame_stream_t *s, const uint8_t *card) {
+    if (!s->has_candidate || memcmp(s->candidate, card, c->p->data_size) != 0) {
+        return 0;
+    }
+    const uint32_t repeats = repeats_in(c->p, card, c->cycles - s->candidate_cycles);
+    return repeats == 0 ? 0 : greatest_common_divisor(repeats, s->candidate_repeats);
 }
 
 bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *data) {
@@ -90,15 +106,22 @@ bool lf_frame_check_bit(lf_frame_check_t *c, uint8_t stream, bool bit, uint8_t *
     if (!lf_protocol_search(c->p, s->bits, c->p->mod.frame_bits, card)) {
         return false;
     }
-    if (confirmed(c, card)) {
-        memcpy(data, card, c->p->data_size);
-        return true;
+    // A card repeats its frame, so the frames must be a whole number of repeats apart. That refuses most longer cards of
+    // another type that hold a valid frame. EM410x Electra's 128 bits start with an EM410x frame of 64, so that frame
+    // always comes two repeats later. Accept two frames in a row, or more frames whose distances have no common divisor.
+    for (uint8_t i = 0; i < LF_FRAME_STREAMS; i++) {
+        if (repeats_between(c, &c->stream[i], card) == 1) {
+            memcpy(data, card, c->p->data_size);
+            return true;
+        }
     }
     // Keep an older candidate that is another card for a while. Bits that decode to a second card in every frame would
     // otherwise replace the first one each time, and neither would be confirmed. The same card at a distance that
-    // confirmed() refused starts over. If it didn't, several repeats of a longer card could add up to a distance that fits.
+    // isn't a whole number of repeats starts over. If it didn't, several repeats of a longer card could add up to a
+    // distance that fits.
     if (!s->has_candidate || memcmp(s->candidate, card, c->p->data_size) == 0 ||
             c->cycles - s->candidate_cycles > CANDIDATE_FRAMES * frame_cycles(&c->p->mod)) {
+        s->candidate_repeats = (uint16_t)repeats_between(c, s, card);
         memcpy(s->candidate, card, c->p->data_size);
         s->candidate_cycles = c->cycles;
         s->has_candidate = true;

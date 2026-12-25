@@ -247,6 +247,32 @@ int main(void) {
 """
 )
 
+LONGER = (
+    ASK
+    + r"""
+// A card of 128 bits whose first half is a whole 64-bit card, as EM410x Electra is for EM410x
+int main(void) {
+    const protocol reader = ask_type(0, 64, 64);
+    lf_modulation_t longer = reader.mod;
+    longer.frame_bits = 128;
+    for (uint32_t i = 0; i < 1000; i++) {
+        uint8_t card[CARD_DATA_MAX];
+        uint8_t frame[LF_FRAME_MAX_BYTES] = {0};
+        uint8_t data[LF_PROTOCOL_DATA_MAX];
+        random_card(card, reader.data_size);
+        reader.encode(card, frame);
+        random_card(frame + 8, 8);
+        const air_t air = air_from_frame(&longer, frame);
+        const uint32_t start = random_below(air.cycles);
+        assert(!read_air(&reader, &air, (capture_t) {i & 1, start, 7, 0}, data));
+        assert(!read_air(&reader, &air, (capture_t) {i & 1, start, 7, 100}, data));
+        free(air.level);
+    }
+    return 0;
+}
+"""
+)
+
 RULES = (
     ASK
     + r"""
@@ -298,24 +324,30 @@ int main(void) {
     // The second good frame is
     lf_frame_check_start(&c, &p);
     assert(!feed_frame(&c, good, data) && feed_frame(&c, good, data) == 64 && memcmp(data, good, 8) == 0);
-    // It may come after a wrong one, or after an interruption
+    // After a wrong one, it takes one more, right behind it or an odd number of repeats later
     lf_frame_check_start(&c, &p);
-    assert(!feed_frame(&c, good, data) && !feed_frame(&c, bad, data) && feed_frame(&c, good, data) == 64);
+    assert(!feed_frame(&c, good, data) && !feed_frame(&c, bad, data));
+    assert(!feed_frame(&c, good, data) && feed_frame(&c, good, data) == 64);
+    lf_frame_check_start(&c, &p);
+    assert(!feed_frame(&c, good, data) && !feed_frame(&c, bad, data) && !feed_frame(&c, good, data));
+    assert(!feed_frame(&c, bad, data) && !feed_frame(&c, bad, data) && feed_frame(&c, good, data) == 64);
+    // An interruption between two frames doesn't matter
     lf_frame_check_start(&c, &p);
     assert(!feed_frame(&c, good, data));
     lf_frame_check_break(&c, 0);
     assert(feed_frame(&c, good, data) == 64);
-    // The time between them must be a whole number of repeats. A longer card of another type can hold this frame.
+    // The time between two frames must be one repeat. A longer card of another type can hold this frame.
     for (uint16_t gap = 1; gap < 64; gap++) {
         lf_frame_check_start(&c, &p);
         assert(!feed_frame(&c, good, data));
         c.cycles += gap * 32;
         // 8 more bits are the silence in a Proxmark3 simulation
-        const bool near = gap <= 2 || (gap >= 6 && gap <= 10) || gap >= 62;
+        const bool near = gap <= 2 || (gap >= 6 && gap <= 10);
         assert((feed_frame(&c, good, data) == 64) == near);
     }
-    // Several repeats of the longer card must not add up to one either. 72 bits is Proxmark3's repeat.
-    for (uint16_t gap = 11; gap < 62; gap++) {
+    // Several repeats of the longer card must not add up to one either. 72 bits is Proxmark3's repeat. A card of 128
+    // bits is EM410x Electra, which starts with an EM410x frame.
+    for (uint16_t gap = 11; gap <= 160; gap++) {
         lf_frame_check_start(&c, &p);
         for (uint8_t i = 0; i < 12; i++) {
             assert(!feed_frame(&c, good, data));
@@ -336,7 +368,7 @@ int main(void) {
         lf_frame_check_start(&c, &term);
         assert(!feed_frame(&c, good, data));
         c.cycles += gap * 32;
-        assert((feed_frame(&c, good, data) == 64) == (gap <= 14 || gap >= 62));
+        assert((feed_frame(&c, good, data) == 64) == (gap <= 14));
     }
 
     // Eight frames, or the caller's time if that is longer
@@ -506,6 +538,9 @@ class TestLfAskReader(unittest.TestCase):
 
     def test_reports_no_wrong_card(self):
         print(run(NOISE), end="")
+
+    def test_refuses_a_longer_card(self):
+        run(LONGER)
 
     def test_rules(self):
         run(RULES)
