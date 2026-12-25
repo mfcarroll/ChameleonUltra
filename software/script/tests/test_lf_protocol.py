@@ -3,7 +3,7 @@
 
 import unittest
 
-from lf_host import LF, compile_and_run
+from lf_host import REGISTRY_SOURCES, compile_and_run
 
 SOURCES = ("protocols/lf_protocol.c", "utils/lf_modulation.c", "utils/lf_wave.c")
 
@@ -259,27 +259,9 @@ class TestLfProtocol(unittest.TestCase):
         compile_and_run(LOAD, sources=SOURCES)
 
     def test_registry(self):
-        thin = [f"protocols/thin/{p.name}" for p in LF.glob("protocols/thin/*.c")]
         names = compile_and_run(
             REGISTRY,
-            sources=(
-                *SOURCES,
-                "protocols/lf_protocol_registry.c",
-                "protocols/em410x.c",
-                "protocols/indala.c",
-                "protocols/idteck.c",
-                "utils/fskdemod.c",
-                "utils/circular_buffer.c",
-                "protocols/pyramid.c",
-                "utils/diphase.c",
-                "protocols/jablotron.c",
-                "protocols/pac.c",
-                "protocols/viking.c",
-                "utils/manchester.c",
-                "../../hex_utils.c",
-                "../../parity.c",
-                *thin,
-            ),
+            sources=REGISTRY_SOURCES,
             cflags=("-Wno-unused-parameter",),
         ).split()
         self.assertIn("em410x", names)

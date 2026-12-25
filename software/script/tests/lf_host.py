@@ -9,6 +9,28 @@ SOURCE_ROOT = ROOT / "firmware" / "application" / "src"
 NFCTAG = SOURCE_ROOT / "rfid" / "nfctag"
 LF = NFCTAG / "lf"
 
+# Every source that protocols/lf_protocol_registry.c needs: it names each type in lf_protocol_list.h
+REGISTRY_SOURCES = (
+    "protocols/em410x.c",
+    "protocols/idteck.c",
+    "protocols/indala.c",
+    "protocols/jablotron.c",
+    "protocols/lf_protocol.c",
+    "protocols/lf_protocol_registry.c",
+    "protocols/pac.c",
+    "protocols/pyramid.c",
+    "protocols/viking.c",
+    "utils/circular_buffer.c",
+    "utils/diphase.c",
+    "utils/fskdemod.c",
+    "utils/lf_modulation.c",
+    "utils/lf_wave.c",
+    "utils/manchester.c",
+    "../../hex_utils.c",
+    "../../parity.c",
+    *(f"protocols/thin/{path.name}" for path in LF.glob("protocols/thin/*.c")),
+)
+
 STUB_HEADERS = {
     "nrf_pwm.h": r"""
 #pragma once

@@ -9,21 +9,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from chameleon_utils import ArgsParserError  # noqa: E402
-from lf_host import LF, compile_and_run  # noqa: E402
+from lf_host import REGISTRY_SOURCES, compile_and_run  # noqa: E402
 from lf_protocols import em410x_16, em410x_32  # noqa: E402
-
-SOURCES = (
-    "protocols/em410x.c",
-    "protocols/lf_protocol.c",
-    "protocols/lf_protocol_registry.c",
-    "utils/lf_modulation.c",
-    "utils/lf_wave.c",
-    "utils/manchester.c",
-    "../../hex_utils.c",
-    "../../parity.c",
-    # The registry names every type in lf_protocol_list.h
-    *(f"protocols/thin/{path.name}" for path in LF.glob("protocols/thin/*.c")),
-)
 
 # Made-up IDs. The frames are from Proxmark3's CmdEM410xClone() in cmdlfem410x.c.
 VECTORS = (
@@ -126,7 +113,7 @@ def card_from_command(rate, *argv):
 def run_codec(*args):
     # em410x.c has unused parameters
     cflags = ("-Wno-unused-parameter",)
-    return compile_and_run(CODEC, sources=SOURCES, args=args, cflags=cflags)
+    return compile_and_run(CODEC, sources=REGISTRY_SOURCES, args=args, cflags=cflags)
 
 
 class TestEm410xRates(unittest.TestCase):
