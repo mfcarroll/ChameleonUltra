@@ -305,6 +305,10 @@ static int app_timer_start(app_timer_t *t, uint32_t us, void *ctx) {
     }
     return 0;
 }
+#define APP_TIMER_CLOCK_FREQ 32768
+#define APP_TIMER_CONFIG_RTC_FREQUENCY 0
+static uint32_t app_timer_cnt_get(void) { return (uint32_t)(now * 32768 / 1000000) & 0xFFFFFF; }
+static uint32_t app_timer_cnt_diff_compute(uint32_t to, uint32_t from) { return (to - from) & 0xFFFFFF; }
 static bool irqs_masked[2], stop_needs_mask;
 static int app_timer_stop(app_timer_t *t) {
     assert(t != timer || !stop_needs_mask || (irqs_masked[0] && irqs_masked[1]));
@@ -480,6 +484,7 @@ static void load(uint8_t mode, uint8_t modulation, int64_t us, uint32_t repeats)
     lf_emu_plan_t plan;
     mod = (lf_modulation_t) {.modulation = modulation, .bit_cycles = 50, .frame_bits = 96};  // for turns: 38.4 ms
     frame_us = us;
+    m_frame_ticks = (uint32_t)us * 16;
     sequence.repeats = repeats;
     m_frames_per_burst = (uint16_t)((500000 + us - 1) / us);
     if (m_frames_per_burst < 2) m_frames_per_burst = 2;
@@ -682,6 +687,29 @@ static void drive(void) {
     reader(2000000, 0);
     run(3000000);
     assert(count('l', 0, 3000000) == 0 && count('b', 0, 3000000) == 0 && count('P', 0, 3000000) == 4);
+}
+
+static void drive_stops_within_a_frame(void) {
+    // HID Prox and Paradox, ioProx, Pyramid, and a frame too short to choose. The pauses never cut off the last bits.
+    static const int64_t lengths[] = {38400, 32768, 51200, 16384};
+    for (int k = 0; k < 4; k++) {
+        load(LF_EMU_MODE_DRIVE, LF_MODULATION_FSK, lengths[k], 0);
+        begin();
+        reader(1000, 12000);
+        reader(60000000, 0);
+        run(59000000);
+        int64_t start = 0;
+        int stops = 0;
+        for (int i = 0; i < note_count; i++) {
+            if (notes[i].what == 'l') start = notes[i].at;
+            if (notes[i].what != 's') continue;
+            const int64_t at = (notes[i].at - start) % lengths[k];
+            assert(notes[i].at - start < (k == 2 ? 2660000 : 2210000));
+            assert(k == 3 || (at >= 3900 && at <= lengths[k] - 9900));
+            stops++;
+        }
+        assert(stops >= 20);
+    }
 }
 
 static void check_playing(const char *what, int32_t ppm10) {
@@ -1164,6 +1192,7 @@ int main(void) {
     }
     fsk();
     drive();
+    drive_stops_within_a_frame();
     another_reader();
     high_first_looks();
     drive_and_reload();
