@@ -284,7 +284,10 @@ static void start_turn(bool first) {
     if (m_trim.turn.driving) {
         m_trim.status.had_drive = true;
     } else {
-        m_trim.status.trim_ppm10 = 0;
+        // No trim until the looks of this field agree on the reader. Another reader's could be further off than none.
+        if (!m_trim.settled) {
+            m_trim.status.trim_ppm10 = 0;
+        }
         m_trim.status.had_stock = true;
     }
     m_trim.turn.over = false;

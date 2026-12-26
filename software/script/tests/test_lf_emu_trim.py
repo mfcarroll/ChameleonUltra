@@ -168,7 +168,8 @@ static void turns(void) {
     assert(trimmed && lf_emu_trim_takes_turns());
 
     // A reader that holds its field. Stock goes first, at once, without a look or a trim. A look comes before each driven
-    // turn. The turns grow. The player adds the rest of the last two frames.
+    // turn. From the second look on, stock plays with the trim too. The turns grow. The player adds the rest of the last two
+    // frames.
     reset(LF_EMU_MODE_AUTO, false, 0, &HID);
     reader = -72;
     field_on();
@@ -178,7 +179,7 @@ static void turns(void) {
         uint8_t offset;
         lf_emu_trim_status(&s);
         assert(lf_emu_trim_drives() == drive && s.drives == drive && s.had_stock && s.had_drive == (i > 0));
-        assert(playing == (drive ? -720 : 0) && looks == (i + 1) / 2 && checks == 0);
+        assert(playing == (drive || i >= 4 ? -720 : 0) && looks == (i + 1) / 2 && checks == 0);
         assert(lf_emu_trim_on_burst(&offset) == drive && !lf_emu_trim_burst_passed());
         // A check of the field within the turn doesn't end it
         burst_end();
@@ -218,6 +219,27 @@ static void turns(void) {
     lf_emu_trim_on_quiet();
     field_on();
     assert(!lf_emu_trim_drives() && play_turn() == 150);
+    lf_emu_trim_on_field_lost();
+
+    // A known reader: the first look of a field is enough for the trim in the stock turn after it. The next field needs its
+    // own look. Another reader's look doesn't confirm the known one.
+    for (int other = 0; other < 2; other++) {
+        reset(LF_EMU_MODE_AUTO, true, -72, &HID);
+        reader = other ? -900 : -72;
+        field_on();
+        assert(playing == 0);
+        play_turn();
+        burst_end();
+        assert(lf_emu_trim_drives() && playing == (other ? -9000 : -720));
+        play_turn();
+        burst_end();
+        assert(!lf_emu_trim_drives() && playing == (other ? 0 : -720));
+        lf_emu_trim_on_field_lost();
+        lf_emu_trim_on_quiet();
+        field_on();
+        assert(!lf_emu_trim_drives() && playing == 0);
+        lf_emu_trim_on_field_lost();
+    }
 
     // Without an answer the slot drives only at a reader that it knows
     for (int known = 0; known < 2; known++) {
