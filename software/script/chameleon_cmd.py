@@ -1128,7 +1128,7 @@ class ChameleonCMD:
         """
         Get how the active slot plays its LF card, and the last measurements of the reader's carrier.
 
-        :param look: measure the carrier first. The emulated card stops for about 11 ms.
+        :param look: measure the carrier first. The emulated card stops for about 11 ms, or 20 if it drives the antenna.
         :return: a dict. "mode" is 1 for stock, 2 for trim, 3 for drive and 4 for auto. "trim" is the trim in use. "looks" counts the
             measurements since the slot was loaded, "refused" those without an answer, "checks" the short checks for a
             learned reader and "differed" those that found another one. "log" holds the last measurements, newest first,

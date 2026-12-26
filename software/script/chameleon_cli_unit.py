@@ -12756,7 +12756,7 @@ class LFEmuStatus(DeviceRequiredUnit):
         parser.add_argument(
             "--look",
             action="store_true",
-            help="Measure the field now. The card stops for about 11 ms",
+            help="Measure the field now. The card stops for about 11 ms, or 20 if it drives the antenna",
         )
         return parser
 
