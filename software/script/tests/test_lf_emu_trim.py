@@ -629,6 +629,13 @@ int main(void) {
     burst_end();
     assert(playing == 660);
 
+    // Another reader, further away, is only known from first looks. The next first look close to it counts at once.
+    reset(LF_EMU_MODE_TRIM, true, -19, &PSK);
+    field(500, 80);
+    assert(playing == 5000);
+    field(520, 80);
+    assert(playing == 5200);
+
     // If its fields are too short for a second look, the third first look counts. A drive slot, a trimmed PSK slot, and a slot
     // that takes turns.
     static const struct { uint8_t mode; const lf_modulation_t *mod; } near[] = {

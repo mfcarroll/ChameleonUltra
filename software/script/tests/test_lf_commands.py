@@ -113,10 +113,11 @@ bool lf_emu_options_set(uint8_t slot, lf_emu_slot_options_t value) {
 }
 static uint8_t not_supported = LF_EMU_MODE_DRIVE;  // as on a Lite
 bool lf_emu_mode_supported(uint8_t mode) { return mode <= LF_EMU_MODE_AUTO && mode != not_supported; }
+static uint8_t turns = 5;  // bit 0: drives, bit 1: had stock, bit 2: had the drive
 void lf_emu_trim_status(lf_emu_trim_status_t *s) {
     *s = (lf_emu_trim_status_t) {
         .mode = LF_EMU_MODE_TRIM, .trim_ppm10 = -1086, .fields = 0x102, .looks = 3, .refused = 4, .checks = 5, .differed = 6,
-        .drives = true, .had_drive = true,
+        .drives = turns & 1, .had_stock = turns & 2, .had_drive = turns & 4,
     };
 }
 static void lf_tag_data_reload(tag_specific_type_t type) { loads += type == slot_type; }
@@ -260,6 +261,9 @@ int main(void) {
     assert(frame.data[frame.length - 1] == 5 && memcmp(frame.data + sizeof(header), look, sizeof(look)) == 0);
     log_count = 0;
     assert((RUN(EMU_STATUS, 2) == STATUS_SUCCESS && frame.length == sizeof(header) + 1 && frame.data[sizeof(header)] == 5));
+    for (turns = 0; turns < 8; turns++) {
+        assert((RUN(EMU_STATUS, 2) == STATUS_SUCCESS && frame.data[sizeof(header)] == turns));
+    }
     assert((RUN(EMU_STATUS, 3) == STATUS_SUCCESS && frame.length == sizeof(header) + 8 + 1));
     look_works = false;
     assert((RUN(EMU_STATUS, 3) == STATUS_DEVICE_MODE_ERROR));
