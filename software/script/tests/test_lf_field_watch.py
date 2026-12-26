@@ -840,6 +840,22 @@ static void turns(void) {
         assert(first('L', again) <= again + 1000 + 2900 && first('l', again) > again + 100000);
     }
 
+    // Idle polls of a reader that the slot knows don't use up the stock turn, so the card doesn't drive between them. A card
+    // that is there for a pulse still gets its driven turn in the next one.
+    static const int polls_ms[] = {1, 3, 5, 10, 13, 30, 87};
+    for (int k = 0; k < 7; k++) {
+        load(LF_EMU_MODE_AUTO, LF_MODULATION_FSK, 38400, 0);
+        assert(lf_emu_options_set(SLOT, (lf_emu_slot_options_t) {LF_EMU_MODE_AUTO, LF_EMU_LEARNED_VALID, -109}));
+        lf_modulation_t mod = {.modulation = LF_MODULATION_FSK, .bit_cycles = 50, .frame_bits = 96};
+        lf_emu_plan_t plan;
+        assert(lf_emu_trim_on_load(SLOT, 0, &mod, &plan));
+        begin();
+        pulse_every = 400000;
+        pulse_on = polls_ms[k] * 1000;
+        run(10000000);
+        assert(count('L', 0, now) > 5 && (count('l', 0, now) > 0) == (polls_ms[k] == 87));
+    }
+
     // Leaving emulation, and a reload, at any moment of the turns
     for (int64_t at = 20000; at < 2200000; at += 7900) {
         for (int leave = 0; leave < 2; leave++) {

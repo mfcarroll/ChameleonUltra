@@ -403,7 +403,9 @@ static void watch_tick(void *ctx) {
     // A trimmed slot takes its looks where a burst would have ended, and a card that takes turns changes over. The PWM
     // finishes its loop of two frames first.
     const bool look = !m_watch.burst && m_watch.since_check_ms % LF_TAG_BURST_TARGET_MS == 0 && lf_emu_trim_burst_passed();
-    if (!m_watch.burst && (look || lf_emu_trim_turn_over(tick_ms, max >= LF_WATCH_ABSENT))) {
+    // The first window opens with the play, so a reader's idle poll of a few ms shows in it. A pulse shows in the second too.
+    const bool seen = max >= LF_WATCH_ABSENT && m_watch.since_check_ms > tick_ms;
+    if (!m_watch.burst && (look || lf_emu_trim_turn_over(tick_ms, seen))) {
         m_watch.paused = true;
         nrf_pwm_shorts_set(m_broadcast.p_registers, NRF_PWM_SHORT_LOOPSDONE_STOP_MASK);
         return;
