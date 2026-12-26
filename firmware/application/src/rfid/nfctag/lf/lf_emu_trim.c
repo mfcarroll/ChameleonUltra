@@ -66,8 +66,9 @@ static const uint8_t STOCK_FRAMES[] = {4, 8, 16};
 // a printer only read a card that did.
 static const uint8_t DRIVE_FRAMES[] = {16, 16, 32, 64};
 // 1: the lengths grow on from field to field until lf_emu_trim_on_quiet(). A reader that pulses then gets the long turns too.
+// BENCH ONLY: bit 7 of the slot's flags switches it at run time
 #ifndef LF_EMU_AUTO_CARRY
-#define LF_EMU_AUTO_CARRY (0)
+#define LF_EMU_AUTO_CARRY (lf_emu_options_get(m_trim.slot).flags & 0x80)
 #endif
 #define DRIVE_TURN_MAX_MS (1900u)  // less than the player's LF_DRIVE_CHECK_MS
 // The player's timer runs on from turn to turn, so it can count up to one tick of 50 ms more than a turn has played. With
