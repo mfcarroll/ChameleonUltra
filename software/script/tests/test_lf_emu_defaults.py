@@ -19,12 +19,12 @@ int main(void) {
 }
 """
 
-# The types that don't play stock: LF_EMU_DRIVE | LF_EMU_LATE for HID Prox
-NOT_STOCK = {200: 0x02 | 0x08}
+# The types that don't play stock, as {type: emu_flags}
+NOT_STOCK = {}
 
 
 class TestEmuDefaults(unittest.TestCase):
-    def test_only_hid_prox_does_not_play_stock(self):
+    def test_types_that_do_not_play_stock(self):
         lines = compile_and_run(
             EMU_FLAGS,
             sources=REGISTRY_SOURCES,

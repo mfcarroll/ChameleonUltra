@@ -96,17 +96,16 @@ class TestLfEmuCli(unittest.TestCase):
 
     def test_start_of_a_slot_in_the_default_mode(self):
         device = FakeDevice((0, 0, 0))
-        self.assertIn("2.1 ms after the field for HID Prox", self.options([], device))
+        self.assertIn("at once", self.options([], device))
         text = self.options(["--start", "now"], device)
         self.assertEqual(struct.pack("!BBh", 0, 4, 0), device.options)
         self.assertNotIn("2.1 ms", text)
-        # Another mode keeps the start, and the default gives it back to the card type
+        # Another mode keeps the start, and the default gives it back to the card type. No type starts late.
         self.options(["-m", "drive"], device)
         self.assertEqual(struct.pack("!BBh", 3, 4, 0), device.options)
         text = self.options(["--start", "default"], device)
         self.assertEqual(struct.pack("!BBh", 3, 0, 0), device.options)
-        self.assertIn("2.1 ms after the field for HID Prox", text)
-        # The stock mode has nothing of the card type's
+        self.assertNotIn("2.1 ms", text)
         self.assertNotIn("2.1 ms", self.options(["-m", "stock"], device))
 
     def test_forget_keeps_the_mode(self):

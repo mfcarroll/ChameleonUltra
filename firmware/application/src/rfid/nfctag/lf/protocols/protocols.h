@@ -36,7 +36,8 @@ typedef bool (*lf_decode_t)(const uint8_t *frame, uint8_t *data);
 // Fills in the air description from the slot data, for a type whose air format depends on its data
 typedef bool (*lf_describe_t)(const uint8_t *data, lf_modulation_t *mod);
 
-// emu_flags: what a type's emulation does unless the slot's options say otherwise. LF_EMU_AUTO doesn't do anything yet.
+// emu_flags: what a type's emulation does unless the slot's options say otherwise. No type sets one yet, and LF_EMU_AUTO
+// doesn't do anything.
 #define LF_EMU_TRIM (0x01)   // match the reader's carrier frequency
 #define LF_EMU_DRIVE (0x02)  // LF_EMU_MODE_DRIVE. A Lite plays the card as if this flag weren't there
 #define LF_EMU_AUTO (0x04)   // pick by what the reader does

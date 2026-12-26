@@ -120,7 +120,7 @@ uint32_t nrfx_pwm_simple_playback(const nrfx_pwm_t *pwm, const nrf_pwm_sequence_
 // The second sequence only lengthens the first one's last entry
 #define nrfx_pwm_complex_playback(pwm, first, second, count, flags) nrfx_pwm_simple_playback(pwm, first, count, flags)
 
-// The field watch. A HID Prox slot uses it, but here something else always has the SAADC, so it plays plain bursts.
+// The field watch. A slot that uses it plays plain bursts here, because something else always has the SAADC.
 #define NRF_PWM_SHORT_LOOPSDONE_STOP_MASK 1
 #define nrf_pwm_shorts_set(registers, shorts) ((void)0)
 #define APP_TIMER_DEF(name) static int name

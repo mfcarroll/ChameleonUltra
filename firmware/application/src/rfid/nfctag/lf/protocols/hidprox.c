@@ -245,7 +245,6 @@ const protocol hidprox = {
     .encode = hidprox_encode,
     .decode = hidprox_decode,
     .factory_data = hidprox_factory_data,
-    .emu_flags = LF_EMU_DRIVE | LF_EMU_LATE,  // a Lite only has the late start
     .decoder =
     {
         .start = (decoder_start)hidprox_decoder_start,

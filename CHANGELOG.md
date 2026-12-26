@@ -3,7 +3,6 @@ All notable changes to this project will be documented in this file.
 This project uses the changelog in accordance with [keepchangelog](http://keepachangelog.com/). Please use this to write notable changes, which is not the same as git commit log...
 
 ## [unreleased][unreleased]
- - HID Prox slots on a ChameleonUltra play with `lf emu options -m drive` by default. On a ChameleonLite they start 2.1 ms after the field. `-m stock` turns both off (@mfcarroll)
  - Added `lf emu options --start`: a slot can start its LF card at once, or 2.1 ms after the field as a T5577 card does, which may help with readers that turn their field on only for short times (@mfcarroll)
  - Added `lf emu options -m drive` for the ChameleonUltra: a slot can send an FSK card, such as HID Prox, with the antenna's driver (@mfcarroll)
  - Fix HID Prox, Paradox and ioProx emulation that another Chameleon couldn't read (@mfcarroll)

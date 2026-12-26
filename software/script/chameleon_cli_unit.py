@@ -12691,16 +12691,15 @@ class LFEmuOptions(SlotIndexArgsUnit):
             "-m",
             "--mode",
             choices=self.MODES[:4],
-            help="default: what the card type uses, which is drive for HID Prox on a ChameleonUltra and stock for the other "
-            "types and on a ChameleonLite. stock: no trim. trim: match the reader. drive: match the reader and drive the "
+            help="default: what the card type uses, which is stock for every type. stock: no trim. trim: match the reader. drive: match the reader and drive the "
             "antenna (ChameleonUltra only)",
         )
         parser.add_argument(
             "--start",
             choices=("default", "now", "t5577"),
             help="When the card starts in a new field. now: at once. t5577: after 2.1 ms, as a T5577 card does. Try it "
-            "with a reader that turns its field on only for short times. default: t5577 for HID Prox except with "
-            "`-m stock`, and now for every other card. A slot that measures the reader first can't start earlier than "
+            "with a reader that turns its field on only for short times. default: now, for every card "
+            "type. A slot that measures the reader first can't start earlier than "
             "that takes",
         )
         parser.add_argument(
@@ -12733,9 +12732,7 @@ class LFEmuOptions(SlotIndexArgsUnit):
         print(f"   {'Mode:':16}{color_string((CG, self.MODES[mode]))}")
         print(f"   {'Learned reader:':16}{learned}")
         start = {
-            0: "at once"
-            if self.MODES[mode] == "stock"
-            else "2.1 ms after the field for HID Prox, at once for other cards",
+            0: "at once",
             2: "2.1 ms after the field, as a T5577 card",
             4: "at once",
         }
