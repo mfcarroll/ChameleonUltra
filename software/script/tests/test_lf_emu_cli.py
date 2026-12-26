@@ -23,7 +23,7 @@ class FakeDevice:
 
     def __init__(self, options=(0, 0, 0), status=b""):
         self.options = struct.pack("!BBh", *options)
-        self.status = status
+        self.status = status  # as the firmware sends it, or a function of the request
         self.requests = []
 
     def send_cmd_sync(self, command, data=b"", status=0, timeout=3):
@@ -32,6 +32,11 @@ class FakeDevice:
         if command == Command.GET_ACTIVE_SLOT:
             return Response(command, Status.SUCCESS, b"\x02")
         if command == Command.LF_EMU_STATUS:
+            if callable(self.status):
+                answer = self.status(data)
+                if answer is None:
+                    return Response(command, Status.PAR_ERR, b"")
+                return Response(command, Status.SUCCESS, answer)
             return Response(command, Status.SUCCESS, self.status)
         if len(data) > 1:
             if data[1] > 3:
@@ -116,13 +121,20 @@ class TestLfEmuCli(unittest.TestCase):
         with self.assertRaises(UnexpectedResponseError):
             unit.cmd.lf_emu_options(8, 4)
 
+    LOOKS = b"".join(
+        struct.pack("!iHBB", *look)
+        for look in ((-1086, 1700, 40, 0), (0, 40, 0, 1), (0, 40, 0, 9))
+    )
+
+    def status(self, answer, argv=()):
+        device = FakeDevice(status=answer)
+        text = self.run_unit(chameleon_cli_unit.LFEmuStatus(), argv, device)
+        return text, [data for _, data in device.requests]
+
     def test_status(self):
-        header = struct.pack("!BiHHHHHB", 2, -1086, 3, 4, 1, 0, 0, 0)
-        looks = struct.pack("!iHBB", -1086, 1700, 40, 0)
-        looks += struct.pack("!iHBB", 0, 40, 0, 1) + struct.pack("!iHBB", 0, 40, 0, 9)
-        device = FakeDevice(status=header + looks)
-        text = self.run_unit(chameleon_cli_unit.LFEmuStatus(), ["--look"], device)
-        self.assertEqual([(Command.LF_EMU_STATUS, b"\x01")], device.requests)
+        header = struct.pack("!BiHHHHH", 2, -1086, 3, 4, 1, 0, 0)
+        text, requests = self.status(header + self.LOOKS + b"\0", ["--look"])
+        self.assertEqual([b"\x03"], requests)
         self.assertIn("Trim in use: -108.6 ppm", text)
         self.assertIn("4 measurements (1 without an answer)", text)
         self.assertIn("weak field", text)
@@ -130,14 +142,42 @@ class TestLfEmuCli(unittest.TestCase):
         self.assertNotIn("drove", text)
 
     def test_status_of_a_driven_card(self):
+        header = struct.pack("!BiHHHHH", 3, 20681, 1, 1, 0, 0, 0)
         for drives, expected in (1, "drove the antenna"), (0, "wasn't driven"):
-            header = struct.pack("!BiHHHHHB", 3, 20681, 1, 1, 0, 0, 0, drives)
-            text = self.run_unit(
-                chameleon_cli_unit.LFEmuStatus(), [], FakeDevice(status=header)
-            )
+            text, _ = self.status(header + self.LOOKS + bytes([drives]))
             self.assertIn("Mode: drive", text)
             self.assertIn("Trim in use: +2068.1 ppm", text)
+            self.assertIn("ripple  1700", text)
             self.assertIn(expected, text)
+
+    def test_status_of_other_firmware(self):
+        """The command never fails because the firmware is older or newer. It shows what it can read."""
+        header = struct.pack("!BiHHHHH", 2, -1086, 3, 4, 1, 0, 0)
+
+        # Firmware from before the drive mode refuses the new request, and answers the old one without the last byte
+        def old(request):
+            return header + self.LOOKS if request in (b"", b"\1") else None
+
+        for argv, last in ([], b""), (["--look"], b"\1"):
+            text, requests = self.status(old, argv)
+            self.assertEqual(last, requests[-1])
+            self.assertIn("Trim in use: -108.6 ppm", text)
+            self.assertIn("ripple  1700", text)
+            self.assertNotIn("driven", text)
+        # An extra byte that nobody asked for sits somewhere else, so the looks can't be read
+        def extra(request):
+            return old(request) and header + b"\0" + self.LOOKS
+
+        text, _ = self.status(extra)
+        self.assertIn("Trim in use: -108.6 ppm", text)
+        self.assertNotIn("ripple", text)
+        # Any other length, and a mode with another number
+        whole = struct.pack("!BiHHHHH", 7, -1086, 3, 4, 1, 0, 0) + self.LOOKS + b"\1"
+        for length in range(len(whole) + 1):
+            text, _ = self.status(whole[:length])
+            self.assertIn("Mode: 7" if length >= 15 else "too short", text)
+        text, _ = self.status(whole + b"more")
+        self.assertIn("3 fields", text)
 
 
 if __name__ == "__main__":

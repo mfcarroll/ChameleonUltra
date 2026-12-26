@@ -247,8 +247,9 @@
 // (2 bytes, most significant first), how that type's signal differs from the record's (1 byte, LF_MODF_* as in
 // lf_protocol_identify()), the size of the card data (1 byte), the card data.
 #define DATA_CMD_LF_RAW_IDENTIFY                (5063)
-// Provisional ID, for bench work and testers' reports. An optional byte of 1 measures the reader's carrier first.
-// Answers with how the loaded card plays, and the last measurements.
+// Provisional ID, for bench work and testers' reports. An optional byte: bit 0 measures the reader's carrier first, and
+// bit 1 asks for one more byte at the end. Answers with how the loaded card plays, the last measurements, and in that byte
+// whether the card drives the antenna. A client that doesn't know the byte doesn't ask for it.
 #define DATA_CMD_LF_EMU_STATUS                  (5064)
 
 #define DATA_CMD_EM4X05_SCAN                    (3030)

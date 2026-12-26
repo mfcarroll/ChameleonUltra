@@ -12764,10 +12764,14 @@ class LFEmuStatus(DeviceRequiredUnit):
 
     def on_exec(self, args: argparse.Namespace):
         status = self.cmd.lf_emu_status(args.look)
-        print(f" - Mode: {LFEmuOptions.MODES[status['mode']]}")
+        if "mode" not in status:
+            print(" - The firmware's answer is too short. Update the firmware or this client")
+            return
+        modes = dict(enumerate(LFEmuOptions.MODES))
+        print(f" - Mode: {modes.get(status['mode'], status['mode'])}")
         if status["mode"] in (2, 3):
             print(f"   Trim in use: {status['trim'] / 10:+.1f} ppm")
-        if status["mode"] == 3:
+        if status["mode"] == 3 and status["drives"] is not None:
             print(
                 "   The last field drove the antenna"
                 if status["drives"]

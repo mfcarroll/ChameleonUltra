@@ -1838,11 +1838,13 @@ static data_frame_tx_t *cmd_processor_lf_emu_status(uint16_t cmd, uint16_t statu
         uint8_t status;
     } PACKED look_t;
 
-    if (length > 1 || (length == 1 && data[0] > 1)) {
+    enum { LOOK = 1, WITH_DRIVES = 2 };
+    const uint8_t request = length == 1 ? data[0] : 0;
+    if (length > 1 || request > (LOOK | WITH_DRIVES)) {
         return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
     }
     lf_carrier_result_t looks[LF_CARRIER_LOG_N];
-    if (length == 1 && data[0] == 1 && !lf_tag_carrier_look(&looks[0])) {
+    if ((request & LOOK) && !lf_tag_carrier_look(&looks[0])) {
         return data_frame_make(cmd, STATUS_DEVICE_MODE_ERROR, 0, NULL);
     }
     lf_emu_trim_status_t s;
@@ -1855,8 +1857,8 @@ static data_frame_tx_t *cmd_processor_lf_emu_status(uint16_t cmd, uint16_t statu
         uint16_t refused;
         uint16_t checks;
         uint16_t differed;
-        uint8_t drives;
         look_t look[LF_CARRIER_LOG_N];
+        uint8_t drives;  // behind the last look
     } PACKED response = {
         .mode = s.mode,
         .trim_ppm10 = U32HTONL((uint32_t)s.trim_ppm10),
@@ -1865,7 +1867,6 @@ static data_frame_tx_t *cmd_processor_lf_emu_status(uint16_t cmd, uint16_t statu
         .refused = U16HTONS(s.refused),
         .checks = U16HTONS(s.checks),
         .differed = U16HTONS(s.differed),
-        .drives = s.drives,
     };
     const uint8_t count = lf_carrier_log(looks);
     for (uint8_t i = 0; i < count; i++) {
@@ -1876,8 +1877,11 @@ static data_frame_tx_t *cmd_processor_lf_emu_status(uint16_t cmd, uint16_t statu
             .status = looks[i].status,
         };
     }
-    return data_frame_make(cmd, STATUS_SUCCESS, offsetof(__typeof__(response), look) + count * sizeof(look_t),
-                           (uint8_t *)&response);
+    uint16_t response_length = offsetof(__typeof__(response), look) + count * sizeof(look_t);
+    if (request & WITH_DRIVES) {
+        ((uint8_t *)&response)[response_length++] = s.drives;
+    }
+    return data_frame_make(cmd, STATUS_SUCCESS, response_length, (uint8_t *)&response);
 }
 
 static nfc_tag_14a_coll_res_reference_t *get_coll_res_data(bool write) {

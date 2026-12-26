@@ -1130,23 +1130,40 @@ class ChameleonCMD:
         Get how the active slot plays its LF card, and the last measurements of the reader's carrier.
 
         :param look: measure the carrier first. The emulated card stops for about 11 ms.
-        :return: a dict. "mode" is 1 for stock, 2 for trim and 3 for drive. "drives" is 1 if the current or last field got
-            as far as driving the antenna. "trim" is the trim in use. "looks" counts the
+        :return: a dict. "mode" is 1 for stock, 2 for trim and 3 for drive. "trim" is the trim in use. "looks" counts the
             measurements since the slot was loaded, "refused" those without an answer, "checks" the short checks for a
             learned reader and "differed" those that found another one. "log" holds the last measurements, newest first,
             as (offset, ripple, SNR in dB, status), with status 0 for a good one. Trims and offsets are in tenths of a
-            ppm from 125 kHz.
+            ppm from 125 kHz. "drives" says whether the current or last field got as far as driving the antenna, or is
+            None if the firmware doesn't say. If the answer has another layout, the dict only holds what could be read.
         """
+        look_bit = 1 if look else 0
         resp = self.device.send_cmd_sync(
-            Command.LF_EMU_STATUS, struct.pack("!B", 1) if look else None
+            Command.LF_EMU_STATUS, struct.pack("!B", look_bit | 2)
         )
-        if resp.status == Status.SUCCESS:
-            header = struct.Struct("!BiHHHHHB")
-            names = "mode trim fields looks refused checks differed drives".split()
-            resp.parsed = dict(zip(names, header.unpack_from(resp.data)))
-            resp.parsed["log"] = list(
-                struct.iter_unpack("!iHBB", resp.data[header.size :])
+        with_drives = resp.status != Status.PAR_ERR
+        if not with_drives:
+            # Firmware from before the drive mode only knows the look
+            resp = self.device.send_cmd_sync(
+                Command.LF_EMU_STATUS, struct.pack("!B", 1) if look else None
             )
+        if resp.status == Status.SUCCESS:
+            resp.parsed = {"log": [], "drives": None}
+            header = struct.Struct("!BiHHHHH")
+            looks = struct.Struct("!iHBB")
+            if len(resp.data) < header.size:
+                return resp
+            names = "mode trim fields looks refused checks differed".split()
+            resp.parsed.update(zip(names, header.unpack_from(resp.data)))
+            rest = resp.data[header.size :]
+            extra = len(rest) % looks.size
+            # Any other length is a layout that this client doesn't know
+            if extra == with_drives:
+                resp.parsed["log"] = list(
+                    looks.iter_unpack(rest[: len(rest) - extra])
+                )
+                if with_drives:
+                    resp.parsed["drives"] = bool(rest[-1])
         return resp
 
     def lf_sniff(self, timeout_ms: int = 2000):

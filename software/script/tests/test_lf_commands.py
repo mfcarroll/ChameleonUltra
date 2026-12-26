@@ -242,7 +242,7 @@ int main(void) {
     assert((RUN(OPTIONS, 0) == STATUS_SUCCESS && loads == 1));
     assert((RUN(OPTIONS, 0, LF_EMU_MODE_TRIM, 0, 0, 0) == STATUS_SUCCESS && loads == 2));
 
-    static const uint8_t header[] = {2, 0xFF, 0xFF, 0xFB, 0xC2, 1, 2, 0, 3, 0, 4, 0, 5, 0, 6, 1};
+    static const uint8_t header[] = {2, 0xFF, 0xFF, 0xFB, 0xC2, 1, 2, 0, 3, 0, 4, 0, 5, 0, 6};
     static const uint8_t look[] = {0xFF, 0xFF, 0xFB, 0xC2, 6, 0xA4, 40, 0};
     assert(run(EMU_STATUS, NULL, 0) == STATUS_SUCCESS);
     assert(frame.length == sizeof(header) && memcmp(frame.data, header, sizeof(header)) == 0);
@@ -252,7 +252,15 @@ int main(void) {
     assert(memcmp(frame.data + sizeof(header), look, sizeof(look)) == 0);
     log_count = LF_CARRIER_LOG_N;
     assert((RUN(EMU_STATUS, 0) == STATUS_SUCCESS && frame.length == sizeof(header) + 8 * LF_CARRIER_LOG_N));
-    assert((RUN(EMU_STATUS, 2) == STATUS_PAR_ERR && RUN(EMU_STATUS, 1, 1) == STATUS_PAR_ERR));
+    // Bit 1 of the request adds a byte behind the last look
+    assert((RUN(EMU_STATUS, 2) == STATUS_SUCCESS && frame.length == sizeof(header) + 8 * LF_CARRIER_LOG_N + 1));
+    assert(frame.data[frame.length - 1] == 1 && memcmp(frame.data + sizeof(header), look, sizeof(look)) == 0);
+    log_count = 0;
+    assert((RUN(EMU_STATUS, 2) == STATUS_SUCCESS && frame.length == sizeof(header) + 1 && frame.data[sizeof(header)] == 1));
+    assert((RUN(EMU_STATUS, 3) == STATUS_SUCCESS && frame.length == sizeof(header) + 8 + 1));
+    look_works = false;
+    assert((RUN(EMU_STATUS, 3) == STATUS_DEVICE_MODE_ERROR));
+    assert((RUN(EMU_STATUS, 4) == STATUS_PAR_ERR && RUN(EMU_STATUS, 1, 1) == STATUS_PAR_ERR));
     free(slot_data);
     return 0;
 }
