@@ -57,7 +57,7 @@
 #define CREST_US (1000u)
 
 // LF_EMU_MODE_AUTO. Some readers only read the drive, and others only stock. The strength of the field doesn't tell which,
-// so the card plays both in turns, by the clock. A turn's length is in frames and grows from round to round.
+// so the card plays both in turns, by the clock. A turn's length is in frames and grows from round to round within a field.
 // Stock: the first turn is longer than a pulse of 130 ms, so that such a pulse isn't cut. A Flipper Zero didn't read a
 // card reliably that changed over sooner than after 12 frames.
 // The numbers are even, because the player stops after two frames.
@@ -65,6 +65,10 @@ static const uint8_t STOCK_FRAMES[] = {4, 8, 16};
 // The drive plays on through a gap in the reader's field, so one turn can cover several of the reader's pulses. A reader in
 // a printer only read a card that did.
 static const uint8_t DRIVE_FRAMES[] = {16, 16, 32, 64};
+// 1: the lengths grow on from field to field until lf_emu_trim_on_quiet(). A reader that pulses then gets the long turns too.
+#ifndef LF_EMU_AUTO_CARRY
+#define LF_EMU_AUTO_CARRY (0)
+#endif
 #define DRIVE_TURN_MAX_MS (1900u)  // less than the player's LF_DRIVE_CHECK_MS
 // The player's timer runs on from turn to turn, so it can count up to one tick of 50 ms more than a turn has played. With
 // this slack, a turn has all of its frames, and sometimes two more.
@@ -97,7 +101,7 @@ static struct {
         bool driving;       // the current turn, or the last one
         bool next_drives;
         bool over;
-        uint8_t round;      // drive turns since the last quiet time
+        uint8_t round;      // drive turns in this field, or since the last quiet time with LF_EMU_AUTO_CARRY
         uint16_t played_ms;
         bool seen;          // the watch saw the field in this turn
         bool began_driving; // the field's first turn
@@ -343,6 +347,9 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     m_trim.weak = (estimate_t) {0};
     if (m_trim.turns) {
         m_trim.status.had_stock = m_trim.status.had_drive = false;
+        if (!LF_EMU_AUTO_CARRY) {
+            m_trim.turn.round = 0;
+        }
         start_turn(true);
         m_trim.turn.began_driving = m_trim.turn.driving;
         m_trim.turn.passed = false;

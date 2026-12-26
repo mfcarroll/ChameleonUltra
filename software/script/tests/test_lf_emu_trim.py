@@ -193,8 +193,8 @@ static void turns(void) {
     int16_t ppm;
     assert(learned(&ppm) && ppm == -72);
 
-    // A reader that pulses: the turns pass from field to field, and the drive's grow. A field in which the watch saw
-    // nothing, such as an idle poll, doesn't use up the stock turn.
+    // A reader that pulses: the turns pass from field to field. The drive's only grow with LF_EMU_AUTO_CARRY. A field in
+    // which the watch saw nothing, such as an idle poll, doesn't use up the stock turn.
     reset(LF_EMU_MODE_AUTO, false, 0, &HID);
     static const int grown[] = {600, 600, 1250, 1900, 1900};
     for (int i = 0; i < 5; i++) {
@@ -207,7 +207,7 @@ static void turns(void) {
         field_on();
         lf_emu_trim_status(&s);
         assert(lf_emu_trim_drives() && s.had_drive && !s.had_stock && playing == -720);
-        assert(play_turn() == grown[i]);
+        assert(play_turn() == (LF_EMU_AUTO_CARRY ? grown[i] : 600));
         lf_emu_trim_on_field_lost();
         lf_emu_trim_status(&s);
         assert(s.drives && s.had_drive && !s.had_stock);  // of the last field
@@ -770,12 +770,13 @@ int main(void) {
 
 
 class TestLfEmuTrim(unittest.TestCase):
-    def run_program(self, program, device="ULTRA"):
+    def run_program(self, program, device="ULTRA", carry=0):
         return compile_and_run(
             PRELUDE + program,
             sources=("lf_emu_trim.c", "lf_emu_options.c"),
             cflags=(
                 f"-DPROJECT_CHAMELEON_{device}",
+                f"-DLF_EMU_AUTO_CARRY={carry}",
                 "-fsanitize=address,undefined",
                 "-fno-sanitize-recover=all",
             ),
@@ -783,9 +784,9 @@ class TestLfEmuTrim(unittest.TestCase):
         )
 
     def test_policy(self):
-        for device in ("ULTRA", "LITE"):
-            with self.subTest(device=device):
-                self.run_program(SCRIPTED, device)
+        for device, carry in (("ULTRA", 0), ("ULTRA", 1), ("LITE", 0)):
+            with self.subTest(device=device, carry=carry):
+                self.run_program(SCRIPTED, device, carry)
 
     def test_error_of_the_trim(self):
         table = self.run_program(NOISY)

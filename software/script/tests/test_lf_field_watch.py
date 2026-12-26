@@ -827,7 +827,7 @@ static void turns(void) {
         fprintf(stderr, "ppm, the pulses of %d ms every %d: whole in %d stock and %d driven of %d\n", readers[r].on / 1000, (int)(period / 1000),
                stock, drive, n);
         fflush(stdout);
-        assert(stock >= readers[r].stock && drive >= readers[r].drive);
+        assert(stock >= readers[r].stock && drive >= (LF_EMU_AUTO_CARRY ? readers[r].drive : 8));
         // The first pulse is stock from its start on, and the second one is driven
         assert(first('L', 0) == 1000 && first('l', 0) > period && first('l', 0) < period + 16000);
         // The quiet time ends the growth, and it only comes after the last pulse
@@ -1167,19 +1167,22 @@ def sense_off():
 
 class TestLfFieldWatch(unittest.TestCase):
     def test_reader_that_drops_its_field(self):
-        out = compile_and_run(
-            MODEL + player() + sense_off() + RUN + TEST,
-            sources=("lf_emu_trim.c", "lf_emu_options.c"),
-            headers=HEADERS,
-            cflags=(
-                "-Wno-unused-variable",
-                "-Wno-unused-function",
-                "-DPROJECT_CHAMELEON_ULTRA",
-                "-fsanitize=address,undefined",
-                "-fno-sanitize-recover=all",
-            ),
-        )
-        print(out)
+        for carry in 0, 1:
+            with self.subTest(carry=carry):
+                out = compile_and_run(
+                    MODEL + player() + sense_off() + RUN + TEST,
+                    sources=("lf_emu_trim.c", "lf_emu_options.c"),
+                    headers=HEADERS,
+                    cflags=(
+                        "-Wno-unused-variable",
+                        "-Wno-unused-function",
+                        "-DPROJECT_CHAMELEON_ULTRA",
+                        f"-DLF_EMU_AUTO_CARRY={carry}",
+                        "-fsanitize=address,undefined",
+                        "-fno-sanitize-recover=all",
+                    ),
+                )
+                print(out)
 
 
 if __name__ == "__main__":
