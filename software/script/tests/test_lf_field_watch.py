@@ -305,10 +305,6 @@ static int app_timer_start(app_timer_t *t, uint32_t us, void *ctx) {
     }
     return 0;
 }
-#define APP_TIMER_CLOCK_FREQ 32768
-#define APP_TIMER_CONFIG_RTC_FREQUENCY 0
-static uint32_t app_timer_cnt_get(void) { return (uint32_t)(now * 32768 / 1000000) & 0xFFFFFF; }
-static uint32_t app_timer_cnt_diff_compute(uint32_t to, uint32_t from) { return (to - from) & 0xFFFFFF; }
 static bool irqs_masked[2], stop_needs_mask;
 static int app_timer_stop(app_timer_t *t) {
     assert(t != timer || !stop_needs_mask || (irqs_masked[0] && irqs_masked[1]));
@@ -484,7 +480,6 @@ static void load(uint8_t mode, uint8_t modulation, int64_t us, uint32_t repeats)
     lf_emu_plan_t plan;
     mod = (lf_modulation_t) {.modulation = modulation, .bit_cycles = 50, .frame_bits = 96};  // for turns: 38.4 ms
     frame_us = us;
-    m_frame_ticks = (uint32_t)us * 16;
     sequence.repeats = repeats;
     m_frames_per_burst = (uint16_t)((500000 + us - 1) / us);
     if (m_frames_per_burst < 2) m_frames_per_burst = 2;
@@ -579,7 +574,7 @@ static void fsk(void) {
     reader(9000000, 0);
     run(10000000);
     assert(count('L', 0, 10000000) == 3 && count('B', 0, 10000000) == 0);  // the start, a look, the check after 5 s
-    assert(count('m', 0, 10000000) == 2 && count('e', 0, 10000000) == 1);
+    assert(count('m', 0, 10000000) == 2 && count('e', 0, 10000000) == 2 && count('s', 0, 9000000) == 0);
     const int64_t start = first('L', 0), look = first('m', 20000);
     assert(first('e', 0) - start == 500000 && look - start < 500000 + 2 * 38400 + 12000);
     assert(first('x', 9000000) < 9000000 + 155000);
@@ -629,7 +624,8 @@ static void drive(void) {
     run(12000000);
     assert(first('l', 0) < 16000 && count('L', 0, 12000000) == 0 && count('B', 0, 12000000) == 0);
     // Two looks, and then one at every fourth pause. The other pauses have the short check.
-    assert(count('m', 0, 12000000) == 3 && count('c', 0, 12000000) == 3 && count('e', 0, 12000000) == 1);
+    assert(count('m', 0, 12000000) == 3 && count('c', 0, 12000000) == 3);
+    assert(count('e', 0, 12000000) == count('l', 0, 12000000) && count('s', 0, 12000000) == 0);
     assert(count('l', 0, 9000000) == 6 && count('P', 0, 9000000) == 6);  // the start, the second look, four pauses
     // The watch took no samples, and the card's own signal didn't pass for a field
     assert(windows == 0 && !lent && count('x', 0, 9000000) == 0 && first('x', 9000000) < 11100000);
@@ -641,7 +637,7 @@ static void drive(void) {
     reader(5000000, 0);
     run(8000000);
     assert(first('l', 0) < 16000 && count('m', 0, 8000000) == 1 && count('c', 0, 8000000) == 2);
-    assert(count('l', 0, 5000000) == 3 && first('s', 0) - first('l', 0) > 1998000);
+    assert(count('l', 0, 5000000) == 3 && first('e', 0) - first('l', 0) > 1998000);
 
     // A reader that turns its field on for 80 ms every 250 ms, from a slot that knows no reader. One pulse is enough to
     // start, and the drive then plays through the gaps. A pulse with one of its pauses still holds a whole frame.
@@ -689,11 +685,12 @@ static void drive(void) {
     assert(count('l', 0, 3000000) == 0 && count('b', 0, 3000000) == 0 && count('P', 0, 3000000) == 4);
 }
 
-static void drive_stops_within_a_frame(void) {
-    // HID Prox and Paradox, ioProx, Pyramid, and a frame too short to choose. The pauses never cut off the last bits.
-    static const int64_t lengths[] = {38400, 32768, 51200, 16384};
-    for (int k = 0; k < 4; k++) {
-        load(LF_EMU_MODE_DRIVE, LF_MODULATION_FSK, lengths[k], 0);
+static void pauses_after_whole_frames(void) {
+    // While the reader is there, no pause cuts a frame: a driven card, a trimmed one, and one that takes turns
+    static const int64_t lengths[] = {38400, 32768, 51200};
+    static const uint8_t modes[] = {LF_EMU_MODE_DRIVE, LF_EMU_MODE_TRIM, LF_EMU_MODE_AUTO};
+    for (int k = 0; k < 9; k++) {
+        load(modes[k / 3], LF_MODULATION_FSK, lengths[k % 3], 0);
         begin();
         reader(1000, 12000);
         reader(60000000, 0);
@@ -701,14 +698,12 @@ static void drive_stops_within_a_frame(void) {
         int64_t start = 0;
         int stops = 0;
         for (int i = 0; i < note_count; i++) {
-            if (notes[i].what == 'l') start = notes[i].at;
-            if (notes[i].what != 's') continue;
-            const int64_t at = (notes[i].at - start) % lengths[k];
-            assert(notes[i].at - start < (k == 2 ? 2660000 : 2210000));
-            assert(k == 3 || (at >= 3900 && at <= lengths[k] - 9900));
+            if (notes[i].what == 'l' || notes[i].what == 'L') start = notes[i].at;
+            if (notes[i].what != '.') continue;
+            assert((notes[i].at - start) % (2 * lengths[k % 3]) == 0);
             stops++;
         }
-        assert(stops >= 20);
+        assert(stops >= 11);
     }
 }
 
@@ -1068,7 +1063,7 @@ static void weak(void) {
     reader(1000, 550);
     reader(5000000, 0);
     run(6000000);
-    assert(count('s', 0, 5000000) == 9 && count('x', 0, 6000000) == 1);
+    assert(count('e', 0, 5000000) >= 8 && count('s', 0, 5000000) == 0 && count('x', 0, 6000000) == 1);
 }
 
 // What nrfx_saadc_init() and nrfx_saadc_channel_init() do for the battery meter
@@ -1192,7 +1187,7 @@ int main(void) {
     }
     fsk();
     drive();
-    drive_stops_within_a_frame();
+    pauses_after_whole_frames();
     another_reader();
     high_first_looks();
     drive_and_reload();

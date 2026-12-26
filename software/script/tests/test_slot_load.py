@@ -131,10 +131,6 @@ uint32_t nrfx_pwm_simple_playback(const nrfx_pwm_t *pwm, const nrf_pwm_sequence_
 #define app_timer_create(timer, mode, handler) ((void)(handler), 0)
 static inline int app_timer_start(int timer, uint32_t ticks, void *context) { abort(); }
 #define app_timer_stop(timer) ((void)(timer))
-#define APP_TIMER_CLOCK_FREQ 32768
-#define APP_TIMER_CONFIG_RTC_FREQUENCY 1
-#define app_timer_cnt_get() 0u
-#define app_timer_cnt_diff_compute(to, from) ((to) - (from))
 typedef int16_t nrf_saadc_value_t;
 static inline bool lf_adc_borrow(nrf_saadc_value_t **a, nrf_saadc_value_t **b) { return false; }
 static inline void lf_adc_return(void) {}

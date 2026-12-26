@@ -76,11 +76,6 @@ static void play_burst(void) {
 
 // How long a card that drives the antenna plays before it pauses to check the field and measure the reader
 #define LF_DRIVE_CHECK_MS 2000
-// The pause must not cut off the end of a frame: a reader can fill in the last bits wrong and still find the parity right.
-// It also leaves the start of the next frame, which a reader may need to see the end of the last one.
-#define LF_DRIVE_CUT_BEFORE_US 10000
-#define LF_DRIVE_CUT_AFTER_US 4000
-#define LF_DRIVE_CUT_WAIT_MS 600  // the longest that the pause waits for such a moment
 
 // Plays until something stops the PWM
 static void play_loop(void) {
@@ -201,7 +196,6 @@ static struct {
     uint8_t sure;            // windows in a row that saw the field for sure, up to LF_WATCH_PSK_SURE_WINDOWS
     uint16_t since_sure_ms;  // time since the last window that saw the field for sure
     uint16_t since_check_ms; // time since the emulator last paused to check the field
-    uint32_t started;        // the app timer's count when the PWM started
     struct {
         uint32_t config, inten;
         uint16_t samplerate;
@@ -350,23 +344,10 @@ static void watch_run(void) {
     m_watch.sure = 0;
     m_watch.since_sure_ms = 0;
     m_watch.since_check_ms = 0;
-    m_watch.started = app_timer_cnt_get();
     if (!m_watch.drive) {
         watch_capture_start();
     }
     m_watch.paused = false;  // last: a tick that interrupts a call from thread context must not see a stale window
-}
-
-// Whether a driven card can stop now, by the place in its frame. Its PWM clock is 16 MHz.
-static bool drive_can_stop(void) {
-    const uint32_t counts = app_timer_cnt_diff_compute(app_timer_cnt_get(), m_watch.started);
-    const uint32_t played_us = (uint32_t)(counts * 1000000ull * (APP_TIMER_CONFIG_RTC_FREQUENCY + 1) / APP_TIMER_CLOCK_FREQ);
-    const uint32_t frame_us = m_frame_ticks / 16u;
-    if (frame_us < 2u * (LF_DRIVE_CUT_BEFORE_US + LF_DRIVE_CUT_AFTER_US)) {
-        return true;  // too short to choose
-    }
-    const uint32_t at = played_us % frame_us;
-    return at >= LF_DRIVE_CUT_AFTER_US && at + LF_DRIVE_CUT_BEFORE_US <= frame_us;
 }
 
 // The app timer runs this at the same interrupt priority as pwm_handler() and lpcomp_event_handler(). None of the three
@@ -380,8 +361,7 @@ static void watch_tick(void *ctx) {
     const uint16_t tick_ms = m_watch.burst ? LF_WATCH_PSK_TICK_MS : LF_WATCH_TICK_MS;
     m_watch.since_check_ms += tick_ms;
     bool absent = false;
-    bool recheck = m_watch.since_check_ms >= LF_DRIVE_CHECK_MS &&
-                   (drive_can_stop() || m_watch.since_check_ms >= LF_DRIVE_CHECK_MS + LF_DRIVE_CUT_WAIT_MS);
+    bool recheck = m_watch.since_check_ms >= LF_DRIVE_CHECK_MS;
     int32_t max = -1;
     if (!m_watch.drive) {
         if (watch_saadc_lost()) {
@@ -417,7 +397,13 @@ static void watch_tick(void *ctx) {
         // Pause to confirm: pwm_handler() checks the field once the PWM has stopped
         m_watch.paused = true;
         m_watch.stop_was_absent = absent;
-        nrfx_pwm_stop(&m_broadcast, false);
+        if (absent) {
+            nrfx_pwm_stop(&m_broadcast, false);
+        } else {
+            // The reader may still be there. Finish the loop's two frames: from a frame without its last bits, a reader can
+            // report a wrong card number with the right parity.
+            nrf_pwm_shorts_set(m_broadcast.p_registers, NRF_PWM_SHORT_LOOPSDONE_STOP_MASK);
+        }
         return;
     }
     // A trimmed slot takes its looks where a burst would have ended, and a card that takes turns changes over. The PWM
