@@ -501,7 +501,7 @@ int main(void) {
     load(LF_EMU_DRIVE, &FSK);
     assert(!trimmed && !lf_emu_trim_drives());
     if (DRIVES) {
-        // A look at the start, one after 0.5 s, and then one at every pause. The player pauses every 2 s.
+        // A look at the start, one after 0.5 s, and then one at every fourth pause. The player pauses every 2 s.
         reset(LF_EMU_MODE_DRIVE, false, 0, &FSK);
         crests = 0;
         reader = -72;
@@ -514,20 +514,40 @@ int main(void) {
         for (int i = 0; i < 40; i++) {
             assert(!lf_emu_trim_burst_passed());
         }
-        burst_end();
-        assert(looks == 3 && playing == -720 && !lf_emu_trim_burst_passed());
-        // Another reader at a pause, 60 ppm away. It gets its second look 0.5 s later.
+        for (int i = 1; i <= 4; i++) {
+            burst_end();
+            assert(looks == 2 + i / 4 && checks == (i < 4 ? i : 3) && playing == -720 && !lf_emu_trim_burst_passed());
+        }
+        // Another reader, 60 ppm away. The next look finds it, and it gets its second look 0.5 s later.
         reader = -12;
-        burst_end();
-        assert(looks == 4 && playing == -120 && lf_emu_trim_burst_passed());
+        for (int i = 1; i <= 4; i++) {
+            burst_end();
+            assert(looks == 3 + i / 4 && playing == (i < 4 ? -720 : -120));
+        }
+        assert(lf_emu_trim_burst_passed());
         burst_end();
         assert(looks == 5 && !lf_emu_trim_burst_passed());
+        // One that is further away. The check finds it at the first pause.
+        reader = 500;
+        burst_end();
+        assert(looks == 6 && playing == 5000);
+        reader = -12;
+        burst_end();
+        burst_end();
+        assert(looks == 8 && playing == -120);
+        checks = 0;
+        // No SAADC at a pause: the card drives on
+        adc_free = false;
+        burst_end();
+        assert(looks == 8 && lf_emu_trim_drives() && playing == -120);
+        adc_free = true;
+        checks = 0;
         lf_emu_trim_on_field_lost();
         assert(learned(&ppm) && ppm == -12);
         // Another reader 60 ppm away in a new field. The short check would take it for the known one.
         reader = 48;
         field_on();
-        assert(looks == 6 && checks == 0 && playing == 480 && lf_emu_trim_drives() && lf_emu_trim_burst_passed());
+        assert(looks == 9 && checks == 0 && playing == 480 && lf_emu_trim_drives() && lf_emu_trim_burst_passed());
         // No answer, or no SAADC: the learned trim, without the drive
         reset(LF_EMU_MODE_DRIVE, true, 36, &FSK);
         reader = 2036;

@@ -623,7 +623,8 @@ static void drive(void) {
     reader(9000000, 0);
     run(12000000);
     assert(first('l', 0) < 16000 && count('L', 0, 12000000) == 0 && count('B', 0, 12000000) == 0);
-    assert(count('m', 0, 12000000) == 6 && count('c', 0, 12000000) == 0 && count('e', 0, 12000000) == 1);
+    // Two looks, and then one at every fourth pause. The other pauses have the short check.
+    assert(count('m', 0, 12000000) == 3 && count('c', 0, 12000000) == 3 && count('e', 0, 12000000) == 1);
     assert(count('l', 0, 9000000) == 6 && count('P', 0, 9000000) == 6);  // the start, the second look, four pauses
     // The watch took no samples, and the card's own signal didn't pass for a field
     assert(windows == 0 && !lent && count('x', 0, 9000000) == 0 && first('x', 9000000) < 11100000);
@@ -634,7 +635,7 @@ static void drive(void) {
     reader(1000, 12000);
     reader(5000000, 0);
     run(8000000);
-    assert(first('l', 0) < 16000 && count('m', 0, 8000000) == 3 && count('c', 0, 8000000) == 0);
+    assert(first('l', 0) < 16000 && count('m', 0, 8000000) == 1 && count('c', 0, 8000000) == 2);
     assert(count('l', 0, 5000000) == 3 && first('s', 0) - first('l', 0) > 1998000);
 
     // A reader that turns its field on for 80 ms every 250 ms, from a slot that knows no reader. One pulse is enough to
@@ -704,7 +705,8 @@ static void another_reader(void) {
     run(49000000);
     check_playing("60 ppm away, after 29 s", -486);
 
-    // The reader changes between two pauses of the drive, which doesn't see the gap. The next pause finds the new one.
+    // The reader changes between two pauses of the drive, which doesn't see the gap. The next pause finds a reader that is far
+    // off. The next look, at the latest four pauses later, finds one close by.
     static const int32_t others[] = {20000, -486, -1286};
     for (int i = 0; i < 3; i++) {
         load(LF_EMU_MODE_DRIVE, LF_MODULATION_FSK, 38400, 0);
@@ -715,10 +717,12 @@ static void another_reader(void) {
         reader_at(36000000, 0, others[i]);
         run(5900000);
         check_playing("before the change", -1086);
-        run(8400000);
-        check_playing("2.1 s after the change", others[i]);
+        while (abs(playing_ppm10 - others[i]) > 10) {
+            run(now + 50000);
+            assert(now < (i == 0 ? 8400000 : 14500000));
+        }
         const int looks = count('m', 0, now);
-        run(9100000);
+        run(now + 700000);
         // A new reader gets its second look 0.5 s later
         assert(count('m', 0, now) == looks + 1);
         run(35000000);
