@@ -426,6 +426,7 @@ static void begin(void) {
     windows = borrows = 0;
     pwm_on = m_is_lf_emulating = false;
     pwm_stop = 0;
+    pwm_enabled = true;
     window_at = -1;
     lpcomp_on = true;
     lent = adc_taken = timer_queue_full = false;
