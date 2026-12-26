@@ -249,7 +249,8 @@
 #define DATA_CMD_LF_RAW_IDENTIFY                (5063)
 // Provisional ID, for bench work and testers' reports. An optional byte: bit 0 measures the reader's carrier first, and
 // bit 1 asks for one more byte at the end. Answers with how the loaded card plays, the last measurements, and in that byte
-// whether the card drives the antenna. A client that doesn't know the byte doesn't ask for it.
+// whether the card drives the antenna (bit 0), and whether the last field had a stock turn (bit 1) and a driven one (bit 2)
+// if the card plays them in turns. A client that doesn't know the byte doesn't ask for it.
 #define DATA_CMD_LF_EMU_STATUS                  (5064)
 
 #define DATA_CMD_EM4X05_SCAN                    (3030)

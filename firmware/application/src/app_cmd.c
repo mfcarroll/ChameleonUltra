@@ -1858,7 +1858,7 @@ static data_frame_tx_t *cmd_processor_lf_emu_status(uint16_t cmd, uint16_t statu
         uint16_t checks;
         uint16_t differed;
         look_t look[LF_CARRIER_LOG_N];
-        uint8_t drives;  // behind the last look
+        uint8_t turns;  // behind the last look
     } PACKED response = {
         .mode = s.mode,
         .trim_ppm10 = U32HTONL((uint32_t)s.trim_ppm10),
@@ -1879,7 +1879,7 @@ static data_frame_tx_t *cmd_processor_lf_emu_status(uint16_t cmd, uint16_t statu
     }
     uint16_t response_length = offsetof(__typeof__(response), look) + count * sizeof(look_t);
     if (request & WITH_DRIVES) {
-        ((uint8_t *)&response)[response_length++] = s.drives;
+        ((uint8_t *)&response)[response_length++] = s.drives | s.had_stock << 1 | s.had_drive << 2;
     }
     return data_frame_make(cmd, STATUS_SUCCESS, response_length, (uint8_t *)&response);
 }

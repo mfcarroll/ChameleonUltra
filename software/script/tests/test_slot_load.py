@@ -126,6 +126,7 @@ uint32_t nrfx_pwm_simple_playback(const nrfx_pwm_t *pwm, const nrf_pwm_sequence_
 #define APP_TIMER_DEF(name) static int name
 #define APP_TIMER_TICKS(ms) (ms)
 #define APP_TIMER_MODE_REPEATED 1
+#define APP_TIMER_MODE_SINGLE_SHOT 2
 #define NRF_SUCCESS 0
 #define app_timer_create(timer, mode, handler) ((void)(handler), 0)
 static inline int app_timer_start(int timer, uint32_t ticks, void *context) { abort(); }

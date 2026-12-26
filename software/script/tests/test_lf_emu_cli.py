@@ -39,7 +39,7 @@ class FakeDevice:
                 return Response(command, Status.SUCCESS, answer)
             return Response(command, Status.SUCCESS, self.status)
         if len(data) > 1:
-            if data[1] > 3:
+            if data[1] > 4:
                 return Response(command, Status.NOT_IMPLEMENTED, b"")
             self.options = data[1:]
         return Response(command, Status.SUCCESS, self.options)
@@ -118,7 +118,7 @@ class TestLfEmuCli(unittest.TestCase):
         unit = chameleon_cli_unit.LFEmuOptions()
         unit.device_com = FakeDevice()
         with self.assertRaises(UnexpectedResponseError):
-            unit.cmd.lf_emu_options(8, 4)
+            unit.cmd.lf_emu_options(8, 5)
 
     LOOKS = b"".join(
         struct.pack("!iHBB", *look)
@@ -148,6 +148,29 @@ class TestLfEmuCli(unittest.TestCase):
             self.assertIn("Trim in use: +2068.1 ppm", text)
             self.assertIn("ripple  1700", text)
             self.assertIn(expected, text)
+
+    def test_status_of_a_card_that_takes_turns(self):
+        header = struct.pack("!BiHHHHH", 4, -1086, 1, 1, 0, 0, 0)
+        for turns, expected in (
+            (0b000, "No field yet"),
+            (0b010, "only a stock turn"),
+            (0b101, "only a drive turn"),
+            (0b110, "stock and drive turns, a stock turn last"),
+            (0b111, "stock and drive turns, a drive turn last"),
+        ):
+            text, _ = self.status(header + self.LOOKS + bytes([turns]))
+            self.assertIn("Mode: auto", text)
+            self.assertIn(expected, text)
+            self.assertEqual(bool(turns & 1), "Trim in use" in text)
+            self.assertNotIn("wasn't driven", text)
+        # Older firmware doesn't say
+        text, _ = self.status(lambda r: header if r in (b"", b"\1") else None)
+        self.assertIn("Mode: auto", text)
+
+    def test_auto(self):
+        device = FakeDevice((0, 1, -108))
+        self.assertIn("auto", self.options(["-s", "8", "-m", "auto"], device))
+        self.assertEqual(struct.pack("!BBh", 4, 1, -108), device.options)
 
     def test_status_of_other_firmware(self):
         """The command never fails because the firmware is older or newer. It shows what it can read."""

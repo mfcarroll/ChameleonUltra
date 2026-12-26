@@ -54,6 +54,20 @@
 #define CHECK_US (1600u)
 #define CREST_US (1000u)
 
+// LF_EMU_MODE_AUTO. Some readers only read the drive, and others only stock. The strength of the field doesn't tell which,
+// so the card plays both in turns, by the clock. A turn's length is in frames and grows from round to round.
+// Stock: the first turn is longer than a pulse of 130 ms, so that such a pulse isn't cut. A Flipper Zero didn't read a
+// card reliably that changed over sooner than after 12 frames.
+// The numbers are even, because the player stops after two frames.
+static const uint8_t STOCK_FRAMES[] = {4, 8, 16};
+// The drive plays on through a gap in the reader's field, so one turn can cover several of the reader's pulses. A reader in
+// a printer only read a card that did.
+static const uint8_t DRIVE_FRAMES[] = {16, 16, 32, 64};
+#define DRIVE_TURN_MAX_MS (1900u)  // less than the player's LF_DRIVE_CHECK_MS
+// The player's timer runs on from turn to turn, so it can count up to one tick of 50 ms more than a turn has played. With
+// this slack, a turn has all of its frames, and sometimes two more.
+#define TURN_SLACK_MS (55u)
+
 typedef struct {
     float ppm;
     float weight;  // 0: no estimate
@@ -65,6 +79,7 @@ static struct {
     bool active;
     bool psk;
     bool drive;        // LF_EMU_MODE_DRIVE
+    bool turns;        // LF_EMU_MODE_AUTO. `drive` is false then
     bool heard;        // a measurement in this field gave the reader
     bool late_phase;   // of the last burst. It alternates across fields too
     bool settled;      // no more looks in this field
@@ -74,6 +89,15 @@ static struct {
     estimate_t known;  // from strong looks, in this field and before, or the stored value
     bool known_later;  // `known` has a look in it that wasn't the first of its field, or is the stored value
     estimate_t weak;   // from this field's weak looks
+    struct {
+        uint32_t frame_us;
+        bool driving;       // the current turn, or the last one
+        bool next_drives;
+        bool over;
+        uint8_t round;      // drive turns since the last quiet time
+        uint16_t played_ms;
+        bool seen;          // the watch saw the field in this turn
+    } turn;
     lf_emu_trim_status_t status;
 } m_trim;
 
@@ -167,9 +191,9 @@ static void look(bool first) {
 
 bool lf_emu_mode_supported(uint8_t mode) {
 #if defined(PROJECT_CHAMELEON_LITE)
-    return mode <= LF_EMU_MODE_TRIM;
+    return mode <= LF_EMU_MODE_AUTO && mode != LF_EMU_MODE_DRIVE;
 #else
-    return mode <= LF_EMU_MODE_DRIVE;
+    return mode <= LF_EMU_MODE_AUTO;
 #endif
 }
 
@@ -182,10 +206,15 @@ bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t 
     const bool type_is_late = (emu_flags & LF_EMU_LATE) && mode != LF_EMU_MODE_STOCK;
     m_trim.late_start = (options.flags & LF_EMU_LATE_START) || (type_is_late && !(options.flags & LF_EMU_EARLY_START));
     if (mode != LF_EMU_MODE_DEFAULT) {
-        emu_flags = mode == LF_EMU_MODE_TRIM ? LF_EMU_TRIM : mode == LF_EMU_MODE_DRIVE ? LF_EMU_DRIVE : 0;
+        emu_flags = mode == LF_EMU_MODE_TRIM    ? LF_EMU_TRIM
+                    : mode == LF_EMU_MODE_DRIVE ? LF_EMU_DRIVE
+                    : mode == LF_EMU_MODE_AUTO  ? LF_EMU_AUTO
+                                                : 0;
     }
-    const bool drive = (emu_flags & LF_EMU_DRIVE) && lf_emu_mode_supported(LF_EMU_MODE_DRIVE);
-    const bool wanted = drive || (emu_flags & LF_EMU_TRIM);
+    const bool can_drive = lf_emu_mode_supported(LF_EMU_MODE_DRIVE);
+    const bool drive = (emu_flags & LF_EMU_DRIVE) && can_drive;
+    const bool turns = (emu_flags & LF_EMU_AUTO) && can_drive && mod != NULL && mod->modulation == LF_MODULATION_FSK;
+    const bool wanted = drive || turns || (emu_flags & LF_EMU_TRIM);
     // At 134.2 kHz the carrier's harmonics fold onto its own line for common readers, and a look there can be over
     // 100 ppm off. lf_carrier.h has the ranges.
     // If these cards get the trim, render them after a refused look too: LF_TICKS_PER_CYCLE_134 is about 1890 ppm fast,
@@ -200,7 +229,16 @@ bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t 
     m_trim.psk = mod->modulation == LF_MODULATION_PSK;
     m_trim.known = stored_estimate();
     m_trim.known_later = m_trim.known.weight > 0.0f;
-    set_trim(&m_trim.known);
+    if (turns) {
+        m_trim.turns = true;
+        m_trim.drive = false;
+        m_trim.status.mode = LF_EMU_MODE_AUTO;
+        const uint32_t bits = mod->frame_bits * ((mod->flags & LF_MODF_TWICE) ? 2u : 1u) +
+                              ((mod->flags & LF_MODF_TERMINATOR) ? LF_TERMINATOR_BITS : 0u);
+        m_trim.turn.frame_us = bits * mod->bit_cycles * 8u;
+    } else {
+        set_trim(&m_trim.known);
+    }
     plan->trim_ppm10 = m_trim.status.trim_ppm10;
     return true;
 }
@@ -216,7 +254,69 @@ bool lf_emu_trim_phased(void) {
 
 bool lf_emu_trim_drives(void) {
     // A driven card at the wrong frequency fades in and out, so a card that hasn't heard its reader modulates the load
-    return m_trim.drive && m_trim.heard;
+    return m_trim.turns ? m_trim.turn.driving : m_trim.drive && m_trim.heard;
+}
+
+bool lf_emu_trim_takes_turns(void) {
+    return m_trim.turns;
+}
+
+// Starts the turn that is due. first: at a field's start
+static void start_turn(bool first) {
+    m_trim.turn.driving = false;
+    if (m_trim.turn.next_drives) {
+        // Without an answer, the reader that the slot knows is the best guess, or a weak look earlier in the field. If there is
+        // neither, this is another stock turn.
+        const estimate_t *guess = m_trim.known.weight > 0.0f ? &m_trim.known : &m_trim.weak;
+        set_trim(guess);
+        m_trim.turn.driving = guess->weight > 0.0f;
+        m_trim.heard = false;
+        look(first);
+        m_trim.turn.driving |= m_trim.heard;
+    }
+    if (m_trim.turn.driving) {
+        m_trim.status.had_drive = true;
+    } else {
+        m_trim.status.trim_ppm10 = 0;
+        m_trim.status.had_stock = true;
+    }
+    m_trim.turn.over = false;
+    m_trim.turn.seen = false;
+    m_trim.turn.played_ms = 0;
+}
+
+static void end_turn(void) {
+    if (m_trim.turn.driving && m_trim.turn.round < UINT8_MAX) {
+        m_trim.turn.round++;
+    }
+    m_trim.turn.next_drives = !m_trim.turn.driving;
+}
+
+bool lf_emu_trim_turn_over(uint16_t ms, bool seen) {
+    if (!m_trim.turns) {
+        return false;
+    }
+    m_trim.turn.played_ms = m_trim.turn.played_ms > UINT16_MAX - ms ? UINT16_MAX : m_trim.turn.played_ms + ms;
+    m_trim.turn.seen |= seen;
+    const uint8_t round = m_trim.turn.round;
+    uint32_t frames;
+    if (m_trim.turn.driving) {
+        frames = DRIVE_FRAMES[round < sizeof(DRIVE_FRAMES) ? round : sizeof(DRIVE_FRAMES) - 1];
+    } else {
+        frames = STOCK_FRAMES[round < sizeof(STOCK_FRAMES) ? round : sizeof(STOCK_FRAMES) - 1];
+    }
+    uint32_t end_us = frames * m_trim.turn.frame_us;
+    if (m_trim.turn.driving && end_us > DRIVE_TURN_MAX_MS * 1000u) {
+        end_us = DRIVE_TURN_MAX_MS * 1000u;
+    }
+    // In the last two frames, because the player finishes the two that it plays
+    m_trim.turn.over = m_trim.turn.played_ms * 1000u + 2u * m_trim.turn.frame_us >= end_us + TURN_SLACK_MS * 1000u;
+    return m_trim.turn.over;
+}
+
+void lf_emu_trim_on_quiet(void) {
+    m_trim.turn.round = 0;
+    m_trim.turn.next_drives = false;
 }
 
 bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
@@ -230,6 +330,12 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     m_trim.settled = false;
     m_trim.measured_us = 0;
     m_trim.weak = (estimate_t) {0};
+    if (m_trim.turns) {
+        m_trim.status.had_stock = m_trim.status.had_drive = false;
+        start_turn(true);
+        plan->trim_ppm10 = m_trim.status.trim_ppm10;
+        return plan->trim_ppm10 != rendered;
+    }
     set_trim(&m_trim.known);
 
     bool differs = false;
@@ -276,6 +382,9 @@ static bool look_due(uint16_t burst) {
 }
 
 bool lf_emu_trim_burst_passed(void) {
+    if (m_trim.turns) {
+        return false;  // lf_emu_trim_turn_over() decides
+    }
     if (look_due(m_trim.bursts + 1)) {
         return true;  // lf_emu_trim_on_burst_end() counts this burst
     }
@@ -284,6 +393,17 @@ bool lf_emu_trim_burst_passed(void) {
 }
 
 bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan) {
+    if (m_trim.turns) {
+        // The player also stops within a turn, to check the field
+        if (!m_trim.turn.over) {
+            return false;
+        }
+        const int32_t rendered = m_trim.status.trim_ppm10;
+        end_turn();
+        start_turn(false);
+        plan->trim_ppm10 = m_trim.status.trim_ppm10;
+        return plan->trim_ppm10 != rendered;
+    }
     m_trim.bursts++;
     // A driven card can't see that one reader left and another one came, so every pause measures
     const bool drives = lf_emu_trim_drives();
@@ -301,6 +421,10 @@ bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan) {
 }
 
 void lf_emu_trim_on_field_lost(void) {
+    // A reader's short idle poll doesn't use up a stock turn
+    if (m_trim.turns && (m_trim.turn.driving || m_trim.turn.seen)) {
+        end_turn();
+    }
     if (!m_trim.active || !confirmed(&m_trim.known)) {
         return;
     }

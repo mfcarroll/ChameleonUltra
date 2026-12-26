@@ -111,11 +111,12 @@ bool lf_emu_options_set(uint8_t slot, lf_emu_slot_options_t value) {
     options[slot] = value;
     return true;
 }
-bool lf_emu_mode_supported(uint8_t mode) { return mode <= LF_EMU_MODE_DRIVE; }
+static uint8_t not_supported = LF_EMU_MODE_DRIVE;  // as on a Lite
+bool lf_emu_mode_supported(uint8_t mode) { return mode <= LF_EMU_MODE_AUTO && mode != not_supported; }
 void lf_emu_trim_status(lf_emu_trim_status_t *s) {
     *s = (lf_emu_trim_status_t) {
         .mode = LF_EMU_MODE_TRIM, .trim_ppm10 = -1086, .fields = 0x102, .looks = 3, .refused = 4, .checks = 5, .differed = 6,
-        .drives = true,
+        .drives = true, .had_drive = true,
     };
 }
 static void lf_tag_data_reload(tag_specific_type_t type) { loads += type == slot_type; }
@@ -235,9 +236,11 @@ int main(void) {
     assert(run(IDENTIFY, record, 40) == STATUS_SUCCESS && frame.length == 0);
     record[0] = 2;
     assert(run(IDENTIFY, record, 40) == STATUS_PAR_ERR);
-    // Modes that aren't built are refused, and the slot keeps its options. The active slot loads its card again.
-    assert((RUN(OPTIONS, 7, LF_EMU_MODE_AUTO, 0, 0, 0) == STATUS_NOT_IMPLEMENTED));
+    // A mode that the unit can't play is refused, and the slot keeps its options. The active slot loads its card again.
+    assert((RUN(OPTIONS, 7, LF_EMU_MODE_DRIVE, 0, 0, 0) == STATUS_NOT_IMPLEMENTED));
     assert(options[7].mode == LF_EMU_MODE_TRIM && loads == 1);
+    not_supported = 0xFF;
+    assert((RUN(OPTIONS, 7, LF_EMU_MODE_AUTO, 0, 0, 0) == STATUS_SUCCESS && options[7].mode == LF_EMU_MODE_AUTO));
     assert((RUN(OPTIONS, 7, LF_EMU_MODE_DRIVE, 0, 0, 0) == STATUS_SUCCESS && options[7].mode == LF_EMU_MODE_DRIVE));
     assert((RUN(OPTIONS, 0) == STATUS_SUCCESS && loads == 1));
     assert((RUN(OPTIONS, 0, LF_EMU_MODE_TRIM, 0, 0, 0) == STATUS_SUCCESS && loads == 2));
@@ -254,9 +257,9 @@ int main(void) {
     assert((RUN(EMU_STATUS, 0) == STATUS_SUCCESS && frame.length == sizeof(header) + 8 * LF_CARRIER_LOG_N));
     // Bit 1 of the request adds a byte behind the last look
     assert((RUN(EMU_STATUS, 2) == STATUS_SUCCESS && frame.length == sizeof(header) + 8 * LF_CARRIER_LOG_N + 1));
-    assert(frame.data[frame.length - 1] == 1 && memcmp(frame.data + sizeof(header), look, sizeof(look)) == 0);
+    assert(frame.data[frame.length - 1] == 5 && memcmp(frame.data + sizeof(header), look, sizeof(look)) == 0);
     log_count = 0;
-    assert((RUN(EMU_STATUS, 2) == STATUS_SUCCESS && frame.length == sizeof(header) + 1 && frame.data[sizeof(header)] == 1));
+    assert((RUN(EMU_STATUS, 2) == STATUS_SUCCESS && frame.length == sizeof(header) + 1 && frame.data[sizeof(header)] == 5));
     assert((RUN(EMU_STATUS, 3) == STATUS_SUCCESS && frame.length == sizeof(header) + 8 + 1));
     look_works = false;
     assert((RUN(EMU_STATUS, 3) == STATUS_DEVICE_MODE_ERROR));

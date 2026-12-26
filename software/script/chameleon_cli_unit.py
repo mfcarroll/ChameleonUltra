@@ -12690,9 +12690,10 @@ class LFEmuOptions(SlotIndexArgsUnit):
         parser.add_argument(
             "-m",
             "--mode",
-            choices=self.MODES[:4],
+            choices=self.MODES,
             help="default: what the card type uses, which is stock for every type. stock: no trim. trim: match the reader. drive: match the reader and drive the "
-            "antenna (ChameleonUltra only)",
+            "antenna (ChameleonUltra only). auto: play stock and drive in turns, for readers that only read one of them. "
+            "Cards that can't use the drive, and all cards on a ChameleonLite, play stock with auto",
         )
         parser.add_argument(
             "--start",
@@ -12766,8 +12767,21 @@ class LFEmuStatus(DeviceRequiredUnit):
             return
         modes = dict(enumerate(LFEmuOptions.MODES))
         print(f" - Mode: {modes.get(status['mode'], status['mode'])}")
-        if status["mode"] in (2, 3):
+        if status["mode"] in (2, 3) or (status["mode"] == 4 and status["drives"]):
             print(f"   Trim in use: {status['trim'] / 10:+.1f} ppm")
+        if status["mode"] == 4 and status["drives"] is not None:
+            turns = [
+                name
+                for name in ("stock", "drive")
+                if status[f"had_{name}"]
+            ]
+            last = "drive" if status["drives"] else "stock"
+            if not turns:
+                print("   No field yet. The first turn is stock")
+            elif len(turns) == 1:
+                print(f"   The last field had only a {last} turn")
+            else:
+                print(f"   The last field had stock and drive turns, a {last} turn last")
         if status["mode"] == 3 and status["drives"] is not None:
             print(
                 "   The last field drove the antenna"

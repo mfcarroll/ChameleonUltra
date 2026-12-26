@@ -276,20 +276,20 @@ static void nrf_saadc_task_trigger(nrf_saadc_task_t t) {
 typedef struct { void (*handler)(void *); int64_t next, period; bool on, marked; } app_timer_t;
 #define APP_TIMER_DEF(name) static app_timer_t name##_data, *const name = &name##_data
 #define APP_TIMER_MODE_REPEATED 1
+#define APP_TIMER_MODE_SINGLE_SHOT 2
 #define APP_TIMER_TICKS(ms) ((ms) * 1000)
 #define APP_ERROR_CHECK(x) assert((x) == 0)
 #define NRF_SUCCESS 0
 static bool timer_queue_full;
-static app_timer_t *timer;
+static app_timer_t *timer, *quiet;  // the watch's, and the single-shot one
 static int app_timer_create(app_timer_t *const *t, int mode, void (*handler)(void *)) {
-    (void)mode;
-    timer = *t;
-    timer->handler = handler;
+    *(mode == APP_TIMER_MODE_REPEATED ? &timer : &quiet) = *t;
+    (*t)->handler = handler;
     return 0;
 }
 static int app_timer_start(app_timer_t *t, uint32_t us, void *ctx) {
     (void)ctx;
-    assert(t == timer);
+    assert(t == timer || t == quiet);
     if (timer_queue_full) {
         t->marked = true;  // app_timer2 marks the timer as running before it finds the queue full
         return 4;
@@ -304,7 +304,7 @@ static int app_timer_start(app_timer_t *t, uint32_t us, void *ctx) {
 }
 static bool irqs_masked[2], stop_needs_mask;
 static int app_timer_stop(app_timer_t *t) {
-    assert(!stop_needs_mask || (irqs_masked[0] && irqs_masked[1]));
+    assert(t != timer || !stop_needs_mask || (irqs_masked[0] && irqs_masked[1]));
     t->on = t->marked = false;
     return 0;
 }
@@ -397,6 +397,7 @@ static void run(int64_t until) {
         int what = 0;
         if (pwm_on && pwm_stop > 0 && pwm_stop < next) next = pwm_stop, what = 1;
         if (timer->on && timer->next < next) next = timer->next, what = 2;
+        if (quiet->on && quiet->next < next) next = quiet->next, what = 4;
         if (lpcomp_on && !m_is_lf_emulating) {
             for (int i = 0; i < step_count; i++) {
                 const int64_t at = steps[i].at > now ? steps[i].at : now;
@@ -414,6 +415,10 @@ static void run(int64_t until) {
         } else if (what == 2) {
             timer->next += timer->period;
             timer->handler(NULL);
+        } else if (what == 4) {
+            quiet->on = false;
+            note('q', field_number(now));
+            quiet->handler(NULL);
         } else {
             lpcomp_event_handler(NRF_LPCOMP_EVENT_UP);
         }
@@ -442,7 +447,7 @@ static void begin(void) {
     saadc.CH[0].PSELN = 0;
     saadc.CH[0].CONFIG = 77;
     memset(&m_watch, 0, sizeof(m_watch));
-    if (timer != NULL) timer->on = false;
+    if (timer != NULL) timer->on = quiet->on = false;
     watch_init();
 }
 static void reader_at(int64_t at_us, int level, int32_t ppm10) {
@@ -458,7 +463,7 @@ TEST = r"""
 static void load(uint8_t mode, uint8_t modulation, int64_t us, uint32_t repeats) {
     static lf_modulation_t mod;
     lf_emu_plan_t plan;
-    mod = (lf_modulation_t) {.modulation = modulation};
+    mod = (lf_modulation_t) {.modulation = modulation, .bit_cycles = 50, .frame_bits = 96};  // for turns: 38.4 ms
     frame_us = us;
     sequence.repeats = repeats;
     m_frames_per_burst = (uint16_t)((500000 + us - 1) / us);
@@ -745,6 +750,134 @@ static void drive_and_reload(void) {
     assert(!m_is_lf_emulating && !pwm_on && count('x', 0, now + 1) == 1 && !timer->on && !lent);
 }
 
+// How many of the pulses that start at from + i * period and last `on` hold two whole frames without a break, on either drive
+static int whole_pulses(int64_t from, int64_t period, int64_t on, int n, char drive) {
+    int whole = 0;
+    for (int i = 0; i < n; i++) {
+        const int64_t a = from + i * period, b = a + on;
+        for (int k = 0; k < note_count; k++) {
+            if (notes[k].what != drive) continue;
+            int64_t end = INT64_MAX;
+            for (int j = k; j < note_count && end == INT64_MAX; j++) {
+                if (notes[j].what == '.') end = notes[j].at;
+            }
+            const int64_t x = notes[k].at > a ? notes[k].at : a, y = end < b ? end : b;
+            if (y - x >= 2 * 38400) {
+                whole++;
+                break;
+            }
+        }
+    }
+    return whole;
+}
+
+static void turns(void) {
+    // A reader that holds its field for 9 s. Every change of turn stops at the end of two frames, checks the field, moves
+    // the PWM to the other pin and hands the SAADC over.
+    load(LF_EMU_MODE_AUTO, LF_MODULATION_FSK, 38400, 0);
+    begin();
+    reader(1000, 12000);
+    reader(9000000, 0);
+    run(10000000);
+    static const int64_t frames[] = {4, 16, 8, 16, 16, 32, 16, 48, 16};
+    int turn = 0;
+    int64_t start = -1;
+    for (int i = 0; i < note_count && turn < 9; i++) {
+        const char what = notes[i].what;
+        assert(strchr("Bb", what) == NULL);
+        if (what == 'L' || what == 'l') {
+            assert(start < 0 && what == (turn % 2 ? 'l' : 'L'));
+            // The first turn starts at once. A driven one has its look, its render and its crest in front of it.
+            assert(turn > 0 || notes[i].at == 1000);
+            start = notes[i].at;
+        } else if (what == '.' && start >= 0) {
+            // All of its frames, or two more
+            const int64_t extra = notes[i].at - start - frames[turn] * 38400;
+            assert(llabs(extra) < 20 || (turn > 0 && llabs(extra - 2 * 38400) < 20));
+            start = -1;
+            turn++;
+        }
+    }
+    assert(turn == 9 && count('s', 0, 9000000) == 0 && count('x', 0, 9000000) == 0);
+    assert(count('m', 0, 9000000) == count('l', 0, 9000000) && count('P', 0, 9000000) == count('l', 0, 9000000));
+    assert(count('x', 0, now) == 1 && !lent && !timer->on && pwm_pin == LF_MOD && !m_driven);
+
+    // Readers that pulse: the HID wall reader, a reader in a printer, a Paradox door. Each has whole frames of both kinds
+    // in its pulses.
+    static const struct { int on, off, stock, drive; } readers[] = {{87000, 237000, 3, 12}, {126000, 190000, 3, 12}, {80000, 173000, 3, 12}};
+    for (int r = 0; r < 3; r++) {
+        load(LF_EMU_MODE_AUTO, LF_MODULATION_FSK, 38400, 0);
+        begin();
+        const int64_t period = readers[r].on + readers[r].off;
+        const int n = 24;
+        for (int i = 0; i < n; i++) {
+            reader(1000 + i * period, 12000);
+            reader(1000 + i * period + readers[r].on, 0);
+        }
+        run(1000 + n * period + 5000000);
+        const int stock = whole_pulses(1000, period, readers[r].on, n, 'L');
+        const int drive = whole_pulses(1000, period, readers[r].on, n, 'l');
+        fprintf(stderr, "ppm, the pulses of %d ms every %d: whole in %d stock and %d driven of %d\n", readers[r].on / 1000, (int)(period / 1000),
+               stock, drive, n);
+        fflush(stdout);
+        assert(stock >= readers[r].stock && drive >= readers[r].drive);
+        // The first pulse is stock from its start on, and the second one is driven
+        assert(first('L', 0) == 1000 && first('l', 0) > period && first('l', 0) < period + 16000);
+        // The quiet time ends the growth, and it only comes after the last pulse
+        assert(count('q', 0, n * period) == 0 && count('q', 0, now) == 1);
+        assert(!lent && !timer->on && !m_is_lf_emulating && !m_driven);
+        reader(now + 1000, 12000);
+        const int64_t again = now;
+        run(now + 500000);
+        // A stock turn again. After a driven one, it writes the waveform without the trim first.
+        assert(first('L', again) <= again + 1000 + 2900 && first('l', again) > again + 100000);
+    }
+
+    // Leaving emulation, and a reload, at any moment of the turns
+    for (int64_t at = 20000; at < 2200000; at += 7900) {
+        for (int leave = 0; leave < 2; leave++) {
+            load(LF_EMU_MODE_AUTO, LF_MODULATION_FSK, 38400, 0);
+            begin();
+            reader(1000, 12000);
+            reader(6000000, 0);
+            run(at);
+            if (leave) {
+                lf_sense_disable();
+                assert(!lent && !timer->on);
+                pwm_init();
+                nrfx_lpcomp_enable();
+                NRFX_IRQ_ENABLE(LPCOMP_IRQn);
+            } else {
+                reload();
+            }
+            run(now + 3000000);
+            // Both kinds of turn play again, each on its own pin
+            assert(first('l', at) < INT64_MAX && first('L', at) < INT64_MAX);
+            assert(pwm_on && pwm_pin == (lf_emu_trim_drives() ? LF_ANT_DRIVER : LF_MOD) && lent == !lf_emu_trim_drives());
+            run(9000000);
+            assert(!m_is_lf_emulating && !lent && !timer->on && !m_driven);
+        }
+    }
+
+    // The SAADC is taken: no look, so the slot knows no reader and plays stock in bursts
+    load(LF_EMU_MODE_AUTO, LF_MODULATION_FSK, 38400, 0);
+    begin();
+    adc_taken = true;
+    reader(1000, 12000);
+    reader(3000000, 0);
+    run(4000000);
+    assert(count('B', 0, now) >= 5 && count('l', 0, now) == 0 && count('b', 0, now) == 0 && count('x', 0, now) == 1);
+    // No timer: turns in bursts, on both pins
+    load(LF_EMU_MODE_AUTO, LF_MODULATION_FSK, 38400, 0);
+    begin();
+    timer_queue_full = true;
+    reader(1000, 12000);
+    reader(3000000, 0);
+    run(4000000);
+    assert(count('B', 0, now) >= 2 && count('b', 0, now) >= 2 && count('L', 0, now) == 0 && count('l', 0, now) == 0);
+    assert(count('x', 0, now) == 1 && !m_driven);
+}
+
 static void weak(void) {
     // A field that the watch can't see. LPCOMP does, so the card falls back to plain bursts and doesn't lose the field.
     load(LF_EMU_MODE_TRIM, LF_MODULATION_PSK, 16384, 0);
@@ -905,6 +1038,7 @@ int main(void) {
     drive();
     another_reader();
     drive_and_reload();
+    turns();
     late_start();
     weak();
     busy();

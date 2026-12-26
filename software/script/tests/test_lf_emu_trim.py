@@ -134,7 +134,133 @@ static void reset(uint8_t mode, bool is_learned, int16_t ppm, const lf_modulatio
     load(0, mod);
 }
 
+// LF_EMU_MODE_AUTO. HID Prox: a frame of 38.4 ms
+static const lf_modulation_t HID = {.modulation = LF_MODULATION_FSK, .bit_cycles = 50, .frame_bits = 96};
+// Plays the turn to its end, in the watch's ticks of 50 ms, and returns the ms
+static int play_turn(void) {
+    int ms = 50;
+    while (!lf_emu_trim_turn_over(50, !lf_emu_trim_drives())) {
+        ms += 50;
+        assert(ms < 5000);
+    }
+    return ms;
+}
+
+static void turns(void) {
+    lf_emu_trim_status_t s;
+    static const lf_modulation_t *const others[] = {&ASK, &PSK};
+    for (int i = 0; i < 2; i++) {
+        reset(LF_EMU_MODE_AUTO, true, 36, others[i]);
+        assert(!trimmed && !lf_emu_trim_takes_turns() && !lf_emu_trim_turn_over(1000, true));
+    }
+    reset(LF_EMU_MODE_AUTO, false, 0, &HID);
+    lf_emu_trim_status(&s);
+    assert(trimmed == DRIVES && lf_emu_trim_takes_turns() == DRIVES);
+    assert(s.mode == (DRIVES ? LF_EMU_MODE_AUTO : LF_EMU_MODE_STOCK) && !s.had_stock && !s.had_drive);
+    if (!DRIVES) {
+        field(-72, 5000);
+        assert(looks == 0 && !lf_emu_trim_drives());
+        return;
+    }
+    // The type's flag does the same
+    reset(LF_EMU_MODE_DEFAULT, false, 0, &HID);
+    load(LF_EMU_AUTO, &HID);
+    assert(trimmed && lf_emu_trim_takes_turns());
+
+    // A reader that holds its field. Stock goes first, at once, without a look or a trim. A look comes before each driven
+    // turn. The turns grow. The player adds the rest of the last two frames.
+    reset(LF_EMU_MODE_AUTO, false, 0, &HID);
+    reader = -72;
+    field_on();
+    static const int lengths[] = {150, 600, 300, 600, 600, 1250, 600, 1900, 600, 1900};
+    for (int i = 0; i < 10; i++) {
+        const bool drive = i % 2;
+        uint8_t offset;
+        lf_emu_trim_status(&s);
+        assert(lf_emu_trim_drives() == drive && s.drives == drive && s.had_stock && s.had_drive == (i > 0));
+        assert(playing == (drive ? -720 : 0) && looks == (i + 1) / 2 && checks == 0);
+        assert(lf_emu_trim_on_burst(&offset) == drive && !lf_emu_trim_burst_passed());
+        // A check of the field within the turn doesn't end it
+        burst_end();
+        assert(lf_emu_trim_drives() == drive);
+        const int ms = play_turn();
+        if (ms != lengths[i]) printf("turn %d: %d ms\n", i, ms), fflush(stdout);
+        assert(ms == lengths[i]);
+        burst_end();
+    }
+    lf_emu_trim_on_field_lost();
+    int16_t ppm;
+    assert(learned(&ppm) && ppm == -72);
+
+    // A reader that pulses: the turns pass from field to field, and the drive's grow. A field in which the watch saw
+    // nothing, such as an idle poll, doesn't use up the stock turn.
+    reset(LF_EMU_MODE_AUTO, false, 0, &HID);
+    static const int grown[] = {600, 600, 1250, 1900, 1900};
+    for (int i = 0; i < 5; i++) {
+        for (int poll = 0; poll < 3; poll++) {
+            field_on();
+            assert(!lf_emu_trim_drives());
+            assert(!lf_emu_trim_turn_over(50, poll == 2));
+            lf_emu_trim_on_field_lost();
+        }
+        field_on();
+        lf_emu_trim_status(&s);
+        assert(lf_emu_trim_drives() && s.had_drive && !s.had_stock && playing == -720);
+        assert(play_turn() == grown[i]);
+        lf_emu_trim_on_field_lost();
+        lf_emu_trim_status(&s);
+        assert(s.drives && s.had_drive && !s.had_stock);  // of the last field
+    }
+    // After a quiet time, a short stock turn again
+    field_on();
+    lf_emu_trim_turn_over(50, true);
+    lf_emu_trim_on_field_lost();
+    lf_emu_trim_on_quiet();
+    field_on();
+    assert(!lf_emu_trim_drives() && play_turn() == 150);
+
+    // Without an answer the slot drives only at a reader that it knows
+    for (int known = 0; known < 2; known++) {
+        reset(LF_EMU_MODE_AUTO, known, known ? 36 : 0, &HID);
+        reader = -72;
+        status = LF_CARRIER_NO_LINE;
+        field_on();
+        for (int i = 0; i < 3; i++) {
+            play_turn();
+            burst_end();
+            assert(lf_emu_trim_drives() == (known && i % 2 == 0) && playing == (known && i % 2 == 0 ? 360 : 0));
+        }
+        // The first answer starts the drive, in the next turn that can have it
+        if (known) {
+            play_turn();
+            burst_end();
+        }
+        play_turn();
+        status = LF_CARRIER_OK;
+        burst_end();
+        assert(lf_emu_trim_drives() && playing == -720);
+    }
+    // A reader known only from a weak look in this field
+    reset(LF_EMU_MODE_AUTO, false, 0, &HID);
+    ripple = 300;
+    reader = -300;
+    field_on();
+    for (int i = 0; i < 3; i++) {
+        play_turn();
+        burst_end();
+        assert(playing == (i % 2 ? 0 : -3000));
+        if (i == 0) status = LF_CARRIER_NO_LINE;
+    }
+    // The slot's late start counts for the stock turn
+    reset(LF_EMU_MODE_AUTO, false, 0, &HID);
+    assert(lf_emu_options_set(SLOT, (lf_emu_slot_options_t) {LF_EMU_MODE_AUTO, LF_EMU_LATE_START, 0}));
+    load(0, &HID);
+    field_on();
+    assert(lf_emu_trim_start_wait_us() == 2100);
+}
+
 int main(void) {
+    turns();
     int16_t ppm;
     lf_emu_trim_status_t s;
     lf_emu_options_load();
@@ -146,7 +272,7 @@ int main(void) {
     } modes[] = {
         {LF_EMU_MODE_DEFAULT, 0, false}, {LF_EMU_MODE_DEFAULT, LF_EMU_TRIM, true},
         {LF_EMU_MODE_STOCK, LF_EMU_TRIM, false}, {LF_EMU_MODE_TRIM, 0, true},
-        // Not built, so they play as stock
+        // A PSK card can't take turns, so it plays as stock
         {LF_EMU_MODE_DEFAULT, LF_EMU_AUTO, false}, {LF_EMU_MODE_AUTO, LF_EMU_TRIM, false},
     };
     for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
@@ -157,7 +283,7 @@ int main(void) {
         assert(s.mode == (trimmed ? LF_EMU_MODE_TRIM : LF_EMU_MODE_STOCK));
     }
     for (uint8_t mode = 0; mode <= 5; mode++) {
-        assert(lf_emu_mode_supported(mode) == (mode <= (DRIVES ? LF_EMU_MODE_DRIVE : LF_EMU_MODE_TRIM)));
+        assert(lf_emu_mode_supported(mode) == (mode <= LF_EMU_MODE_AUTO && (DRIVES || mode != LF_EMU_MODE_DRIVE)));
     }
 
     // Stock never measures. Neither do a type without a description and a 134.2 kHz card, whatever the mode.

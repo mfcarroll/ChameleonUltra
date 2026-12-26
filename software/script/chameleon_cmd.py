@@ -1109,8 +1109,7 @@ class ChameleonCMD:
         """
         Get how a slot plays its LF card, or set it if a mode is given.
 
-        :param mode: 0 the type's default, 1 stock, 2 trim, 3 drive. The firmware refuses 4 (auto) as not implemented, and
-            a ChameleonLite refuses 3 too
+        :param mode: 0 the type's default, 1 stock, 2 trim, 3 drive, 4 auto. A ChameleonLite refuses 3 as not implemented
         :param flags: bit 0 says that learned_ppm holds a measured value. Bit 1 starts the first frame 2.1 ms after the
             field, as a T5577 does. Bit 2 starts it at once. With neither, the card type decides
         :param learned_ppm: the reader's carrier frequency against this unit's clock
@@ -1130,12 +1129,13 @@ class ChameleonCMD:
         Get how the active slot plays its LF card, and the last measurements of the reader's carrier.
 
         :param look: measure the carrier first. The emulated card stops for about 11 ms.
-        :return: a dict. "mode" is 1 for stock, 2 for trim and 3 for drive. "trim" is the trim in use. "looks" counts the
+        :return: a dict. "mode" is 1 for stock, 2 for trim, 3 for drive and 4 for auto. "trim" is the trim in use. "looks" counts the
             measurements since the slot was loaded, "refused" those without an answer, "checks" the short checks for a
             learned reader and "differed" those that found another one. "log" holds the last measurements, newest first,
             as (offset, ripple, SNR in dB, status), with status 0 for a good one. Trims and offsets are in tenths of a
             ppm from 125 kHz. "drives" says whether the current or last field got as far as driving the antenna, or is
-            None if the firmware doesn't say. If the answer has another layout, the dict only holds what could be read.
+            None if the firmware doesn't say. For auto, "had_stock" and "had_drive" say
+            which turns that field had. If the answer has another layout, the dict only holds what could be read.
         """
         look_bit = 1 if look else 0
         resp = self.device.send_cmd_sync(
@@ -1163,7 +1163,9 @@ class ChameleonCMD:
                     looks.iter_unpack(rest[: len(rest) - extra])
                 )
                 if with_drives:
-                    resp.parsed["drives"] = bool(rest[-1])
+                    resp.parsed["drives"] = bool(rest[-1] & 1)
+                    resp.parsed["had_stock"] = bool(rest[-1] & 2)
+                    resp.parsed["had_drive"] = bool(rest[-1] & 4)
         return resp
 
     def lf_sniff(self, timeout_ms: int = 2000):

@@ -1,8 +1,8 @@
 #pragma once
 
 // Decides how a slot matches its waveform to the reader's carrier frequency (LF_EMU_MODE_TRIM), and when it drives the
-// antenna with it (LF_EMU_MODE_DRIVE). lf_tag_em.c plays the card and calls the hooks below. The hooks measure the
-// carrier, so they need the PWM stopped, as lf_carrier_look.h says.
+// antenna with it (LF_EMU_MODE_DRIVE, LF_EMU_MODE_AUTO). lf_tag_em.c plays the card and calls the hooks below. The hooks
+// measure the carrier, so they need the PWM stopped, as lf_carrier_look.h says.
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -14,8 +14,10 @@ typedef struct {
 } lf_emu_plan_t;
 
 typedef struct {
-    uint8_t mode;         // LF_EMU_MODE_STOCK, LF_EMU_MODE_TRIM or LF_EMU_MODE_DRIVE: what the loaded card plays as
-    bool drives;          // the current or last field got as far as driving the antenna
+    uint8_t mode;         // what the loaded card plays as. Never LF_EMU_MODE_DEFAULT
+    bool drives;          // the card drives the antenna, or did at the end of the last field
+    bool had_stock;       // LF_EMU_MODE_AUTO: the current or last field had a stock turn
+    bool had_drive;       // LF_EMU_MODE_AUTO: it had a turn that drove the antenna
     int32_t trim_ppm10;   // the trim that plays now
     uint16_t fields;      // fields since the card was loaded
     uint16_t looks;       // long looks in them
@@ -49,6 +51,15 @@ bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan);
 // For a player that doesn't stop between bursts. It calls this once per burst time. If this returns true, the player must
 // stop, check the field and call lf_emu_trim_on_burst_end().
 bool lf_emu_trim_burst_passed(void);
+// For LF_EMU_MODE_AUTO. A player that doesn't stop between bursts calls this for every ms it has played, and one that plays
+// bursts calls it after each. seen: the field was there. If this returns true, the turn is over: the player must finish
+// its two frames, stop, check the field and call lf_emu_trim_on_burst_end().
+bool lf_emu_trim_turn_over(uint16_t ms, bool seen);
+// Whether the loaded card takes turns
+bool lf_emu_trim_takes_turns(void);
+// The slot has seen no field for a while. The next field starts the turns from the beginning. If the last turn drove the
+// antenna, that field still has to render the waveform without the trim first.
+void lf_emu_trim_on_quiet(void);
 // After the last burst. Keeps what the field taught in the slot's options, in RAM.
 void lf_emu_trim_on_field_lost(void);
 

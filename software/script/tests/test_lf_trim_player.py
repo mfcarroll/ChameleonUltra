@@ -47,7 +47,13 @@ typedef enum { WATCH_NONE, WATCH_LOOP, WATCH_BURST, WATCH_DRIVE } watch_mode_t;
 static watch_mode_t mode;
 static struct { bool on, trusted, stop_was_absent; uint8_t misses; } m_watch;
 static watch_mode_t watch_mode(void) { return mode; }
+#define LF_TAG_BURST_TARGET_MS 500
 static void watch_release(void) { note("release"); }
+// A card that takes turns, which test_lf_field_watch.py tests
+static int m_quiet_timer;
+bool lf_emu_trim_takes_turns(void) { return false; }
+bool lf_emu_trim_turn_over(uint16_t ms, bool seen) { (void)ms; (void)seen; return false; }
+#define app_timer_stop(timer) ((void)(timer))
 static void lf_play(void) { assert(!pwm_on); pwm_on = true; note("play"); }
 static void lf_field_lost(void) { m_is_lf_emulating = false; note("lost"); }
 

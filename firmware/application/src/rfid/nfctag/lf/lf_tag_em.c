@@ -204,6 +204,9 @@ static struct {
 } m_watch;
 APP_TIMER_DEF(m_watch_timer);
 static bool m_watch_timer_created = false;
+// Runs after a field, for a card that takes turns. A reader's pause between two pulses is shorter.
+APP_TIMER_DEF(m_quiet_timer);
+#define LF_QUIET_MS 1000
 
 static uint16_t watch_samples(void) {
     return m_watch.burst ? LF_WATCH_PSK_SAMPLES : LF_WATCH_SAMPLES;
@@ -397,8 +400,10 @@ static void watch_tick(void *ctx) {
         nrfx_pwm_stop(&m_broadcast, false);
         return;
     }
-    // A trimmed slot takes its looks where a burst would have ended. The PWM finishes its loop of two frames first.
-    if (!m_watch.burst && m_watch.since_check_ms % LF_TAG_BURST_TARGET_MS == 0 && lf_emu_trim_burst_passed()) {
+    // A trimmed slot takes its looks where a burst would have ended, and a card that takes turns changes over. The PWM
+    // finishes its loop of two frames first.
+    const bool look = !m_watch.burst && m_watch.since_check_ms % LF_TAG_BURST_TARGET_MS == 0 && lf_emu_trim_burst_passed();
+    if (!m_watch.burst && (look || lf_emu_trim_turn_over(tick_ms, max >= LF_WATCH_ABSENT))) {
         m_watch.paused = true;
         nrf_pwm_shorts_set(m_broadcast.p_registers, NRF_PWM_SHORT_LOOPSDONE_STOP_MASK);
         return;
@@ -412,9 +417,15 @@ static void watch_tick(void *ctx) {
     watch_capture_start();
 }
 
+static void quiet_handler(void *ctx) {
+    (void)ctx;
+    lf_emu_trim_on_quiet();
+}
+
 static void watch_init(void) {
     if (!m_watch_timer_created) {
         APP_ERROR_CHECK(app_timer_create(&m_watch_timer, APP_TIMER_MODE_REPEATED, watch_tick));
+        APP_ERROR_CHECK(app_timer_create(&m_quiet_timer, APP_TIMER_MODE_SINGLE_SHOT, quiet_handler));
         m_watch_timer_created = true;
     }
 }
@@ -457,6 +468,9 @@ static void lf_play(void) {
 static void lf_field_lost(void) {
     watch_stop();
     lf_emu_trim_on_field_lost();
+    if (lf_emu_trim_takes_turns()) {
+        app_timer_start(m_quiet_timer, APP_TIMER_TICKS(LF_QUIET_MS), NULL);
+    }
     // Open the incident interruption, so that the next event can be in and out normally
     g_is_tag_emulating = false;  // Reset the flag in the emulation
     m_is_lf_emulating = false;
@@ -499,6 +513,9 @@ static void lpcomp_event_handler(nrf_lpcomp_event_t event) {
     }
 
     sleep_timer_stop();  // turn off dormant delay
+    if (lf_emu_trim_takes_turns()) {
+        app_timer_stop(m_quiet_timer);
+    }
     // Disable LPCOMP during emulation — LF_RSSI fluctuates during load
     // modulation and would trigger spurious DOWN events with DETECT_CROSS.
     // Field-loss is checked periodically via EVT_END_SEQ0 in pwm_handler.
@@ -564,6 +581,9 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
             lf_emu_trim_on_field_lost();
             render = lf_emu_trim_on_field(&plan);
         } else {
+            if (!m_watch.on) {
+                lf_emu_trim_turn_over(LF_TAG_BURST_TARGET_MS, true);  // it was a burst
+            }
             render = lf_emu_trim_on_burst_end(&plan);
         }
         if (render) {
