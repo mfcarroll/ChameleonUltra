@@ -43,7 +43,8 @@ uint16_t lf_emu_trim_start_wait_us(void);
 // Before every burst or loop, after the render. If it returns true, the player must start it with
 // lf_carrier_start_burst() and *offset.
 bool lf_emu_trim_on_burst(uint8_t *offset);
-// Between two bursts, once the field check has passed. Returns true if the player must render *plan first.
+// Between two bursts, or in a pause of a driven card, once the field check has passed. Returns true if the player must
+// render *plan first.
 bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan);
 // For a player that doesn't stop between bursts. It calls this once per burst time. If this returns true, the player must
 // stop, check the field and call lf_emu_trim_on_burst_end().

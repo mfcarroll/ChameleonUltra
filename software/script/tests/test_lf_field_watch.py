@@ -55,8 +55,14 @@ static int64_t now;
 
 // The reader. Level i holds from at[i] to at[i + 1], and changes the field number if the field goes.
 #define MAX_STEPS 64
-static struct { int64_t at; int level; } steps[MAX_STEPS];
+static struct { int64_t at; int level; int32_t ppm10; } steps[MAX_STEPS];
 static int step_count;
+static int32_t carrier_at(int64_t t) {
+    int32_t ppm10 = 0;
+    for (int i = 0; i < step_count && steps[i].at <= t; i++) ppm10 = steps[i].ppm10;
+    return ppm10;
+}
+static int32_t playing_ppm10;  // the trim in the waveform
 static int level_at(int64_t t) {
     int level = 0;
     for (int i = 0; i < step_count && steps[i].at <= t; i++) level = steps[i].level;
@@ -335,14 +341,14 @@ bool lf_carrier_look(lf_carrier_result_t *r) {
     measure(8400);
     const bool ok = from == field_number(now) && level_at(now) > 0 && refused_looks == 0;
     refused_looks -= refused_looks > 0;
-    *r = (lf_carrier_result_t) {.ppm10 = -1086, .ripple = ok ? 2000 : 10, .status = ok ? LF_CARRIER_OK : LF_CARRIER_WEAK};
+    *r = (lf_carrier_result_t) {.ppm10 = carrier_at(now), .ripple = ok ? 2000 : 10, .status = ok ? LF_CARRIER_OK : LF_CARRIER_WEAK};
     note('m', field_number(now));
     return true;
 }
 bool lf_carrier_check(int32_t learned_ppm10, bool *differs) {
     if (adc_taken) return false;
     measure(1600);
-    *differs = abs(learned_ppm10 + 1086) > 750;
+    *differs = abs(learned_ppm10 - carrier_at(now)) > 750;
     note('c', field_number(now));
     return true;
 }
@@ -363,8 +369,8 @@ void lf_carrier_start_burst(uint32_t task, uint8_t offset, uint32_t frame_ticks,
 
 RUN = r"""
 static void render_trim(const lf_emu_plan_t *plan) {
-    (void)plan;
     assert(!pwm_on);
+    playing_ppm10 = plan->trim_ppm10;
     now += 2900;
 }
 
@@ -422,10 +428,13 @@ static void begin(void) {
     if (timer != NULL) timer->on = false;
     watch_init();
 }
-static void reader(int64_t at_us, int level) {
+static void reader_at(int64_t at_us, int level, int32_t ppm10) {
+    assert(step_count < MAX_STEPS);
     steps[step_count].at = at_us;
+    steps[step_count].ppm10 = ppm10;
     steps[step_count++].level = level;
 }
+static void reader(int64_t at_us, int level) { reader_at(at_us, level, -1086); }
 """
 
 TEST = r"""
@@ -439,6 +448,7 @@ static void load(uint8_t mode, uint8_t modulation, int64_t us, uint32_t repeats)
     if (m_frames_per_burst < 2) m_frames_per_burst = 2;
     assert(lf_emu_options_set(SLOT, (lf_emu_slot_options_t) {mode, 0, 0}));
     assert(lf_emu_trim_on_load(SLOT, 0, &mod, &plan) == (mode >= LF_EMU_MODE_TRIM));
+    playing_ppm10 = mode >= LF_EMU_MODE_TRIM ? plan.trim_ppm10 : 0;
 }
 static void late_start(void) {
     // A T5577's start, in stock and with a known reader
@@ -457,7 +467,8 @@ static void late_start(void) {
         for (int k = 0; k < note_count && start == INT64_MAX; k++) {
             if (strchr("BLl", notes[k].what) != NULL) start = notes[k].at;
         }
-        assert(start - 1000 >= 2100 && start - 1000 <= 2700);
+        // The drive takes a look first, which is longer than the wait
+        assert(start - 1000 >= 2100 && start - 1000 <= (modes[i] == LF_EMU_MODE_DRIVE ? 12500 : 2700));
     }
 }
 static int count(char what, int64_t from, int64_t to) {
@@ -567,25 +578,26 @@ static int64_t longest_play(int64_t from, int64_t to) {
 }
 
 static void drive(void) {
-    // A new reader: a look, then the drive from the first frame on. A second look after 0.5 s, and a check every 2 s.
+    // A new reader: a look, then the drive from the first frame on. A second look after 0.5 s, then a pause with a look
+    // every 2 s.
     load(LF_EMU_MODE_DRIVE, LF_MODULATION_FSK, 38400, 0);
     begin();
     reader(1000, 12000);
     reader(9000000, 0);
     run(12000000);
     assert(first('l', 0) < 16000 && count('L', 0, 12000000) == 0 && count('B', 0, 12000000) == 0);
-    assert(count('m', 0, 12000000) == 2 && count('e', 0, 12000000) == 1);
-    assert(count('l', 0, 9000000) == 6 && count('P', 0, 9000000) == 6);  // the start, the look, four checks
+    assert(count('m', 0, 12000000) == 6 && count('c', 0, 12000000) == 0 && count('e', 0, 12000000) == 1);
+    assert(count('l', 0, 9000000) == 6 && count('P', 0, 9000000) == 6);  // the start, the second look, four pauses
     // The watch took no samples, and the card's own signal didn't pass for a field
     assert(windows == 0 && !lent && count('x', 0, 9000000) == 0 && first('x', 9000000) < 11100000);
     assert(pwm_pin == LF_MOD && !m_driven && !timer->on && !pin_level[LF_MOD] && !pin_level[LF_ANT_DRIVER]);
 
-    // The same reader again: the short check, and no look. The first frame starts within 3 ms.
+    // The same reader again: a look, and none after 0.5 s
     begin();
     reader(1000, 12000);
     reader(5000000, 0);
     run(8000000);
-    assert(first('l', 0) < 4000 && count('m', 0, 8000000) == 0 && count('c', 0, 8000000) == 1);
+    assert(first('l', 0) < 16000 && count('m', 0, 8000000) == 3 && count('c', 0, 8000000) == 0);
     assert(count('l', 0, 5000000) == 3 && first('s', 0) - first('l', 0) > 1998000);
 
     // A reader that turns its field on for 80 ms every 250 ms, from a slot that knows no reader. One pulse is enough to
@@ -597,7 +609,7 @@ static void drive(void) {
         reader(1000 + i * 250000LL + 80000, 0);
     }
     run(10000000);
-    assert(first('l', 0) < 16000 && count('m', 0, 10000000) == 2);
+    assert(first('l', 0) < 16000);
     int whole = 0;
     for (int i = 0; i < 28; i++) {
         const int64_t play = longest_play(1000 + i * 250000LL, 1000 + i * 250000LL + 80000);
@@ -632,6 +644,49 @@ static void drive(void) {
     reader(2000000, 0);
     run(3000000);
     assert(count('l', 0, 3000000) == 0 && count('b', 0, 3000000) == 0 && count('P', 0, 3000000) == 4);
+}
+
+static void check_playing(const char *what, int32_t ppm10) {
+    printf("%s: the card plays at %.1f ppm, the reader is at %.1f\n", what, playing_ppm10 / 10.0, ppm10 / 10.0);
+    fflush(stdout);
+    assert(pwm_on && abs(playing_ppm10 - ppm10) <= 10);
+}
+
+static void another_reader(void) {
+    // Two visits to one reader, so that it is known well. Then one 60 ppm away, which the short check takes for the first.
+    load(LF_EMU_MODE_DRIVE, LF_MODULATION_FSK, 38400, 0);
+    begin();
+    for (int i = 0; i < 2; i++) {
+        reader(1000 + i * 10000000LL, 12000);
+        reader(3000000 + i * 10000000LL, 0);
+    }
+    reader_at(20000000, 12000, -486);
+    reader_at(50000000, 0, -486);
+    run(20100000);
+    check_playing("60 ppm away, after 0.1 s", -486);
+    run(49000000);
+    check_playing("60 ppm away, after 29 s", -486);
+
+    // The reader changes between two pauses of the drive, which doesn't see the gap. The next pause finds the new one.
+    static const int32_t others[] = {20000, -486, -1286};
+    for (int i = 0; i < 3; i++) {
+        load(LF_EMU_MODE_DRIVE, LF_MODULATION_FSK, 38400, 0);
+        begin();
+        reader(1000, 12000);
+        reader(6000000, 0);
+        reader_at(6300000, 12000, others[i]);
+        reader_at(36000000, 0, others[i]);
+        run(5900000);
+        check_playing("before the change", -1086);
+        run(8400000);
+        check_playing("2.1 s after the change", others[i]);
+        const int looks = count('m', 0, now);
+        run(9100000);
+        // A new reader gets its second look 0.5 s later
+        assert(count('m', 0, now) == looks + 1);
+        run(35000000);
+        check_playing("29 s after the change", others[i]);
+    }
 }
 
 static void weak(void) {
@@ -792,6 +847,7 @@ int main(void) {
     }
     fsk();
     drive();
+    another_reader();
     late_start();
     weak();
     busy();

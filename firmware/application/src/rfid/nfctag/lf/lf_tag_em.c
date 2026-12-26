@@ -74,7 +74,7 @@ static void play_burst(void) {
     }
 }
 
-// How long a card that drives the antenna plays before the pausing check
+// How long a card that drives the antenna plays before it pauses to check the field and measure the reader
 #define LF_DRIVE_CHECK_MS 2000
 
 // Plays until something stops the PWM

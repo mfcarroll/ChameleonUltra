@@ -68,7 +68,6 @@ static struct {
     bool late_start;   // LF_EMU_LATE_START
     uint16_t measured_us;  // at the field's start
     uint16_t bursts;   // in this field
-    uint8_t agreed;    // strong looks in `known` since the load, up to CONFIRMED_LOOKS
     estimate_t known;  // from strong looks, in this field and before, or the stored value
     estimate_t weak;   // from this field's weak looks
     lf_emu_trim_status_t status;
@@ -114,8 +113,12 @@ static void set_trim(const estimate_t *e) {
 static void look(void) {
     lf_carrier_result_t r;
     m_trim.status.looks++;
+    if (!lf_carrier_look(&r)) {
+        m_trim.status.refused++;
+        return;
+    }
     m_trim.measured_us = LATE_START_US;
-    if (!lf_carrier_look(&r) || r.status != LF_CARRIER_OK) {
+    if (r.status != LF_CARRIER_OK) {
         m_trim.status.refused++;
         return;
     }
@@ -131,10 +134,8 @@ static void look(void) {
             // Another reader, or a wrong look, now or before. The stored value decides between the last two.
             const estimate_t stored = stored_estimate();
             m_trim.known = same_reader(&stored, &now) ? stored : (estimate_t) {0};
-            m_trim.agreed = 0;
         }
         average_in(&m_trim.known, &now);
-        m_trim.agreed += m_trim.agreed < CONFIRMED_LOOKS;
         set_trim(&m_trim.known);
         m_trim.settled = confirmed(&m_trim.known);
     } else {
@@ -218,8 +219,9 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     set_trim(&m_trim.known);
 
     bool differs = false;
-    // The short check lets a reader up to 75 ppm away pass, and PSK reads already fail at half of that
-    if (m_trim.psk || !confirmed(&m_trim.known)) {
+    // The short check lets a reader up to 75 ppm away pass. PSK reads already fail at half of that, and a driven card fades
+    // at any error.
+    if (m_trim.psk || m_trim.drive || !confirmed(&m_trim.known)) {
         look();
     } else {
         m_trim.status.checks++;
@@ -229,11 +231,6 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
         if (ran && differs) {
             m_trim.status.differed++;
             look();
-        } else if (ran) {
-            m_trim.heard = true;
-            // A pause costs a driven card more than another one, so it only takes another look if its trim comes from flash:
-            // a reader drifts from one visit to the next.
-            m_trim.settled = m_trim.drive && m_trim.agreed >= CONFIRMED_LOOKS;
         }
     }
     plan->trim_ppm10 = m_trim.status.trim_ppm10;
@@ -274,11 +271,17 @@ bool lf_emu_trim_burst_passed(void) {
 
 bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan) {
     m_trim.bursts++;
-    if (!look_due(m_trim.bursts)) {
+    // A driven card can't see that one reader left and another one came, so every pause measures
+    const bool drives = lf_emu_trim_drives();
+    if (!drives && !look_due(m_trim.bursts)) {
         return false;
     }
     const int32_t rendered = m_trim.status.trim_ppm10;
+    const bool settled = m_trim.settled;
     look();
+    if (drives && settled && !m_trim.settled) {
+        m_trim.bursts = 0;  // another reader: the looks follow as in a new field
+    }
     plan->trim_ppm10 = m_trim.status.trim_ppm10;
     return plan->trim_ppm10 != rendered;
 }

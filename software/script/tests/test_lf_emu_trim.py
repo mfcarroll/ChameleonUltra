@@ -353,31 +353,34 @@ int main(void) {
     load(LF_EMU_DRIVE, &FSK);
     assert(!trimmed && !lf_emu_trim_drives());
     if (DRIVES) {
-        // Two looks, 0.5 s apart. After that, only the short check at a field's start.
+        // A look at the start, one after 0.5 s, and then one at every pause. The player pauses every 2 s.
         reset(LF_EMU_MODE_DRIVE, false, 0, &FSK);
-        field(-72, 20000);
-        assert(looks == 2 && checks == 0);
         crests = 0;
         reader = -72;
         field_on();
-        assert(lf_emu_trim_drives() && playing == -720 && looks == 2 && checks == 1);
+        assert(lf_emu_trim_drives() && playing == -720 && looks == 1);
         assert(lf_emu_trim_on_burst(&offset) && offset == 64 && crests == 1);
+        assert(lf_emu_trim_burst_passed());
+        burst_end();
+        assert(looks == 2);
         for (int i = 0; i < 40; i++) {
             assert(!lf_emu_trim_burst_passed());
         }
-        // A reader known from flash gets one look of the same field after 0.5 s
-        reset(LF_EMU_MODE_DRIVE, true, 36, &FSK);
-        reader = 40;
-        field_on();
-        assert(lf_emu_trim_drives() && playing == 360 && looks == 0 && checks == 1);
-        assert(lf_emu_trim_burst_passed());
         burst_end();
-        assert(looks == 1 && playing != 360 && !lf_emu_trim_burst_passed());
-        // Another reader takes a look before its first frame, and one more 0.5 s later
-        reader = 2036;
+        assert(looks == 3 && playing == -720 && !lf_emu_trim_burst_passed());
+        // Another reader at a pause, 60 ppm away. It gets its second look 0.5 s later.
+        reader = -12;
+        burst_end();
+        assert(looks == 4 && playing == -120 && lf_emu_trim_burst_passed());
+        burst_end();
+        assert(looks == 5 && !lf_emu_trim_burst_passed());
+        lf_emu_trim_on_field_lost();
+        assert(learned(&ppm) && ppm == -12);
+        // Another reader 60 ppm away in a new field. The short check would take it for the known one.
+        reader = 48;
         field_on();
-        assert(looks == 2 && playing == 20360 && lf_emu_trim_drives() && lf_emu_trim_burst_passed());
-        // No answer, or no check: the learned trim, without the drive
+        assert(looks == 6 && checks == 0 && playing == 480 && lf_emu_trim_drives() && lf_emu_trim_burst_passed());
+        // No answer, or no SAADC: the learned trim, without the drive
         reset(LF_EMU_MODE_DRIVE, true, 36, &FSK);
         reader = 2036;
         status = LF_CARRIER_NO_LINE;
@@ -397,7 +400,7 @@ int main(void) {
         reset(LF_EMU_MODE_DRIVE, false, 0, &FSK);
         for (int i = 0; i < 5; i++) {
             field(20681.0 / 10, 80);
-            assert(looks == (i < 2 ? i + 1 : 2) && checks == (i < 2 ? 0 : i - 1));
+            assert(looks == i + 1 && checks == 0);
         }
         assert(learned(&ppm) && ppm == 2068);
     }
@@ -436,13 +439,15 @@ int main(void) {
         // What the field teaches doesn't change the flag
         assert((lf_emu_options_get(SLOT).flags & LF_EMU_LATE_START) == (starts[i].flags & LF_EMU_LATE_START));
     }
-    // The check can't run, so it takes no time
-    reset(LF_EMU_MODE_TRIM, true, 36, &FSK);
-    assert(lf_emu_options_set(SLOT, (lf_emu_slot_options_t) {LF_EMU_MODE_TRIM, 3, 36}));
-    load(0, &FSK);
-    adc_free = false;
-    field_on();
-    assert(lf_emu_trim_start_wait_us() == 2100);
+    // Without the SAADC, neither the check nor the look can run, and they take no time
+    for (uint8_t mode = LF_EMU_MODE_TRIM; mode <= (DRIVES ? LF_EMU_MODE_DRIVE : LF_EMU_MODE_TRIM); mode++) {
+        reset(mode, true, 36, &FSK);
+        assert(lf_emu_options_set(SLOT, (lf_emu_slot_options_t) {mode, LF_EMU_LEARNED_VALID | LF_EMU_LATE_START, 36}));
+        load(0, &FSK);
+        adc_free = false;
+        field_on();
+        assert(lf_emu_trim_start_wait_us() == 2100);
+    }
 
     // The limits of the range fit the record
     reset(LF_EMU_MODE_TRIM, false, 0, &PSK);
