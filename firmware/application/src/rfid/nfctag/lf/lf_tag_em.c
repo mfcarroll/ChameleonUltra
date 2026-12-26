@@ -397,11 +397,12 @@ static void watch_tick(void *ctx) {
         // Pause to confirm: pwm_handler() checks the field once the PWM has stopped
         m_watch.paused = true;
         m_watch.stop_was_absent = absent;
-        if (absent) {
+        if (m_watch.burst) {
             nrfx_pwm_stop(&m_broadcast, false);
         } else {
-            // The reader may still be there. Finish the loop's two frames: from a frame without its last bits, a reader can
-            // report a wrong card number with the right parity.
+            // The reader may be there, even if the windows saw no field, because the last one can be a tick old. Finish the
+            // loop's two frames: from a frame without its last bits, a reader can report a wrong card number with the right
+            // parity.
             nrf_pwm_shorts_set(m_broadcast.p_registers, NRF_PWM_SHORT_LOOPSDONE_STOP_MASK);
         }
         return;

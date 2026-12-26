@@ -566,6 +566,17 @@ static void psk_gap(int64_t gap, int *caught, int64_t *stop_after, int64_t *back
     *caught = *caught * 1000 / runs;
 }
 
+// Stops within a frame while the reader's field is on
+static int cut_frames(void) {
+    int64_t start = 0;
+    int cut = 0;
+    for (int i = 0; i < note_count; i++) {
+        if (strchr("BLbl", notes[i].what) != NULL) start = notes[i].at;
+        if (notes[i].what == '.') cut += (notes[i].at - start) % frame_us != 0 && level_at(notes[i].at) > 0;
+    }
+    return cut;
+}
+
 static void fsk(void) {
     // An FSK card plays without a pause. Its looks come after 0.5 s until the reader is known, at the end of a frame.
     load(LF_EMU_MODE_TRIM, LF_MODULATION_FSK, 38400, 0);
@@ -574,10 +585,11 @@ static void fsk(void) {
     reader(9000000, 0);
     run(10000000);
     assert(count('L', 0, 10000000) == 3 && count('B', 0, 10000000) == 0);  // the start, a look, the check after 5 s
-    assert(count('m', 0, 10000000) == 2 && count('e', 0, 10000000) == 2 && count('s', 0, 9000000) == 0);
+    assert(count('m', 0, 10000000) == 2 && count('e', 0, 9000000) == 2 && count('s', 0, 10000000) == 0);
     const int64_t start = first('L', 0), look = first('m', 20000);
     assert(first('e', 0) - start == 500000 && look - start < 500000 + 2 * 38400 + 12000);
-    assert(first('x', 9000000) < 9000000 + 155000);
+    // The watch sees the end of the field within 153 ms, and the card then finishes its two frames
+    assert(count('e', 9000000, 10000000) == 1 && first('x', 9000000) < 9000000 + 155000 + 2 * 38400);
 
     // The same reader again: the short check is enough at the start, and one look confirms it
     for (int64_t gap = 1000; gap <= 200000; gap = gap * 5 / 4 + 100) {
@@ -589,9 +601,11 @@ static void fsk(void) {
             reader(back, 12000);
             reader(2000000, 0);
             run(3000000);
-            assert(count('m', 0, 3000000) == 1 && count('e', 0, 3000000) == 1);
+            assert(count('m', 0, 3000000) == 1 && count('s', 0, 3000000) == 0);
             const int plays = count('L', 0, 3000000) - 1;
-            assert(plays == 1 || (plays == 2 && first('s', 0) - (200000 + off) <= 153000));
+            // One stop for the look, one at the end, and one more if the watch saw the gap
+            assert(count('e', 0, 3000000) == plays + 1 && cut_frames() == 0);
+            assert(plays == 1 || (plays == 2 && first('e', 0) - (200000 + off) <= 153000));
             // Two windows in a row have to fall in the gap
             assert(gap > 52000 || plays == 1);
             assert(gap < 103000 || plays == 2);
@@ -707,6 +721,38 @@ static void pauses_after_whole_frames(void) {
     }
 }
 
+static void pulses_get_whole_frames(void) {
+    // Whatever a reader's pulses are, no stop cuts a frame that the reader hears. If the watch sees no field, the reader can
+    // be back before the card stops.
+    static const uint8_t modes[] = {LF_EMU_MODE_STOCK, LF_EMU_MODE_TRIM, LF_EMU_MODE_AUTO};
+    static const int on_ms[] = {50, 80, 87, 126, 200, 400};
+    int total = 0;
+    for (int m = 0; m < 3; m++) {
+        int pulses = 0, cut = 0, rates = 0, shortest = 1000, longest = 0;
+        for (int k = 0; k < 6; k++) {
+            for (int off_ms = 20; off_ms <= 300; off_ms += 4) {
+                load(modes[m], LF_MODULATION_FSK, 38400, 0);
+                begin();
+                pulse_every = (on_ms[k] + off_ms) * 1000;
+                pulse_on = on_ms[k] * 1000;
+                run(20000000);
+                const int n = cut_frames();
+                pulses += (int)(20000000 / pulse_every);
+                cut += n;
+                rates += n > 0;
+                if (n > 0 && off_ms < shortest) shortest = off_ms;
+                if (n > 0 && off_ms > longest) longest = off_ms;
+            }
+        }
+        printf("mode %d: %d frames cut in %d pulses, at %d pulse rates", modes[m], cut, pulses, rates);
+        if (cut > 0) printf(" with the field off for %d to %d ms", shortest, longest);
+        printf("\n");
+        total += cut;
+    }
+    fflush(stdout);
+    assert(total == 0);
+}
+
 static void check_playing(const char *what, int32_t ppm10) {
     printf("%s: the card plays at %.1f ppm, the reader is at %.1f\n", what, playing_ppm10 / 10.0, ppm10 / 10.0);
     fflush(stdout);
@@ -809,6 +855,42 @@ static void drive_and_reload(void) {
     assert(pwm_on && pwm_pin == LF_ANT_DRIVER);
     reload();
     assert(!m_is_lf_emulating && !pwm_on && count('x', 0, now + 1) == 1 && !timer->on && !lent);
+}
+
+static void leave_after_the_field(void) {
+    // The unit leaves emulation, or loads the card again, while the card finishes its frames after the field. The next field
+    // finds it ready.
+    static const uint8_t modes[] = {LF_EMU_MODE_TRIM, LF_EMU_MODE_AUTO};
+    int finishing = 0;
+    for (int m = 0; m < 2; m++) {
+        for (int64_t at = 101000; at < 260000; at += 1700) {
+            for (int leave = 0; leave < 2; leave++) {
+                load(modes[m], LF_MODULATION_FSK, 38400, 0);
+                begin();
+                reader(1000, 12000);
+                reader(100000, 0);
+                reader(300000, 12000);
+                reader(400000, 0);
+                run(at);
+                finishing += pwm_on && m_watch.paused;
+                if (leave) {
+                    lf_sense_disable();
+                    assert(!lent && !timer->on);
+                    pwm_init();
+                    nrfx_lpcomp_enable();
+                    NRFX_IRQ_ENABLE(LPCOMP_IRQn);
+                } else {
+                    reload();
+                }
+                assert(!pwm_on && !m_is_lf_emulating);
+                run(330000);
+                assert(pwm_on && m_is_lf_emulating);
+                run(3000000);
+                assert(cut_frames() == 0 && !m_is_lf_emulating && !lent && !timer->on);
+            }
+        }
+    }
+    assert(finishing > 20);
 }
 
 // How many of the pulses that start at from + i * period and last `on` hold two whole frames without a break, on either drive
@@ -1020,8 +1102,9 @@ static void every_pulse_rate(void) {
             assert(stock > 0 && drive > 0);
             pairs++;
             if (stock_two == 0) {
+                // Only at a reader that is back before the card has noticed that its field was gone
                 without_two++;
-                assert(on_ms[k] <= 100 && ms <= 210);
+                assert(on_ms[k] <= 130 && ms - on_ms[k] <= 135);
             }
         }
     }
@@ -1049,6 +1132,17 @@ static void weak(void) {
         reader(5000000, 0);
         run(6000000);
         assert(count('s', 0, 5000000) <= 3 && count('x', 0, 6000000) == 1);
+    }
+    // Such windows mustn't cut the frames of an FSK card either
+    for (int seed = 0; seed < 200; seed++) {
+        srand((unsigned)seed);
+        load(LF_EMU_MODE_TRIM, LF_MODULATION_FSK, 38400, 0);
+        begin();
+        noise_floor = 300 + seed;
+        reader(1000, 700);
+        reader(5000000, 0);
+        run(6000000);
+        assert(cut_frames() == 0 && count('x', 0, 6000000) == 1);
     }
 
     // Neither sure nor absent: a PSK card plays its bursts, and an FSK card gets the check every 500 ms
@@ -1130,7 +1224,7 @@ static void busy(void) {
     reader(6000000, 0);
     timer_queue_full = false;
     run(7000000);
-    assert(count('L', 4000000, 6000000) >= 1 && count('x', 6000000, 6160000) == 1 && !lent && !timer->on);
+    assert(count('L', 4000000, 6000000) >= 1 && count('x', 6000000, 6160000 + 2 * 38400) == 1 && !lent && !timer->on);
 }
 
 static void sense_off(void) {
@@ -1188,9 +1282,11 @@ int main(void) {
     fsk();
     drive();
     pauses_after_whole_frames();
+    pulses_get_whole_frames();
     another_reader();
     high_first_looks();
     drive_and_reload();
+    leave_after_the_field();
     turns();
     every_pulse_rate();
     late_start();
