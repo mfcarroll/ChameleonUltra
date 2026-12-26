@@ -20,9 +20,11 @@
 // An estimate from fewer looks than this can be wrong altogether: a field that comes or goes during a look can give a
 // wrong answer
 #define CONFIRMED_LOOKS (2u)
-// The first look of a field can be off by this much: at a Flipper Zero it was 7 to 40 ppm high, with less ripple than the
-// later ones. A first look this close to a reader known from later looks doesn't replace it.
+// The first look of a field can be off by this much. A first look this close to a reader known from later looks doesn't
+// replace it.
 #define FIRST_LOOK_PPM (45.0f)
+// If this many first looks in a row were held back, the next one counts. A reader with short fields never gets a later look.
+#define FIRST_LOOKS_HELD (2u)
 // Looks at less ripple than this only count in their own field
 #define STRONG_RIPPLE (400u)
 // The stored value changes if the reader is further from it than this
@@ -88,6 +90,7 @@ static struct {
     uint16_t bursts;   // in this field
     estimate_t known;  // from strong looks, in this field and before, or the stored value
     bool known_later;  // `known` has a look in it that wasn't the first of its field, or is the stored value
+    uint8_t held;      // first looks in a row that didn't replace `known`
     estimate_t weak;   // from this field's weak looks
     struct {
         uint32_t frame_us;
@@ -158,11 +161,13 @@ static void look(bool first) {
         .n = 1,
     };
     if (first && m_trim.known_later && !same_reader(&m_trim.known, &now) &&
-            fabsf(now.ppm - m_trim.known.ppm) <= FIRST_LOOK_PPM) {
+            fabsf(now.ppm - m_trim.known.ppm) <= FIRST_LOOK_PPM && m_trim.held < FIRST_LOOKS_HELD) {
         // Probably the known reader. The field's next look decides.
+        m_trim.held++;
         set_trim(&m_trim.known);
         return;
     }
+    m_trim.held = 0;
     if (r.ripple >= STRONG_RIPPLE) {
         if (!same_reader(&m_trim.known, &now)) {
             // Another reader, or a wrong look, now or before. The stored value decides between the last two.

@@ -629,6 +629,36 @@ int main(void) {
     burst_end();
     assert(playing == 660);
 
+    // If its fields are too short for a second look, the third first look counts. A drive slot, a trimmed PSK slot, and a slot
+    // that takes turns.
+    static const struct { uint8_t mode; const lf_modulation_t *mod; } near[] = {
+        {LF_EMU_MODE_TRIM, &PSK}, {LF_EMU_MODE_DRIVE, &FSK}, {LF_EMU_MODE_AUTO, &HID},
+    };
+    for (size_t k = 0; k < (DRIVES ? 3 : 1); k++) {
+        reset(near[k].mode, true, -139, near[k].mod);
+        reader = -108.6;
+        while (looks < 6) {
+            field_on();
+            lf_emu_trim_turn_over(50, true);
+            lf_emu_trim_turn_over(50, true);
+            if (lf_emu_trim_drives() || near[k].mod == &PSK) assert(playing == (looks < 3 ? -1390 : -1086));
+            lf_emu_trim_on_field_lost();
+        }
+        assert(learned(&ppm) && ppm == -109);
+    }
+    // A later look starts the count again
+    reset(LF_EMU_MODE_TRIM, true, -19, &PSK);
+    for (int f = 0; f < 9; f++) {
+        reader = 10;
+        field_on();
+        assert(playing == -190);
+        if (f % 2 == 1) {
+            reader = -19;
+            burst_end();
+        }
+        lf_emu_trim_on_field_lost();
+    }
+
     // The limits of the range fit the record
     reset(LF_EMU_MODE_TRIM, false, 0, &PSK);
     field(-32000, 500);
