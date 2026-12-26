@@ -354,13 +354,21 @@ static void measure(int64_t us) {
     measuring = false;
 }
 static int refused_looks;  // the next looks give no answer
+static int32_t first_look_high;  // what a look in the first 20 ms of a field reads too much, in 0.1 ppm
+static int64_t field_since(int64_t t) {
+    int64_t since = 0;
+    for (int i = 0; i < step_count && steps[i].at <= t; i++) {
+        if (steps[i].level > 0 && (i == 0 || steps[i - 1].level == 0)) since = steps[i].at;
+    }
+    return since;
+}
 bool lf_carrier_look(lf_carrier_result_t *r) {
     const int from = field_number(now);
     if (adc_taken) return false;
     measure(8400);
     const bool ok = from == field_number(now) && level_at(now) > 0 && refused_looks == 0;
     refused_looks -= refused_looks > 0;
-    *r = (lf_carrier_result_t) {.ppm10 = carrier_at(now), .ripple = ok ? 2000 : 10, .status = ok ? LF_CARRIER_OK : LF_CARRIER_WEAK};
+    *r = (lf_carrier_result_t) {.ppm10 = carrier_at(now) + (now - field_since(now) < 20000 ? first_look_high : 0), .ripple = ok ? 2000 : 10, .status = ok ? LF_CARRIER_OK : LF_CARRIER_WEAK};
     note('m', field_number(now));
     return true;
 }
@@ -442,7 +450,7 @@ static void begin(void) {
     window_at = -1;
     lpcomp_on = true;
     lent = adc_taken = timer_queue_full = false;
-    noise_floor = refused_looks = 0;
+    noise_floor = refused_looks = first_look_high = 0;
     own_signal_until = charged_at = 0;
     pin_level[LF_MOD] = pin_level[LF_ANT_DRIVER] = m_driven = false;
     pwm_pin = LF_MOD;
@@ -715,6 +723,25 @@ static void another_reader(void) {
         assert(count('m', 0, now) == looks + 1);
         run(35000000);
         check_playing("29 s after the change", others[i]);
+    }
+}
+
+static void high_first_looks(void) {
+    // A known reader whose first look of each field reads 30 ppm high, in 8 fields of 1.5 s
+    load(LF_EMU_MODE_DRIVE, LF_MODULATION_FSK, 38400, 0);
+    begin();
+    for (int i = 0; i < 9; i++) {
+        reader(1000 + i * 5000000LL, 12000);
+        reader(1501000 + i * 5000000LL, 0);
+    }
+    run(4000000);
+    first_look_high = 300;
+    for (int i = 1; i < 9; i++) {
+        run(101000 + i * 5000000LL);
+        check_playing("first looks 30 ppm high, after 0.1 s", -1086);
+        run(1401000 + i * 5000000LL);
+        check_playing("after 1.4 s", -1086);
+        run(4000000 + i * 5000000LL);
     }
 }
 
@@ -1134,6 +1161,7 @@ int main(void) {
     fsk();
     drive();
     another_reader();
+    high_first_looks();
     drive_and_reload();
     turns();
     every_pulse_rate();
