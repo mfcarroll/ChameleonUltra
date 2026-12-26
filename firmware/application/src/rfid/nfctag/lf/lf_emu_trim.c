@@ -100,6 +100,8 @@ static struct {
         uint8_t round;      // drive turns since the last quiet time
         uint16_t played_ms;
         bool seen;          // the watch saw the field in this turn
+        bool began_driving; // the field's first turn
+        bool passed;        // a turn has ended in this field
     } turn;
     lf_emu_trim_status_t status;
 } m_trim;
@@ -295,6 +297,7 @@ static void end_turn(void) {
         m_trim.turn.round++;
     }
     m_trim.turn.next_drives = !m_trim.turn.driving;
+    m_trim.turn.passed = true;
 }
 
 bool lf_emu_trim_turn_over(uint16_t ms, bool seen) {
@@ -338,6 +341,8 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     if (m_trim.turns) {
         m_trim.status.had_stock = m_trim.status.had_drive = false;
         start_turn(true);
+        m_trim.turn.began_driving = m_trim.turn.driving;
+        m_trim.turn.passed = false;
         plan->trim_ppm10 = m_trim.status.trim_ppm10;
         return plan->trim_ppm10 != rendered;
     }
@@ -427,8 +432,11 @@ bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan) {
 
 void lf_emu_trim_on_field_lost(void) {
     // A reader's short idle poll doesn't use up a stock turn
-    if (m_trim.turns && (m_trim.turn.driving || m_trim.turn.seen)) {
+    if (m_trim.turns && (m_trim.turn.driving || m_trim.turn.seen || m_trim.turn.passed)) {
         end_turn();
+        // Not from the turn that the field ended on. That turn may have had only the rest of a pulse, and at some pulse
+        // rates every turn of one kind would.
+        m_trim.turn.next_drives = !m_trim.turn.began_driving;
     }
     if (!m_trim.active || !confirmed(&m_trim.known)) {
         return;

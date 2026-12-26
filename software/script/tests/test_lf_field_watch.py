@@ -57,6 +57,7 @@ static int64_t now;
 #define MAX_STEPS 64
 static struct { int64_t at; int level; int32_t ppm10; } steps[MAX_STEPS];
 static int step_count;
+static int64_t pulse_every, pulse_on;  // not 0: a reader that pulses its field from 1 ms on, instead of the steps
 static int32_t carrier_at(int64_t t) {
     int32_t ppm10 = 0;
     for (int i = 0; i < step_count && steps[i].at <= t; i++) ppm10 = steps[i].ppm10;
@@ -65,11 +66,13 @@ static int32_t carrier_at(int64_t t) {
 static int32_t playing_ppm10;  // the trim in the waveform
 static int level_at(int64_t t) {
     int level = 0;
+    if (pulse_every > 0) return t >= 1000 && (t - 1000) % pulse_every < pulse_on ? 12000 : 0;
     for (int i = 0; i < step_count && steps[i].at <= t; i++) level = steps[i].level;
     return level;
 }
 static int field_number(int64_t t) {
     int n = 0;
+    if (pulse_every > 0) return t < 1000 ? 0 : (int)((t - 1000) / pulse_every) + 1;
     for (int i = 0; i < step_count && steps[i].at <= t; i++) {
         if (steps[i].level > 0 && (i == 0 || steps[i - 1].level == 0)) n++;
     }
@@ -398,7 +401,10 @@ static void run(int64_t until) {
         if (pwm_on && pwm_stop > 0 && pwm_stop < next) next = pwm_stop, what = 1;
         if (timer->on && timer->next < next) next = timer->next, what = 2;
         if (quiet->on && quiet->next < next) next = quiet->next, what = 4;
-        if (lpcomp_on && !m_is_lf_emulating) {
+        if (lpcomp_on && !m_is_lf_emulating && pulse_every > 0) {
+            const int64_t at = now < 1000 ? 1000 : level_at(now) > 0 ? now : 1000 + (now - 1000 + pulse_every) / pulse_every * pulse_every;
+            if (at < next) next = at, what = 3;
+        } else if (lpcomp_on && !m_is_lf_emulating) {
             for (int i = 0; i < step_count; i++) {
                 const int64_t at = steps[i].at > now ? steps[i].at : now;
                 if (level_at(at) >= 300 && at < next) next = at, what = 3;
@@ -428,6 +434,7 @@ static void run(int64_t until) {
 static void begin(void) {
     now = 0;
     note_count = step_count = 0;
+    pulse_every = 0;
     windows = borrows = 0;
     pwm_on = m_is_lf_emulating = false;
     pwm_stop = 0;
@@ -878,6 +885,63 @@ static void turns(void) {
     assert(count('x', 0, now) == 1 && !m_driven);
 }
 
+// How many of `n` pulses from `from` on hold one whole frame of a drive, and how many hold two
+static void whole_frames(int64_t from, int n, char drive, int *one, int *two) {
+    *one = *two = 0;
+    int k0 = 0;
+    for (int i = 0; i < n; i++) {
+        const int64_t a = from + i * pulse_every, b = a + pulse_on;
+        int64_t best = 0;
+        for (int k = k0; k < note_count && notes[k].at < b; k++) {
+            if (notes[k].what != drive) continue;
+            int64_t end = INT64_MAX;
+            for (int j = k; j < note_count && end == INT64_MAX; j++) {
+                if (notes[j].what == '.') end = notes[j].at;
+            }
+            if (end < a) {
+                k0 = k;
+                continue;
+            }
+            int64_t frame = notes[k].at;  // the first frame that starts in the pulse
+            if (frame < a) frame += (a - frame + 38399) / 38400 * 38400;
+            const int64_t play = (end < b ? end : b) - frame;
+            if (play > best) best = play;
+        }
+        *one += best >= 38400;
+        *two += best >= 2 * 38400;
+    }
+}
+
+static void every_pulse_rate(void) {
+    // Whatever a reader's pulses are, both kinds of turn keep reaching them with whole frames. The turns must not lock to the
+    // reader's period.
+    static const int on_ms[] = {80, 87, 100, 126, 130, 200};
+    int pairs = 0, without_two = 0;
+    for (int k = 0; k < 6; k++) {
+        for (int ms = on_ms[k] + 40; ms <= 1000; ms += 5) {
+            load(LF_EMU_MODE_AUTO, LF_MODULATION_FSK, 38400, 0);
+            begin();
+            pulse_every = ms * 1000;
+            pulse_on = on_ms[k] * 1000;
+            run(60000000);
+            const int64_t from = 1000 + (20000000 / pulse_every + 1) * pulse_every;
+            const int n = (int)((59000000 - from) / pulse_every);
+            int stock, stock_two, drive, drive_two;
+            whole_frames(from, n, 'L', &stock, &stock_two);
+            whole_frames(from, n, 'l', &drive, &drive_two);
+            if (stock == 0 || drive == 0) printf("%d ms every %d: whole frames in %d stock and %d driven pulses of %d\n", on_ms[k], ms, stock, drive, n), fflush(stdout);
+            assert(stock > 0 && drive > 0);
+            pairs++;
+            if (stock_two == 0) {
+                without_two++;
+                assert(on_ms[k] <= 100 && ms <= 210);
+            }
+        }
+    }
+    printf("%d pulse rates: %d have no pulse with two stock frames\n", pairs, without_two);
+    assert(pairs == 1012 && without_two <= 12);
+}
+
 static void weak(void) {
     // A field that the watch can't see. LPCOMP does, so the card falls back to plain bursts and doesn't lose the field.
     load(LF_EMU_MODE_TRIM, LF_MODULATION_PSK, 16384, 0);
@@ -1039,6 +1103,7 @@ int main(void) {
     another_reader();
     drive_and_reload();
     turns();
+    every_pulse_rate();
     late_start();
     weak();
     busy();
