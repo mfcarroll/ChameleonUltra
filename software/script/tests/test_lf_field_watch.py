@@ -155,7 +155,14 @@ static uint32_t nrfx_pwm_complex_playback(const nrfx_pwm_t *p, const nrf_pwm_seq
     return playback(n, flags);
 }
 static bool nrfx_pwm_stop(const nrfx_pwm_t *p, bool wait) {
-    assert(p == &m_broadcast && !wait && pwm_on);
+    assert(p == &m_broadcast);
+    if (wait) {
+        if (pwm_on && pwm_pin == LF_ANT_DRIVER) own_signal_until = now + 15000;
+        pwm_on = false;
+        pwm_stop = 0;
+        return true;
+    }
+    assert(pwm_on);
     note('s', field_number(now));
     if (pwm_stop == 0 || pwm_stop > now + 16) pwm_stop = now + 16;
     return false;
@@ -306,7 +313,16 @@ static int app_timer_stop(app_timer_t *t) {
 #define LPCOMP_IRQn 0
 #define nrfx_get_irq_number(registers) 1
 #define NRFX_IRQ_DISABLE(irq) irqs_masked[irq] = true
-static void nrfx_pwm_uninit(const nrfx_pwm_t *p) { assert(p == &m_broadcast); pwm_on = false; pwm_stop = 0; }
+#define NRFX_IRQ_ENABLE(irq) irqs_masked[irq] = false
+static void nrfx_pwm_uninit(const nrfx_pwm_t *p) {
+    nrfx_pwm_stop(p, true);
+    pwm_enabled = false;
+}
+static void pwm_init(void) {
+    irqs_masked[1] = false;
+    pwm_enabled = true;
+    pwm_pin = LF_MOD;
+}
 static void nrfx_lpcomp_uninit(void) { lpcomp_on = false; }
 static bool up_cleared, pending_cleared;
 static void nrf_lpcomp_event_clear(int event) { up_cleared = irqs_masked[0] && event == NRF_LPCOMP_EVENT_UP; }
@@ -689,6 +705,45 @@ static void another_reader(void) {
     }
 }
 
+// What lf_tag_data_loadcb() does around a load of the same card
+static void reload(void) {
+    const bool was_emulating = lf_emulation_stop();
+    lf_emulation_resume(was_emulating);
+}
+
+static void drive_and_reload(void) {
+    // The unit leaves emulation while the card drives, and comes back. The card drives again, on the driver's pin.
+    load(LF_EMU_MODE_DRIVE, LF_MODULATION_FSK, 38400, 0);
+    begin();
+    reader(1000, 12000);
+    reader(9000000, 0);
+    run(100000);
+    assert(pwm_on && pwm_pin == LF_ANT_DRIVER);
+    lf_sense_disable();
+    now += 50000;
+    pwm_init();
+    nrfx_lpcomp_enable();
+    NRFX_IRQ_ENABLE(LPCOMP_IRQn);
+    run(300000);
+    assert(pwm_on && pwm_pin == LF_ANT_DRIVER && lf_emu_trim_drives());
+
+    // A reload with the reader there: the card drives on
+    reload();
+    assert(m_is_lf_emulating && pwm_on && pwm_pin == LF_ANT_DRIVER);
+    run(8900000);
+    assert(count('x', 0, now + 1) == 0);
+
+    // The reader has gone, and the drive hasn't noticed yet. A reload mustn't take the card's own signal for a field.
+    load(LF_EMU_MODE_DRIVE, LF_MODULATION_FSK, 38400, 0);
+    begin();
+    reader(1000, 12000);
+    reader(1000000, 0);
+    run(1200000);
+    assert(pwm_on && pwm_pin == LF_ANT_DRIVER);
+    reload();
+    assert(!m_is_lf_emulating && !pwm_on && count('x', 0, now + 1) == 1 && !timer->on && !lent);
+}
+
 static void weak(void) {
     // A field that the watch can't see. LPCOMP does, so the card falls back to plain bursts and doesn't lose the field.
     load(LF_EMU_MODE_TRIM, LF_MODULATION_PSK, 16384, 0);
@@ -848,6 +903,7 @@ int main(void) {
     fsk();
     drive();
     another_reader();
+    drive_and_reload();
     late_start();
     weak();
     busy();
@@ -867,7 +923,13 @@ def player():
 
 
 def sense_off():
-    return source_text(PLAYER_FILE, "static void lf_sense_disable(", "static enum {")
+    return source_text(
+        PLAYER_FILE, "static void lf_sense_disable(", "static enum {"
+    ) + source_text(
+        PLAYER_FILE,
+        "static bool lf_emulation_stop(",
+        "/**@brief Measures the reader's",
+    )
 
 
 class TestLfFieldWatch(unittest.TestCase):
