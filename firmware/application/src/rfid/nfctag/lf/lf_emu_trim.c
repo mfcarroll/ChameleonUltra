@@ -34,9 +34,6 @@
 // The bursts of about 0.5 s that a look follows, until the estimate is good: each of the first 8, then every tenth
 #define LOOK_EVERY_BURST (8u)
 #define LOOK_LATER_BURSTS (10u)
-// A driven card at a known reader takes a look at every pause of this number. A look makes the pause 8 ms longer, and a
-// reader loses reads to it.
-#define LOOK_EVERY_PAUSE (4u)
 
 // The phase of a PSK burst, in 16 MHz ticks after a crest of the carrier on LF_RSSI. A carrier cycle is 128 ticks.
 // A reader sees a subcarrier of half the carrier through one sample or crest per carrier cycle. If the card switches its
@@ -95,7 +92,6 @@ static struct {
     bool late_start;   // LF_EMU_LATE_START
     uint16_t measured_us;  // at the field's start
     uint16_t bursts;   // in this field
-    uint8_t pauses;    // of a driven card, since its last look
     estimate_t known;  // from strong looks, in this field and before, or the stored value
     bool known_later;  // `known` has a look in it that wasn't the first of its field, or is the stored value
     uint8_t held;      // first looks in a row that didn't replace `known`
@@ -153,7 +149,6 @@ static void set_trim(const estimate_t *e) {
 // Takes a long look. A refused one leaves the trim as it is. first: before the field's first frame.
 static void look(bool first) {
     lf_carrier_result_t r;
-    m_trim.pauses = 0;
     m_trim.status.looks++;
     if (!lf_carrier_look(&r)) {
         m_trim.status.refused++;
@@ -430,18 +425,10 @@ bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan) {
         return plan->trim_ppm10 != rendered;
     }
     m_trim.bursts++;
+    // A driven card can't see that one reader left and another one came, so every pause measures
     const bool drives = lf_emu_trim_drives();
     if (!drives && !look_due(m_trim.bursts)) {
         return false;
-    }
-    // The drive hides a change of reader. Between two looks, the short check finds one that is more than 75 ppm away.
-    if (drives && m_trim.settled && ++m_trim.pauses < LOOK_EVERY_PAUSE) {
-        bool differs = false;
-        m_trim.status.checks++;
-        if (!lf_carrier_check(m_trim.status.trim_ppm10, &differs) || !differs) {
-            return false;
-        }
-        m_trim.status.differed++;
     }
     const int32_t rendered = m_trim.status.trim_ppm10;
     const bool settled = m_trim.settled;
