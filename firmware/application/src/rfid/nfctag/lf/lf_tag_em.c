@@ -711,6 +711,7 @@ static void lf_sense_disable(void) {
     // A field that came while the interrupt was masked would start the card in lf_sense_enable(), before pwm_init()
     nrf_lpcomp_event_clear(NRF_LPCOMP_EVENT_UP);
     NRFX_IRQ_PENDING_CLEAR(LPCOMP_IRQn);
+    lf_emu_trim_on_quiet();
     // Keep m_pwm_seq: lf_sense_enable() doesn't load it again
     m_is_lf_emulating = false;
     m_driven = false;  // pwm_init() gives the PWM LF_MOD

@@ -57,7 +57,7 @@ bool lf_emu_trim_burst_passed(void);
 bool lf_emu_trim_turn_over(uint16_t ms, bool seen);
 // Whether the loaded card takes turns
 bool lf_emu_trim_takes_turns(void);
-// The slot has seen no field for a while. The next field starts the turns from the beginning. If the last turn drove the
+// The slot has seen no field for a while, or the unit leaves emulation. The next field starts the turns from the beginning. If the last turn drove the
 // antenna, that field still has to render the waveform without the trim first.
 void lf_emu_trim_on_quiet(void);
 // After the last burst. Keeps what the field taught in the slot's options, in RAM.

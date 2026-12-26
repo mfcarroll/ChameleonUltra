@@ -882,6 +882,23 @@ static void turns(void) {
         }
     }
 
+    // Reader mode during a driven turn, and a field a minute later: stock goes first again
+    load(LF_EMU_MODE_AUTO, LF_MODULATION_FSK, 38400, 0);
+    begin();
+    reader(1000, 12000);
+    reader(310000, 0);
+    reader(60000000, 12000);
+    reader(60130000, 0);
+    run(300000);
+    assert(lf_emu_trim_drives());
+    lf_sense_disable();
+    now = 59000000;
+    pwm_init();
+    nrfx_lpcomp_enable();
+    NRFX_IRQ_ENABLE(LPCOMP_IRQn);
+    run(61000000);
+    assert(first('L', 59000000) < 60004000 && first('l', 59000000) == INT64_MAX);
+
     // The SAADC is taken: no look, so the slot knows no reader and plays stock in bursts
     load(LF_EMU_MODE_AUTO, LF_MODULATION_FSK, 38400, 0);
     begin();
