@@ -40,7 +40,7 @@ typedef bool (*lf_describe_t)(const uint8_t *data, lf_modulation_t *mod);
 #define LF_EMU_TRIM (0x01)   // match the reader's carrier frequency
 #define LF_EMU_DRIVE (0x02)  // LF_EMU_MODE_DRIVE. A Lite plays the card as if this flag weren't there
 #define LF_EMU_AUTO (0x04)   // pick by what the reader does
-#define LF_EMU_LATE (0x08)   // LF_EMU_LATE_START in the slot's options
+#define LF_EMU_LATE (0x08)   // LF_EMU_LATE_START, in every mode but LF_EMU_MODE_STOCK
 
 typedef struct {
     tag_specific_type_t tag_type;

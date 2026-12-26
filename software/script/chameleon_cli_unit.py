@@ -12683,23 +12683,25 @@ class LFEmuOptions(SlotIndexArgsUnit):
         parser = ArgumentParserNoExit()
         parser.description = (
             "Show or set how a slot plays its LF card. The trim matches the card to the frequency of the reader's field. "
-            "Try it if a reader reads a PSK card only now and then. The drive also sends the card with the antenna's driver, "
-            "which reaches further. Only FSK cards, such as HID Prox, can use it. `lf emu status` shows how the active slot "
-            "plays."
+            "Try it if a reader reads a PSK card only now and then. The drive also sends the card with the antenna's driver. "
+            "Only FSK cards, such as HID Prox, can use it. `lf emu status` shows how the active slot plays."
         )
         self.add_slot_args(parser)
         parser.add_argument(
             "-m",
             "--mode",
             choices=self.MODES[:4],
-            help="default: what the card type uses. stock: no trim. trim: match the reader. drive: match the reader and "
-            "drive the antenna (ChameleonUltra only)",
+            help="default: what the card type uses, which is drive for HID Prox on a ChameleonUltra and stock for the other "
+            "types and on a ChameleonLite. stock: no trim. trim: match the reader. drive: match the reader and drive the "
+            "antenna (ChameleonUltra only)",
         )
         parser.add_argument(
             "--start",
-            choices=("now", "t5577"),
+            choices=("default", "now", "t5577"),
             help="When the card starts in a new field. now: at once. t5577: after 2.1 ms, as a T5577 card does. Try it "
-            "with a reader that turns its field on only for short times",
+            "with a reader that turns its field on only for short times. default: t5577 for HID Prox except with "
+            "`-m stock`, and now for every other card. A slot that measures the reader first can't start earlier than "
+            "that takes",
         )
         parser.add_argument(
             "--forget",
@@ -12719,7 +12721,7 @@ class LFEmuOptions(SlotIndexArgsUnit):
             if args.mode is not None:
                 mode = self.MODES.index(args.mode)
             if args.start is not None:
-                flags = flags & ~2 | (2 if args.start == "t5577" else 0)
+                flags = flags & ~6 | {"default": 0, "t5577": 2, "now": 4}[args.start]
             if args.forget:
                 flags &= ~1
                 learned_ppm = 0
@@ -12730,8 +12732,14 @@ class LFEmuOptions(SlotIndexArgsUnit):
         print(f" - Slot {slot.value}, LF")
         print(f"   {'Mode:':16}{color_string((CG, self.MODES[mode]))}")
         print(f"   {'Learned reader:':16}{learned}")
-        if flags & 2:
-            print(f"   {'Start:':16}2.1 ms after the field, as a T5577 card")
+        start = {
+            0: "at once"
+            if self.MODES[mode] == "stock"
+            else "2.1 ms after the field for HID Prox, at once for other cards",
+            2: "2.1 ms after the field, as a T5577 card",
+            4: "at once",
+        }
+        print(f"   {'Start:':16}{start.get(flags & 6, 'unknown')}")
 
 
 @lf_emu.command("status")

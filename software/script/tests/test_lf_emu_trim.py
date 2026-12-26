@@ -419,6 +419,10 @@ int main(void) {
         {LF_EMU_MODE_DEFAULT, LF_EMU_LATE_START, 0, &ASK, false, 2100},
         {LF_EMU_MODE_DEFAULT, 0, LF_EMU_LATE, &FSK, false, 2100},
         {LF_EMU_MODE_DEFAULT, 0, 0, &FSK, false, 0},
+        // The slot's start wins over the type's, and the trim keeps the type's
+        {LF_EMU_MODE_DEFAULT, LF_EMU_EARLY_START, LF_EMU_LATE, &FSK, false, 0},
+        {LF_EMU_MODE_TRIM, 0, LF_EMU_LATE, &FSK, true, 500},
+        {LF_EMU_MODE_TRIM, LF_EMU_EARLY_START, LF_EMU_LATE, &FSK, true, 0},
         {LF_EMU_MODE_TRIM, 0, 0, &FSK, true, 0},
         {LF_EMU_MODE_TRIM, LF_EMU_LATE_START, 0, &FSK, true, 500},  // after the short check
         {LF_EMU_MODE_TRIM, LF_EMU_LATE_START, 0, &FSK, false, 0},   // after a look
@@ -447,6 +451,23 @@ int main(void) {
         adc_free = false;
         field_on();
         assert(lf_emu_trim_start_wait_us() == 2100);
+        // The type's late start, which HID Prox has, counts in this mode too. The slot can turn it off.
+        assert(lf_emu_options_set(SLOT, (lf_emu_slot_options_t) {mode, LF_EMU_LEARNED_VALID, 36}));
+        load(LF_EMU_LATE, &FSK);
+        field_on();
+        assert(lf_emu_trim_start_wait_us() == 2100);
+        assert(lf_emu_options_set(SLOT, (lf_emu_slot_options_t) {mode, LF_EMU_LEARNED_VALID | LF_EMU_EARLY_START, 36}));
+        load(LF_EMU_LATE, &FSK);
+        field_on();
+        assert(lf_emu_trim_start_wait_us() == 0);
+    }
+    // HID Prox in the default mode. A Lite doesn't measure, so its card waits for all of the 2.1 ms.
+    for (int now = 0; now < 2; now++) {
+        reset(LF_EMU_MODE_DEFAULT, false, 0, &FSK);
+        assert(lf_emu_options_set(SLOT, (lf_emu_slot_options_t) {0, now ? LF_EMU_EARLY_START : 0, 0}));
+        load(LF_EMU_DRIVE | LF_EMU_LATE, &FSK);
+        field_on();
+        assert(looks == DRIVES && lf_emu_trim_start_wait_us() == (DRIVES || now ? 0 : 2100));
     }
 
     // The limits of the range fit the record

@@ -167,7 +167,8 @@ bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t 
     m_trim.status.mode = LF_EMU_MODE_STOCK;
     const lf_emu_slot_options_t options = lf_emu_options_get(slot);
     const uint8_t mode = options.mode;
-    m_trim.late_start = (options.flags & LF_EMU_LATE_START) || (mode == LF_EMU_MODE_DEFAULT && (emu_flags & LF_EMU_LATE));
+    const bool type_is_late = (emu_flags & LF_EMU_LATE) && mode != LF_EMU_MODE_STOCK;
+    m_trim.late_start = (options.flags & LF_EMU_LATE_START) || (type_is_late && !(options.flags & LF_EMU_EARLY_START));
     if (mode != LF_EMU_MODE_DEFAULT) {
         emu_flags = mode == LF_EMU_MODE_TRIM ? LF_EMU_TRIM : mode == LF_EMU_MODE_DRIVE ? LF_EMU_DRIVE : 0;
     }

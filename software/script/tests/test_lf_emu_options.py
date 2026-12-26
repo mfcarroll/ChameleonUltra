@@ -66,7 +66,10 @@ int main(void) {
     assert(lf_emu_options_set(0, (lf_emu_slot_options_t) {LF_EMU_MODE_AUTO, 0, 0}));
     assert(!lf_emu_options_set(8, (lf_emu_slot_options_t) {0}));
     assert(!lf_emu_options_set(1, (lf_emu_slot_options_t) {5, 0, 0}));
-    assert(!lf_emu_options_set(1, (lf_emu_slot_options_t) {0, 4, 0}));
+    assert(!lf_emu_options_set(1, (lf_emu_slot_options_t) {0, 8, 0}));
+    assert(!lf_emu_options_set(1, (lf_emu_slot_options_t) {0, LF_EMU_LATE_START | LF_EMU_EARLY_START, 0}));
+    assert(lf_emu_options_set(1, (lf_emu_slot_options_t) {0, LF_EMU_EARLY_START, 0}));
+    assert(lf_emu_options_set(1, (lf_emu_slot_options_t) {0}));
 #if defined(PROJECT_CHAMELEON_LITE)
     assert(!lf_emu_options_set(1, (lf_emu_slot_options_t) {LF_EMU_MODE_DRIVE, 0, 0}));
 #else
