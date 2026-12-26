@@ -470,6 +470,39 @@ int main(void) {
         assert(looks == DRIVES && lf_emu_trim_start_wait_us() == (DRIVES || now ? 0 : 2100));
     }
 
+    // A Flipper: the first look of each field is 14 or 35 ppm high. Later ones give the reader.
+    for (size_t k = 0; k < 2; k++) {
+        if (kinds[k] == &FSK && !DRIVES) continue;
+        for (double high = 14; high <= 35; high += 21) {
+            reset(kinds[k] == &FSK ? LF_EMU_MODE_DRIVE : LF_EMU_MODE_TRIM, false, 0, kinds[k]);
+            for (int f = 0; f < 6; f++) {
+                reader = -19 + high;
+                field_on();
+                // Only a slot that has never seen a later look plays the first one
+                assert(abs(playing - (f == 0 ? (int)lround(reader * 10) : -190)) <= 10);
+                reader = -19;
+                for (int b = 0; b < 2; b++) {
+                    if (lf_emu_trim_burst_passed()) burst_end();
+                    assert(abs(playing + 190) <= 10);
+                }
+                lf_emu_trim_on_field_lost();
+            }
+            assert(learned(&ppm) && ppm == -19);
+        }
+    }
+    // A reader that polls with short fields only gives first looks. They agree, so the slot learns them.
+    reset(LF_EMU_MODE_TRIM, false, 0, &PSK);
+    field(-5, 80);
+    field(-5, 80);
+    assert(playing == -50 && learned(&ppm) && ppm == -5);
+    // Another reader 30 ppm away plays with the known one's trim until the field's next look
+    reset(LF_EMU_MODE_TRIM, true, 36, &PSK);
+    reader = 66;
+    field_on();
+    assert(playing == 360);
+    burst_end();
+    assert(playing == 660);
+
     // The limits of the range fit the record
     reset(LF_EMU_MODE_TRIM, false, 0, &PSK);
     field(-32000, 500);

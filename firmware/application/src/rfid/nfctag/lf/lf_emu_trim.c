@@ -20,6 +20,9 @@
 // An estimate from fewer looks than this can be wrong altogether: a field that comes or goes during a look can give a
 // wrong answer
 #define CONFIRMED_LOOKS (2u)
+// The first look of a field can be off by this much: at a Flipper Zero it was 7 to 40 ppm high, with less ripple than the
+// later ones. A first look this close to a reader known from later looks doesn't replace it.
+#define FIRST_LOOK_PPM (45.0f)
 // Looks at less ripple than this only count in their own field
 #define STRONG_RIPPLE (400u)
 // The stored value changes if the reader is further from it than this
@@ -69,6 +72,7 @@ static struct {
     uint16_t measured_us;  // at the field's start
     uint16_t bursts;   // in this field
     estimate_t known;  // from strong looks, in this field and before, or the stored value
+    bool known_later;  // `known` has a look in it that wasn't the first of its field, or is the stored value
     estimate_t weak;   // from this field's weak looks
     lf_emu_trim_status_t status;
 } m_trim;
@@ -109,8 +113,8 @@ static void set_trim(const estimate_t *e) {
     }
 }
 
-// Takes a long look. A refused one leaves the trim as it is.
-static void look(void) {
+// Takes a long look. A refused one leaves the trim as it is. first: before the field's first frame.
+static void look(bool first) {
     lf_carrier_result_t r;
     m_trim.status.looks++;
     if (!lf_carrier_look(&r)) {
@@ -129,13 +133,21 @@ static void look(void) {
         .weight = accuracy < 1.0f ? accuracy * accuracy : MAX_WEIGHT,
         .n = 1,
     };
+    if (first && m_trim.known_later && !same_reader(&m_trim.known, &now) &&
+            fabsf(now.ppm - m_trim.known.ppm) <= FIRST_LOOK_PPM) {
+        // Probably the known reader. The field's next look decides.
+        set_trim(&m_trim.known);
+        return;
+    }
     if (r.ripple >= STRONG_RIPPLE) {
         if (!same_reader(&m_trim.known, &now)) {
             // Another reader, or a wrong look, now or before. The stored value decides between the last two.
             const estimate_t stored = stored_estimate();
             m_trim.known = same_reader(&stored, &now) ? stored : (estimate_t) {0};
+            m_trim.known_later = m_trim.known.weight > 0.0f;
         }
         average_in(&m_trim.known, &now);
+        m_trim.known_later |= !first;
         set_trim(&m_trim.known);
         m_trim.settled = confirmed(&m_trim.known);
     } else {
@@ -187,6 +199,7 @@ bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t 
     m_trim.status.mode = m_trim.drive ? LF_EMU_MODE_DRIVE : LF_EMU_MODE_TRIM;
     m_trim.psk = mod->modulation == LF_MODULATION_PSK;
     m_trim.known = stored_estimate();
+    m_trim.known_later = m_trim.known.weight > 0.0f;
     set_trim(&m_trim.known);
     plan->trim_ppm10 = m_trim.status.trim_ppm10;
     return true;
@@ -223,7 +236,7 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     // The short check lets a reader up to 75 ppm away pass. PSK reads already fail at half of that, and a driven card fades
     // at any error.
     if (m_trim.psk || m_trim.drive || !confirmed(&m_trim.known)) {
-        look();
+        look(true);
     } else {
         m_trim.status.checks++;
         // If the check can't run, a look can't either, and the known reader is the best guess
@@ -231,7 +244,7 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
         m_trim.measured_us = ran ? CHECK_US : 0;
         if (ran && differs) {
             m_trim.status.differed++;
-            look();
+            look(true);
         }
     }
     plan->trim_ppm10 = m_trim.status.trim_ppm10;
@@ -279,7 +292,7 @@ bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan) {
     }
     const int32_t rendered = m_trim.status.trim_ppm10;
     const bool settled = m_trim.settled;
-    look();
+    look(false);
     if (drives && settled && !m_trim.settled) {
         m_trim.bursts = 0;  // another reader: the looks follow as in a new field
     }
