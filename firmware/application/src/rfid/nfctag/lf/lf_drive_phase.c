@@ -42,6 +42,16 @@ static struct {
     uint16_t top;         // and had this counter_top
 } m_phase;
 
+static lf_drive_phase_counters_t m_count;
+static bool m_shifted;  // the last look ended in a shift
+
+void lf_drive_phase_counters(lf_drive_phase_counters_t *c, bool clear) {
+    *c = m_count;
+    if (clear) {
+        m_count = (lf_drive_phase_counters_t) {0};
+    }
+}
+
 static int32_t ticks_until(uint32_t count) {
     return (int32_t)(count - lf_carrier_count());
 }
@@ -108,8 +118,20 @@ static bool phase_error(const int16_t *x, uint32_t last, int32_t *error) {
     float level, rest;
     uint16_t ripple;
     int32_t crest;
-    if (fit.n < MIN_SAMPLES || !lf_carrier_fit_end(&fit, &level, &ripple, &crest, &rest) || level < MIN_LEVEL ||
-            ripple < MIN_RIPPLE || rest > MAX_REST * (float)ripple) {
+    if (fit.n < MIN_SAMPLES || !lf_carrier_fit_end(&fit, &level, &ripple, &crest, &rest)) {
+        m_count.few++;
+        return false;
+    }
+    m_count.last_level = (uint32_t)level;
+    m_count.last_ripple = ripple;
+    if (level < MIN_LEVEL || ripple < MIN_RIPPLE || rest > MAX_REST * (float)ripple) {
+        if (level < MIN_LEVEL) {
+            m_count.low_level++;
+        } else if (ripple < MIN_RIPPLE) {
+            m_count.low_ripple++;
+        } else {
+            m_count.rest++;
+        }
         return false;
     }
     // The crest next to the frame's start, at the reader's own frequency
@@ -130,7 +152,13 @@ static void shift(int32_t ticks) {
         before = start;
         start += v[i++].counter_top;
     }
+    // Three periods more, in case the PWM reads its values earlier than that (the review of 2026-12-27, finding 1)
+    for (uint8_t more = 0; more < 3 && i < m_phase.entries; more++) {
+        before = start;
+        start += v[i++].counter_top;
+    }
     if (i == m_phase.entries) {
+        m_count.no_room++;
         next_look();
         return;
     }
@@ -143,10 +171,22 @@ static void shift(int32_t ticks) {
         // more. The next pause starts it again.
         v[i].counter_top = m_phase.top;
         lf_carrier_wake_stop();
+        m_count.late++;
         return;
     }
     m_phase.frame += (uint32_t)ticks;
-    next_step(STEP_RESTORE, start + m_phase.top / 2u);
+    m_count.shifts++;
+    m_count.sum_abs += (uint32_t)(ticks < 0 ? -ticks : ticks);
+    m_shifted = true;
+    const uint32_t restore = start + m_phase.top / 2u;
+    next_step(STEP_RESTORE, restore);
+    if (ticks_until(restore) <= 0) {
+        // The compare value came after its count and wouldn't fire (the review's finding 5). Put the period back now.
+        v[i].counter_top = m_phase.top;
+        m_phase.step = STEP_SAMPLE;
+        lf_carrier_wake_stop();
+        m_count.late++;
+    }
 }
 
 void lf_drive_phase_step(void) {
@@ -156,6 +196,7 @@ void lf_drive_phase_step(void) {
                 lf_carrier_sample_start(SAMPLES)) {
             next_step(STEP_FIT, lf_carrier_count() + SAMPLES_TICKS);
         } else {
+            m_count.unsampled++;
             next_look();
         }
         return;
@@ -168,10 +209,31 @@ void lf_drive_phase_step(void) {
     static int16_t x[SAMPLES];
     uint32_t last;
     int32_t error;
-    if (lf_carrier_sample_end(x, SAMPLES, &last) && phase_error(x, last, &error) &&
-            (error > TOLERANCE || error < -TOLERANCE)) {
+    const bool after_shift = m_shifted;
+    m_shifted = false;
+    m_count.looks++;
+    if (!lf_carrier_sample_end(x, SAMPLES, &last)) {
+        m_count.unsampled++;
+        next_look();
+        return;
+    }
+    if (!phase_error(x, last, &error)) {
+        next_look();
+        return;
+    }
+    m_count.last_error = error;
+    const bool off = error > TOLERANCE || error < -TOLERANCE;
+    if (after_shift) {
+        if (off) {
+            m_count.after_bad++;
+        } else {
+            m_count.after_ok++;
+        }
+    }
+    if (off) {
         shift(error);
     } else {
+        m_count.in_tolerance++;
         next_look();
     }
 }

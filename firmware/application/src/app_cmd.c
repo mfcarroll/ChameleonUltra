@@ -34,6 +34,7 @@ extern void nfc_tag_14a_set_sniff_passive(bool passive);
 #include "lf_emu_options.h"
 #include "lf_emu_trim.h"
 #include "lf_emu_log.h"
+#include "lf_drive_phase.h"
 #include "protocols/protocols.h"
 
 #define NRF_LOG_MODULE_NAME app_cmd
@@ -76,6 +77,20 @@ static data_frame_tx_t *cmd_processor_lf_emu_log(uint16_t cmd, uint16_t status, 
         response.visit[i] = v;
     }
     return data_frame_make(cmd, STATUS_SUCCESS, 3 + count * sizeof(lf_emu_visit_t), (uint8_t *)&response);
+}
+
+// TEST BUILD ONLY
+static data_frame_tx_t *cmd_processor_lf_drive_phase(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    if (length > 1 || (length == 1 && data[0] != 0xC1)) {
+        return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+    }
+    lf_drive_phase_counters_t c;
+    lf_drive_phase_counters(&c, length == 1);
+    uint32_t *value = (uint32_t *)&c;
+    for (uint8_t i = 0; i < sizeof(c) / 4u; i++) {
+        value[i] = U32HTONL(value[i]);
+    }
+    return data_frame_make(cmd, STATUS_SUCCESS, sizeof(c), (uint8_t *)&c);
 }
 
 #define LF_PROTOCOL_TYPE_SIZE (2)
@@ -3858,6 +3873,7 @@ static cmd_data_map_t m_data_cmd_map[] = {
     {    DATA_CMD_LF_RAW_IDENTIFY,                NULL,                      cmd_processor_lf_raw_identify,               NULL                   },
     {    DATA_CMD_LF_EMU_STATUS,                  NULL,                      cmd_processor_lf_emu_status,                 NULL                   },
     {    DATA_CMD_LF_EMU_LOG,                     NULL,                      cmd_processor_lf_emu_log,                    NULL                   },
+    {    DATA_CMD_LF_DRIVE_PHASE,                 NULL,                      cmd_processor_lf_drive_phase,                NULL                   },
 
     /* ISO14443-4 T=CL emulation */
 #if defined(PROJECT_CHAMELEON_ULTRA)

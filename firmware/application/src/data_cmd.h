@@ -255,6 +255,9 @@
 // TEST BUILD ONLY. One byte: a slot, or 0xC1 to clear every slot's record. Answers with version (1), the number of visits
 // ever (2 bytes), then the last ones, oldest first, 24 bytes each (lf_emu_visit_t, most significant byte first).
 #define DATA_CMD_LF_EMU_LOG                     (5070)
+// TEST BUILD ONLY. What the looks of a driven card that follows the reader's phase did: 16 values of 4 bytes
+// (lf_drive_phase_counters_t, most significant byte first). One byte 0xC1 also clears them.
+#define DATA_CMD_LF_DRIVE_PHASE                 (5071)
 
 #define DATA_CMD_EM4X05_SCAN                    (3030)
 #define DATA_CMD_EM4X05_READSNIFF               (3032)
