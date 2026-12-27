@@ -12682,18 +12682,20 @@ class LFEmuOptions(SlotIndexArgsUnit):
     def args_parser(self) -> ArgumentParserNoExit:
         parser = ArgumentParserNoExit()
         parser.description = (
-            "Show or set how a slot plays its LF card. The trim matches the card to the frequency of the reader's field. "
-            "Try it if a reader reads a PSK card only now and then. The drive also sends the card with the antenna's driver. "
-            "Only FSK cards, such as HID Prox, can use it. `lf emu status` shows how the active slot plays."
+            "Show or set how a slot plays its LF card. If a reader doesn't read the card, or only now and then, try auto. "
+            "It can help with FSK cards, such as HID Prox, and PSK cards, such as Indala. "
+            "`lf emu status` shows how the active slot plays."
         )
         self.add_slot_args(parser)
         parser.add_argument(
             "-m",
             "--mode",
             choices=self.MODES,
-            help="default: what the card type uses, which is stock for every type. stock: no trim. trim: match the reader. drive: match the reader and drive the "
-            "antenna (ChameleonUltra only). auto: play stock and drive in turns, for readers that only read one of them. "
-            "With auto, a PSK card plays trim. Other cards that can't use the drive, and FSK cards on a ChameleonLite, play stock",
+            help="default: what the card type uses, which is stock for every type. stock: play the card without measuring the "
+            "reader. auto: a ChameleonUltra plays an FSK card with and without the antenna's driver in turns, for readers "
+            "that only read one of them. A PSK card is matched to the frequency of the reader's field. All other cards play "
+            "stock, and so do FSK cards on a ChameleonLite. trim and drive are test modes and can change. trim: match "
+            "the card to the reader's field. drive: also send an FSK card with the antenna's driver (ChameleonUltra only)",
         )
         parser.add_argument(
             "--start",
