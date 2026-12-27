@@ -363,6 +363,10 @@ class TestBurst(unittest.TestCase):
             "rfid/nfctag/lf/lf_tag_em.c",
             "static void play_burst(",
             "// Whether the PWM plays on LF_ANT_DRIVER",
+        ) + source_text(
+            "rfid/nfctag/lf/lf_tag_em.c",
+            "// How long a card that drives the antenna plays",
+            "// Gives the PWM the pin",
         )
         compile_and_run(
             PLAYER + play_burst + TEST,

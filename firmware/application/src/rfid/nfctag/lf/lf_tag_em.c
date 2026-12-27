@@ -74,6 +74,32 @@ static void play_burst(void) {
     }
 }
 
+// Whether the PWM plays on LF_ANT_DRIVER and not on LF_MOD
+static bool m_driven = false;
+
+#if defined(PROJECT_CHAMELEON_ULTRA)
+// The PWM must be stopped
+static void pwm_pins_set(uint32_t pin, uint32_t second_pin) {
+    uint32_t pins[NRF_PWM_CHANNEL_COUNT] = {
+        pin, second_pin, NRF_PWM_PIN_NOT_CONNECTED, NRF_PWM_PIN_NOT_CONNECTED,
+    };
+    nrf_pwm_disable(m_broadcast.p_registers);
+    nrf_pwm_pins_set(m_broadcast.p_registers, pins);
+    nrf_pwm_enable(m_broadcast.p_registers);
+}
+
+// A driven card also switches LF_MOD on whenever the driver's pin is low. If the reader restarts its field, the driven
+// signal can cancel at the reader. The load's part of the signal then remains. The load must stay in step for the whole
+// loop: where it starts or stops, a reader sees one wave of the wrong length, and a strict one drops the frame.
+static void load_in_step(void) {
+    nrf_pwm_values_wave_form_t *v = lf_wave_buffer();
+    for (uint16_t i = 0; i < m_pwm_seq->length / 4u; i++) {
+        v[i].channel_1 = v[i].channel_0 ^ 0x8000u;  // the other polarity
+    }
+    pwm_pins_set(LF_ANT_DRIVER, LF_MOD);
+}
+#endif
+
 // How long a card that drives the antenna plays before it pauses to check the field and measure the reader
 #define LF_DRIVE_CHECK_MS 2000
 
@@ -83,6 +109,11 @@ static void play_loop(void) {
     const bool phased = lf_emu_trim_on_burst(&offset);
     const uint32_t flags =
         NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED | (phased ? NRFX_PWM_FLAG_START_VIA_TASK : 0);
+#if defined(PROJECT_CHAMELEON_ULTRA)
+    if (m_driven) {
+        load_in_step();  // only now, because lf_emu_trim_on_burst() switches LF_MOD as a GPIO
+    }
+#endif
     uint32_t start_task;
     // An even count, so the PWM's loop plays the same frame from both of its sequences
     if (m_pwm_seq->repeats == 0) {
@@ -96,9 +127,6 @@ static void play_loop(void) {
     }
 }
 
-// Whether the PWM plays on LF_ANT_DRIVER and not on LF_MOD
-static bool m_driven = false;
-
 // Gives the PWM the pin to play on. The PWM must be stopped. The other pin stays low.
 static void drive_select(bool driven) {
 #if defined(PROJECT_CHAMELEON_ULTRA)
@@ -106,15 +134,10 @@ static void drive_select(bool driven) {
         return;
     }
     const uint32_t pin = driven ? LF_ANT_DRIVER : LF_MOD;
-    uint32_t pins[NRF_PWM_CHANNEL_COUNT] = {
-        pin, NRF_PWM_PIN_NOT_CONNECTED, NRF_PWM_PIN_NOT_CONNECTED, NRF_PWM_PIN_NOT_CONNECTED,
-    };
     nrf_gpio_pin_clear(LF_MOD);
     nrf_gpio_pin_clear(LF_ANT_DRIVER);
     nrf_gpio_cfg_output(pin);
-    nrf_pwm_disable(m_broadcast.p_registers);
-    nrf_pwm_pins_set(m_broadcast.p_registers, pins);
-    nrf_pwm_enable(m_broadcast.p_registers);
+    pwm_pins_set(pin, NRF_PWM_PIN_NOT_CONNECTED);
     m_driven = driven;
 #else
     (void)driven;

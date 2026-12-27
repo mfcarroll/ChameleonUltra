@@ -98,7 +98,7 @@ typedef enum { NRFX_PWM_EVT_STOPPED, NRFX_PWM_EVT_FINISHED } nrfx_pwm_evt_type_t
 #define NRFX_PWM_FLAG_START_VIA_TASK 8
 #define NRF_PWM_SHORT_LOOPSDONE_STOP_MASK 1
 static const nrfx_pwm_t m_broadcast;
-static nrf_pwm_sequence_t sequence, parts[2];
+static nrf_pwm_sequence_t sequence = {.length = 8}, parts[2];
 static const nrf_pwm_sequence_t *m_pwm_seq = &sequence;
 static int64_t frame_us = 16384;
 static bool pwm_on;
@@ -109,7 +109,10 @@ static int64_t pwm_start, pwm_stop, loop_us;  // pwm_stop: 0 while it loops
 #define LF_ANT_DRIVER 12
 #define NRF_PWM_CHANNEL_COUNT 4
 #define NRF_PWM_PIN_NOT_CONNECTED 0xFFFFFFFF
-static uint32_t pwm_pin = LF_MOD;
+static uint32_t pwm_pin = LF_MOD, second_pin = NRF_PWM_PIN_NOT_CONNECTED;
+// Two periods, one of each polarity. A new render sets channel_1 to 0.
+static nrf_pwm_values_wave_form_t wave[2] = {{.channel_0 = 512, .counter_top = 1024}, {.channel_0 = 0x8000 | 640, .counter_top = 1280}};
+nrf_pwm_values_wave_form_t *lf_wave_buffer(void) { return wave; }
 static bool pin_level[16], pwm_enabled = true;
 static int64_t mod_since, own_signal_until, charged_at;
 static void nrf_gpio_pin_set(int pin) {
@@ -130,7 +133,9 @@ static void nrf_pwm_disable(int *registers) { (void)registers; assert(!pwm_on); 
 static void nrf_pwm_enable(int *registers) { (void)registers; pwm_enabled = true; }
 static void nrf_pwm_pins_set(int *registers, uint32_t pins[NRF_PWM_CHANNEL_COUNT]) {
     (void)registers;
-    assert(!pwm_enabled && !pin_level[LF_MOD] && !pin_level[LF_ANT_DRIVER] && pins[1] == NRF_PWM_PIN_NOT_CONNECTED);
+    assert(!pwm_enabled && !pin_level[LF_MOD] && !pin_level[LF_ANT_DRIVER]);
+    assert(pins[1] == NRF_PWM_PIN_NOT_CONNECTED || (pins[0] == LF_ANT_DRIVER && pins[1] == LF_MOD));
+    second_pin = pins[1];
     pwm_pin = pins[0];
 }
 const nrf_pwm_sequence_t *lf_wave_body(void) { return &parts[0]; }
@@ -141,6 +146,9 @@ static uint32_t playback(uint16_t frames, uint32_t flags) {
     pwm_start = now;
     loop_us = frames * frame_us;
     const bool loops = flags & NRFX_PWM_FLAG_LOOP;
+    // A driven loop has LF_MOD on while the driver's pin is low, from its start to its end
+    assert(second_pin == (loops && pwm_pin == LF_ANT_DRIVER ? LF_MOD : NRF_PWM_PIN_NOT_CONNECTED));
+    for (int i = 0; second_pin == LF_MOD && i < 2; i++) assert(wave[i].channel_1 == (wave[i].channel_0 ^ 0x8000));
     assert(loops != !!(flags & NRFX_PWM_FLAG_STOP));
     pwm_stop = loops ? 0 : now + loop_us;
     assert(pwm_enabled && (pwm_pin == LF_MOD || pwm_pin == LF_ANT_DRIVER));
@@ -325,6 +333,7 @@ static void pwm_init(void) {
     irqs_masked[1] = false;
     pwm_enabled = true;
     pwm_pin = LF_MOD;
+    second_pin = NRF_PWM_PIN_NOT_CONNECTED;
 }
 static void nrfx_lpcomp_uninit(void) { lpcomp_on = false; }
 static bool up_cleared, pending_cleared;
@@ -348,7 +357,7 @@ static void bsp_delay_ms(int ms) { now += ms * 1000; }
 
 // The measurements. A look fits the carrier that is there. A crest belongs to the field it was taken in.
 static void measure(int64_t us) {
-    assert(!pwm_on && !lent && !measuring);
+    assert(!pwm_on && !lent && !measuring && second_pin == NRF_PWM_PIN_NOT_CONNECTED);
     measuring = true;
     now += us;
     measuring = false;
@@ -398,6 +407,7 @@ RUN = r"""
 static void render_trim(const lf_emu_plan_t *plan) {
     assert(!pwm_on);
     playing_ppm10 = plan->trim_ppm10;
+    wave[0].channel_1 = wave[1].channel_1 = 0;
     now += 2900;
 }
 
@@ -454,6 +464,7 @@ static void begin(void) {
     own_signal_until = charged_at = 0;
     pin_level[LF_MOD] = pin_level[LF_ANT_DRIVER] = m_driven = false;
     pwm_pin = LF_MOD;
+    second_pin = NRF_PWM_PIN_NOT_CONNECTED;
     saadc.INTEN = saadc.INTENSET = 0x3F;
     saadc.ENABLE = 1;
     saadc.RESOLUTION = 2;
