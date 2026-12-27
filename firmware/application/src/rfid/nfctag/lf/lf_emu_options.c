@@ -28,7 +28,7 @@ static bool options_valid(const lf_emu_slot_options_t *options) {
     }
 #endif
     const uint8_t start = LF_EMU_LATE_START | LF_EMU_EARLY_START;
-    return options->mode <= LF_EMU_MODE_AUTO && !(options->flags & ~(LF_EMU_LEARNED_VALID | start | 0x80)) &&
+    return options->mode <= LF_EMU_MODE_AUTO && !(options->flags & ~(LF_EMU_LEARNED_VALID | start | 0x80 | 0x40)) &&
            (options->flags & start) != start;
 }
 

@@ -438,7 +438,7 @@ OPT = -O3 -g3
 # C flags common to all targets
 CFLAGS += $(OPT)
 CFLAGS += -DAPP_TIMER_V2
-CFLAGS += -DLF_EMU_LOG  # test build only
+CFLAGS += -DLF_EMU_LOG -DLF_EMU_LOAD_SWITCH  # test build only
 CFLAGS += -DAPP_TIMER_V2_RTC1_ENABLED
 # CFLAGS += -DCONFIG_GPIO_AS_PINRESET
 CFLAGS += -DFLOAT_ABI_HARD

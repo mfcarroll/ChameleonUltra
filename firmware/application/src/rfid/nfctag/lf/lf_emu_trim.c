@@ -506,6 +506,10 @@ void lf_emu_trim_on_field_lost(void) {
     lf_emu_options_set(m_trim.slot, options);
 }
 
+bool lf_emu_trim_load_in_step(void) {
+    return lf_emu_options_get(m_trim.slot).flags & 0x40;
+}
+
 void lf_emu_trim_status(lf_emu_trim_status_t *s) {
     *s = m_trim.status;
     s->drives = lf_emu_trim_drives();

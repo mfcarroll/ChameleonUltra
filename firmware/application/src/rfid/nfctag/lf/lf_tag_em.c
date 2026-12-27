@@ -111,7 +111,12 @@ static void play_loop(void) {
         NRFX_PWM_FLAG_LOOP | NRFX_PWM_FLAG_NO_EVT_FINISHED | (phased ? NRFX_PWM_FLAG_START_VIA_TASK : 0);
 #if defined(PROJECT_CHAMELEON_ULTRA)
     if (m_driven) {
-        load_in_step();  // only now, because lf_emu_trim_on_burst() switches LF_MOD as a GPIO
+#ifdef LF_EMU_LOAD_SWITCH  // test build only: a flag of the slot decides
+        if (!lf_emu_trim_load_in_step()) {
+            pwm_pins_set(LF_ANT_DRIVER, NRF_PWM_PIN_NOT_CONNECTED);
+        } else
+#endif
+            load_in_step();  // only now, because lf_emu_trim_on_burst() switches LF_MOD as a GPIO
     }
 #endif
     uint32_t start_task;
