@@ -16,6 +16,7 @@ PRELUDE = r"""
 #include <string.h>
 
 #include "lf_carrier_look.h"
+#include "lf_drive_phase.h"
 #include "lf_emu_trim.h"
 #include "nrf_log.h"
 #include "nrf_pwm.h"
@@ -55,6 +56,7 @@ bool lf_emu_trim_takes_turns(void) { return false; }
 bool lf_emu_trim_turn_over(uint16_t ms, bool seen) { (void)ms; (void)seen; return false; }
 #define app_timer_stop(timer) ((void)(timer))
 static void lf_play(void) { assert(!pwm_on); pwm_on = true; note("play"); }
+void lf_drive_phase_end(void) { assert(!pwm_on); }
 static void lf_field_lost(void) { m_is_lf_emulating = false; note("lost"); }
 
 void lf_emu_trim_on_field_lost(void) { note("on_field_lost"); }

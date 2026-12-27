@@ -323,6 +323,9 @@ bool lf_carrier_look(lf_carrier_result_t *r) { return false; }
 bool lf_carrier_check(int32_t learned_ppm10, bool *differs) { return false; }
 bool lf_carrier_find_crest(int32_t ppm10) { abort(); }
 void lf_carrier_start_burst(uint32_t task, uint8_t offset, uint32_t frame_ticks, uint16_t frames) { abort(); }
+void lf_carrier_start_loop(uint32_t task, uint8_t offset, uint32_t frame_ticks, uint16_t frames) { abort(); }
+void lf_drive_phase_begin(uint16_t entries, uint32_t frame_ticks, int32_t ppm10) { abort(); }
+void lf_drive_phase_end(void) {}
 
 // HF hardware
 static host_nfct_t nfct_registers;

@@ -32,6 +32,20 @@ bool lf_carrier_find_crest(int32_t ppm10);
 // started, within about 0.1 ms. start_task is what nrfx's playback functions return with NRFX_PWM_FLAG_START_VIA_TASK.
 void lf_carrier_start_burst(uint32_t start_task, uint8_t offset, uint32_t frame_ticks, uint16_t frames);
 
+// The same for a card that plays until it's stopped. TIMER1 counts on until lf_carrier_wake_stop(), for lf_drive_phase.c.
+void lf_carrier_start_loop(uint32_t start_task, uint8_t offset, uint32_t frame_ticks, uint16_t frames);
+// The count at which that loop started, and the count now
+uint32_t lf_carrier_loop_start(void);
+uint32_t lf_carrier_count(void);
+// Calls lf_drive_phase_step() at this count, at the priority of the PWM's handler
+void lf_carrier_wake_at(uint32_t count);
+void lf_carrier_wake_stop(void);
+// Starts to take n samples of LF_RSSI while the PWM plays. Returns false if the SAADC is in use.
+bool lf_carrier_sample_start(uint16_t n);
+// Ends that, at least n * LF_CARRIER_SAADC_CC ticks later. Sets *last to the count at the last sample. Returns false if the
+// samples aren't complete. lf_carrier_wake_stop() ends it too.
+bool lf_carrier_sample_end(int16_t *x, uint16_t n, uint32_t *last);
+
 // The answers of the last long looks since the start, newest first. Returns how many there are.
 #define LF_CARRIER_LOG_N (8)
 uint8_t lf_carrier_log(lf_carrier_result_t looks[LF_CARRIER_LOG_N]);

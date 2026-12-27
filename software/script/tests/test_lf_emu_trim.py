@@ -30,6 +30,7 @@ PRELUDE = r"""
 #include "fds_util.h"
 #include "lf_carrier_look.h"
 #include "lf_emu_options.h"
+#include "lf_drive_phase.h"
 #include "lf_emu_trim.h"
 #include "protocols/protocols.h"
 
@@ -507,7 +508,7 @@ int main(void) {
         reader = -72;
         field_on();
         assert(lf_emu_trim_drives() && playing == -720 && looks == 1);
-        assert(lf_emu_trim_on_burst(&offset) && offset == 64 && crests == 1);
+        assert(lf_emu_trim_on_burst(&offset) && offset == LF_DRIVE_PHASE && crests == 1);
         assert(lf_emu_trim_burst_passed());
         burst_end();
         assert(looks == 2);

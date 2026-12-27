@@ -36,6 +36,7 @@ SRC_FILES += \
   $(PROJ_DIR)/rfid/nfctag/lf/lf_tag_em.c \
   $(PROJ_DIR)/rfid/nfctag/lf/lf_emu_options.c \
   $(PROJ_DIR)/rfid/nfctag/lf/lf_carrier_look.c \
+  $(PROJ_DIR)/rfid/nfctag/lf/lf_drive_phase.c \
   $(PROJ_DIR)/rfid/nfctag/lf/lf_emu_trim.c \
   $(PROJ_DIR)/rfid/nfctag/lf/lf_emu_log.c \
   $(PROJ_DIR)/rfid/nfctag/lf/lf_emu_log_clock.c \

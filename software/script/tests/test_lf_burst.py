@@ -44,9 +44,19 @@ static bool lf_emu_trim_on_burst(uint8_t *offset) {
 }
 static void lf_carrier_start_burst(uint32_t start_task, uint8_t offset, uint32_t frame_ticks, uint16_t frames) {
     assert(phased && !started && start_task == 0x4001C008 && offset == 77);
-    // A loop's middle is 1 s after its start
-    assert(looping ? frames == 4 * 13 && frame_ticks * 2 == played_ticks : frame_ticks * frames == played_ticks);
+    assert(!looping && frame_ticks * frames == played_ticks);
     started = true;
+}
+
+static void lf_carrier_start_loop(uint32_t start_task, uint8_t offset, uint32_t frame_ticks, uint16_t frames) {
+    assert(phased && looping && !started && start_task == 0x4001C008 && offset == 77 && frames == 0);
+    assert(frame_ticks * 2 == played_ticks);
+    started = true;
+}
+typedef struct { int32_t trim_ppm10; } lf_emu_trim_status_t;
+static void lf_emu_trim_status(lf_emu_trim_status_t *s) { s->trim_ppm10 = -1086; }
+static void lf_drive_phase_begin(uint16_t entries, uint32_t frame_ticks, int32_t ppm10) {
+    assert(started && entries > 0 && frame_ticks * 2 == played_ticks && ppm10 == -1086);
 }
 
 static void play_sequence(const nrf_pwm_sequence_t *seq, bool loops_done) {

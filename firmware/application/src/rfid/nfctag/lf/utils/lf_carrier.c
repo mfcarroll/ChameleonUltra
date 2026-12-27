@@ -124,6 +124,47 @@ bool lf_carrier_crest(const int16_t *x, uint32_t nominal_hz, int32_t ppm10, uint
     return true;
 }
 
+void lf_carrier_fit_begin(lf_carrier_fit_t *f, uint32_t nominal_hz, int32_t ppm10) {
+    *f = (lf_carrier_fit_t) {.turn = TWO_PI_F * (float)nominal_hz / 16e6f * (1.0f + (float)ppm10 / 1e7f)};
+}
+
+void lf_carrier_fit_add(lf_carrier_fit_t *f, int32_t t, int16_t y) {
+    const float c = cosf(f->turn * (float)t), s = sinf(f->turn * (float)t);
+    f->n++;
+    f->c += c;
+    f->s += s;
+    f->cc += c * c;
+    f->ss += s * s;
+    f->cs += c * s;
+    f->y += y;
+    f->yc += (float)y * c;
+    f->ys += (float)y * s;
+    f->yy += (float)y * (float)y;
+}
+
+bool lf_carrier_fit_end(const lf_carrier_fit_t *f, float *level, uint16_t *ripple, int32_t *crest,
+                        float *rest) {
+    if (f->n < 3) {
+        return false;
+    }
+    // Least squares for y = level + a * cos + b * sin, with the means taken out
+    const float n = (float)f->n;
+    const float cc = f->cc - f->c * f->c / n, ss = f->ss - f->s * f->s / n, cs = f->cs - f->c * f->s / n;
+    const float yc = f->yc - f->y * f->c / n, ys = f->ys - f->y * f->s / n;
+    const float det = cc * ss - cs * cs;
+    if (det < 0.02f * n * n) {
+        return false;
+    }
+    const float a = (yc * ss - ys * cs) / det, b = (ys * cc - yc * cs) / det;
+    const float size = 2.0f * sqrtf(a * a + b * b);
+    *level = (f->y - a * f->c - b * f->s) / n;
+    *ripple = (uint16_t)(size > UINT16_MAX ? UINT16_MAX : size);
+    *crest = (int32_t)lroundf(atan2f(b, a) / f->turn);
+    const float left = f->yy - f->y * f->y / n - a * yc - b * ys;
+    *rest = sqrtf(left > 0.0f ? left / n : 0.0f);
+    return true;
+}
+
 uint32_t lf_carrier_next(const lf_carrier_crest_t *c, int32_t offset, uint32_t earliest) {
     const uint32_t first = c->at + (uint32_t)offset;
     const int32_t ahead = (int32_t)(earliest - first);

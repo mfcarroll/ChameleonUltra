@@ -59,6 +59,20 @@ typedef struct {
 // frequency, from lf_carrier_estimate(). If the ripple is under 50, returns false.
 bool lf_carrier_crest(const int16_t *x, uint32_t nominal_hz, int32_t ppm10, uint32_t last, lf_carrier_crest_t *c);
 
+// Fits the carrier to samples at any times: begin, add each one, end
+typedef struct {
+    float turn;  // radians in a tick
+    uint32_t n;
+    float c, s, cc, ss, cs, y, yc, ys, yy;
+} lf_carrier_fit_t;
+void lf_carrier_fit_begin(lf_carrier_fit_t *f, uint32_t nominal_hz, int32_t ppm10);
+// t: the sample's time in 16 MHz ticks, within about 100000 of 0
+void lf_carrier_fit_add(lf_carrier_fit_t *f, int32_t t, int16_t y);
+// Sets the samples' level without the ripple, the ripple from peak to peak, the time of the crest next to 0, and the rms of
+// what the fit leaves. Returns false if the samples' times can't tell a carrier from a level.
+bool lf_carrier_fit_end(const lf_carrier_fit_t *f, float *level, uint16_t *ripple, int32_t *crest,
+                        float *rest);
+
 // The first count at or after earliest that is offset ticks after a crest. earliest must be less than 2^31 ticks after
 // c->at.
 uint32_t lf_carrier_next(const lf_carrier_crest_t *c, int32_t offset, uint32_t earliest);

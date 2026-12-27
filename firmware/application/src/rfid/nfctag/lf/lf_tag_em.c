@@ -7,6 +7,7 @@
 #include "ble_main.h"
 #include "bsp_delay.h"
 #include "fds_util.h"
+#include "lf_drive_phase.h"
 #include "lf_emu_trim.h"
 #include "nrf_clock.h"
 #include "nrf_gpio.h"
@@ -127,8 +128,11 @@ static void play_loop(void) {
         start_task = nrfx_pwm_complex_playback(&m_broadcast, lf_wave_body(), lf_wave_last_entry(), 2, flags);
     }
     if (phased) {
-        lf_carrier_start_burst(start_task, offset, m_frame_ticks,
-                               m_frames_per_burst * (LF_DRIVE_CHECK_MS / LF_TAG_BURST_TARGET_MS));
+        // Only a driven card's loop is phased. lf_drive_phase.c takes out what the frames drift.
+        lf_emu_trim_status_t s;
+        lf_emu_trim_status(&s);
+        lf_carrier_start_loop(start_task, offset, m_frame_ticks, 0);
+        lf_drive_phase_begin(m_pwm_seq->length / 4u, m_frame_ticks, s.trim_ppm10);
     }
 }
 
@@ -603,6 +607,7 @@ static void pwm_handler(nrfx_pwm_evt_type_t event_type) {
     // PWM has fully stopped — LF_MOD is released back to GPIO.
     // Now ANT_NO_MOD() and the settle delay are effective.
     ANT_NO_MOD();
+    lf_drive_phase_end();
     const bool dropped = m_watch.on && m_watch.stop_was_absent;
     watch_release();  // the looks below need the SAADC
     field_settle();
@@ -740,6 +745,7 @@ static void lf_sense_disable(void) {
     // An interrupt that comes after watch_stop() could start the card and the watch again. lf_sense_enable() unmasks both.
     NRFX_IRQ_DISABLE(LPCOMP_IRQn);
     NRFX_IRQ_DISABLE(nrfx_get_irq_number(m_broadcast.p_registers));
+    lf_drive_phase_end();
     watch_stop();
     nrfx_pwm_uninit(&m_broadcast);
     nrfx_lpcomp_uninit();
@@ -766,6 +772,7 @@ static bool lf_emulation_stop(void) {
     NRFX_IRQ_DISABLE(LPCOMP_IRQn);
     NRFX_IRQ_DISABLE(nrfx_get_irq_number(m_broadcast.p_registers));
     const bool was_emulating = m_is_lf_emulating;
+    lf_drive_phase_end();
     watch_stop();  // the interrupt masks above don't cover the watch's timer
     nrfx_pwm_stop(&m_broadcast, true);
     nrfx_pwm_uninit(&m_broadcast);

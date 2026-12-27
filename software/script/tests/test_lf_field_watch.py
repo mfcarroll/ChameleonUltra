@@ -35,6 +35,7 @@ MODEL = r"""
 
 #include "fds_util.h"
 #include "lf_carrier_look.h"
+#include "lf_drive_phase.h"
 #include "lf_emu_options.h"
 #include "lf_emu_trim.h"
 #include "nrf_log.h"
@@ -109,6 +110,7 @@ static int64_t pwm_start, pwm_stop, loop_us;  // pwm_stop: 0 while it loops
 #define LF_ANT_DRIVER 12
 #define NRF_PWM_CHANNEL_COUNT 4
 #define NRF_PWM_PIN_NOT_CONNECTED 0xFFFFFFFF
+static bool phase_looks;  // lf_drive_phase.c samples the field in the frames that play
 static uint32_t pwm_pin = LF_MOD, second_pin = NRF_PWM_PIN_NOT_CONNECTED;
 // Two periods, one of each polarity. A new render sets channel_1 to 0.
 static nrf_pwm_values_wave_form_t wave[2] = {{.channel_0 = 512, .counter_top = 1024}, {.channel_0 = 0x8000 | 640, .counter_top = 1280}};
@@ -357,7 +359,7 @@ static void bsp_delay_ms(int ms) { now += ms * 1000; }
 
 // The measurements. A look fits the carrier that is there. A crest belongs to the field it was taken in.
 static void measure(int64_t us) {
-    assert(!pwm_on && !lent && !measuring && second_pin == NRF_PWM_PIN_NOT_CONNECTED);
+    assert(!pwm_on && !lent && !measuring && !phase_looks && second_pin == NRF_PWM_PIN_NOT_CONNECTED);
     measuring = true;
     now += us;
     measuring = false;
@@ -401,6 +403,17 @@ void lf_carrier_start_burst(uint32_t task, uint8_t offset, uint32_t frame_ticks,
     assert(task == 1 && pwm_on);
     note('P', crest_field);  // this burst is aligned with this field's carrier
 }
+void lf_carrier_start_loop(uint32_t task, uint8_t offset, uint32_t frame_ticks, uint16_t frames) {
+    lf_carrier_start_burst(task, offset, frame_ticks, frames);
+}
+void lf_drive_phase_begin(uint16_t entries, uint32_t frame_ticks, int32_t ppm10) {
+    (void)frame_ticks;
+    lf_emu_trim_status_t s;
+    lf_emu_trim_status(&s);
+    assert(pwm_on && !phase_looks && second_pin == LF_MOD && entries == 2 && ppm10 == s.trim_ppm10);
+    phase_looks = true;
+}
+void lf_drive_phase_end(void) { phase_looks = false; }
 """
 
 RUN = r"""
@@ -465,6 +478,7 @@ static void begin(void) {
     pin_level[LF_MOD] = pin_level[LF_ANT_DRIVER] = m_driven = false;
     pwm_pin = LF_MOD;
     second_pin = NRF_PWM_PIN_NOT_CONNECTED;
+    phase_looks = false;
     saadc.INTEN = saadc.INTENSET = 0x3F;
     saadc.ENABLE = 1;
     saadc.RESOLUTION = 2;

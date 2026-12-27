@@ -21,6 +21,7 @@ typedef int16_t nrf_saadc_value_t;
 bool lf_adc_borrow(nrf_saadc_value_t **a, nrf_saadc_value_t **b);
 void lf_adc_return(void);
 """,
+    "app_util_platform.h": "#pragma once\n#define APP_IRQ_PRIORITY_LOW 6\n",
     "bsp_delay.h": "#pragma once\n#include <stdint.h>\nvoid bsp_delay_us(uint32_t us);\n",
     "hw_connect.h": "#pragma once\n#define LF_MOD 7\n#define LF_RSSI 2\n",
     "nrf_gpio.h": r"""
@@ -32,18 +33,28 @@ void nrf_gpio_pin_clear(uint32_t pin);
     "nrfx_lpcomp.h": "#pragma once\nvoid nrfx_lpcomp_disable(void);\n",
     "nrf_timer.h": r"""
 #pragma once
+#include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #define NRF_TIMER1 1
 #define NRF_TIMER_MODE_TIMER 0
 #define NRF_TIMER_BIT_WIDTH_32 3
 #define NRF_TIMER_FREQ_16MHz 0
-typedef enum { NRF_TIMER_CC_CHANNEL0, NRF_TIMER_CC_CHANNEL1, NRF_TIMER_CC_CHANNEL2 } nrf_timer_cc_channel_t;
+typedef enum { NRF_TIMER_CC_CHANNEL0, NRF_TIMER_CC_CHANNEL1, NRF_TIMER_CC_CHANNEL2, NRF_TIMER_CC_CHANNEL3 } nrf_timer_cc_channel_t;
 typedef enum { NRF_TIMER_TASK_START, NRF_TIMER_TASK_STOP, NRF_TIMER_TASK_CLEAR, NRF_TIMER_TASK_SHUTDOWN,
                NRF_TIMER_TASK_CAPTURE0 } nrf_timer_task_t;
 typedef int nrf_timer_event_t;
 #define nrf_timer_capture_task_get(channel) ((nrf_timer_task_t)(NRF_TIMER_TASK_CAPTURE0 + (channel)))
 #define nrf_timer_compare_event_get(channel) ((nrf_timer_event_t)(channel))
+#define nrf_timer_compare_int_get(channel) (1u << (channel))
+#define TIMER1_IRQn 9
+#define NRFX_IRQ_PRIORITY_SET(irq, priority) assert((irq) == TIMER1_IRQn && (priority) == 6)
+#define NRFX_IRQ_ENABLE(irq) nvic(true)
+#define NRFX_IRQ_DISABLE(irq) nvic(false)
+#define NRFX_IRQ_PENDING_CLEAR(irq) ((void)(irq))
+void nvic(bool on);
+void nrf_timer_int_enable(int timer, uint32_t mask);
+void nrf_timer_int_disable(int timer, uint32_t mask);
 #define nrf_timer_task_address_get(timer, task) (0x100 + (task))
 #define nrf_timer_event_address_get(timer, event) (0x200 + (event))
 void nrf_timer_mode_set(int timer, int mode);
@@ -132,6 +143,7 @@ static lf_adc_callback_t m_lf_adc_callback;
 static volatile bool m_lf_adc_lent;
 @BORROW@
 
+static bool driving;  // the PWM plays
 static bool lpcomp, mod, events[3], starts = true, ends = true;
 static uint32_t now_us, mod_since, end_at;
 static int16_t *dma;
@@ -141,7 +153,14 @@ static double ppm = -108.6, amplitude = 300;
 // TIMER1 at 16 MHz. It moves with bsp_delay_us(), and by 20 ticks for each access.
 static bool counting, compared;
 static uint64_t ticks;
-static uint32_t base, cc[3];
+static uint32_t base, cc[4];
+static bool int_on, irq_on, woken;
+static int wakes;
+void TIMER1_IRQHandler(void);
+void nvic(bool on) { irq_on = on; }
+void nrf_timer_int_enable(int t, uint32_t mask) { assert(t == NRF_TIMER1 && mask == 1u << 3); int_on = true; }
+void nrf_timer_int_disable(int t, uint32_t mask) { assert(t == NRF_TIMER1 && mask == 1u << 3); int_on = false; }
+void lf_drive_phase_step(void) { assert(!woken); wakes++; }
 static uint32_t late;  // an interrupt of this many ticks before the next write of the start
 static struct { bool used, on; uint32_t event, task; } ppi[2];
 static uint32_t free_channels = 2;
@@ -150,6 +169,10 @@ static uint64_t pwm_started;
 static void pass(uint32_t n) {
     for (uint32_t i = 0; i < n; i++) {
         ticks++;
+        if (counting && int_on && irq_on && (uint32_t)(ticks - base) == cc[3]) {
+            woken = true;
+            TIMER1_IRQHandler();
+        }
         if (counting && (uint32_t)(ticks - base) == cc[0]) {
             compared = true;
             for (int c = 0; c < 2; c++) {
@@ -186,7 +209,10 @@ void nrf_timer_cc_write(int t, nrf_timer_cc_channel_t channel, uint32_t value) {
     cc[channel] = value;
 }
 uint32_t nrf_timer_cc_read(int t, nrf_timer_cc_channel_t channel) { assert(t == NRF_TIMER1); return cc[channel]; }
-void nrf_timer_event_clear(int t, nrf_timer_event_t e) { assert(t == NRF_TIMER1 && e == 0); compared = false; }
+void nrf_timer_event_clear(int t, nrf_timer_event_t e) {
+    assert(t == NRF_TIMER1 && (e == 0 || e == 3));
+    *(e == 0 ? &compared : &woken) = false;
+}
 bool nrf_timer_event_check(int t, nrf_timer_event_t e) { assert(t == NRF_TIMER1 && e == 0); return compared; }
 nrfx_err_t nrfx_ppi_channel_alloc(nrf_ppi_channel_t *channel) {
     for (uint8_t c = 0; c < free_channels; c++) {
@@ -249,7 +275,7 @@ void nrf_saadc_task_trigger(nrf_saadc_task_t task) {
         assert(saadc.SAMPLERATE == (0x1000 | 158) && saadc.RESOLUTION == NRF_SAADC_RESOLUTION_14BIT);
         events[NRF_SAADC_EVENT_STARTED] = starts;
     } else if (task == NRF_SAADC_TASK_SAMPLE) {
-        assert(mod && now_us - mod_since >= 300);
+        assert(driving ? !mod : mod && now_us - mod_since >= 300);
         end_at = now_us + dma_n * 158 / 16;
     } else {
         events[NRF_SAADC_EVENT_STOPPED] = true;
@@ -348,6 +374,44 @@ int main(void) {
         const double turns = ((double)(pwm_started - carrier_start - DMA_LAG) - offset + off / 2) / period;
         assert(fabs(turns - round(turns)) * period < 4);
     }
+    // A loop: the timer counts on, wakes lf_drive_phase.c once at each count that it asks for, and lines up its samples
+    before();
+    assert(lf_carrier_find_crest((int32_t)lround(ppm * 10)));
+    after();
+    pwm_started = 0;
+    lf_carrier_start_loop(PWM_TASK, 0, 7000 * 128, 4);
+    assert(counting && !ppi[0].on && !ppi[1].on && pwm_started == (uint64_t)base + lf_carrier_loop_start());
+    driving = true;
+    lpcomp = false;
+    const uint32_t from = lf_carrier_loop_start();
+    for (int i = 1; i <= 5; i++) {
+        lf_carrier_wake_at(from + i * 100000u);
+        while (lf_carrier_count() < from + i * 100000u - 100) assert(wakes == i - 1);
+        while (lf_carrier_count() < from + i * 100000u + 100) {}
+        assert(wakes == i);
+        int16_t x[42];
+        uint32_t last = 0;
+        saadc = battery;
+        const uint32_t start = lf_carrier_count();
+        assert(lf_carrier_sample_start(42) && !lpcomp);
+        bsp_delay_us(42 * 10);
+        if (i == 5) {  // a stop takes the samples back too
+            lf_carrier_wake_stop();
+            after();
+            assert(!ppi[0].on && !lf_carrier_sample_end(x, 42, &last));
+            break;
+        }
+        assert(lf_carrier_sample_end(x, 42, &last));
+        after();
+        assert(last - start >= 41 * 158 && last - start < 41 * 158 + 400 && !ppi[0].on && x[1] != x[2]);
+    }
+    m_lf_adc_callback = reader_callback;
+    assert(!lf_carrier_sample_start(42));
+    m_lf_adc_callback = NULL;
+    pass(5000);
+    assert(wakes == 5 && !counting && !int_on && !irq_on);
+    driving = false;
+
     // No capture, or no carrier: the timer stops
     ends = false;
     before();

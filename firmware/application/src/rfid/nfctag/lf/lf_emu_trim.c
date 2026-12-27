@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "lf_carrier_look.h"
+#include "lf_drive_phase.h"
 #include "lf_emu_options.h"
 #ifdef LF_EMU_LOG
 #include "lf_emu_log.h"
@@ -46,11 +47,6 @@
 // Every other burst plays 2 * PHASE_STEP later, so that a reader whose weak phase is elsewhere misses one burst at most.
 #define PHASE_OFFSET (113u)
 #define PHASE_STEP (16u)
-
-// The same for a card that drives the antenna. What the reader hears depends on the phase of the driven signal against the
-// reader's carrier, and repeats every half carrier cycle. On one Ultra at a Proxmark3 the signal is within 2 % of its best
-// from 56 to 72, and at 32 and 96 it is weakest.
-#define DRIVE_OFFSET (64u)
 
 // LF_EMU_LATE_START, from the time the field interrupt runs. That is about 0.1 ms after the field comes on, and a T5577
 // starts 2.2 ms after it.
@@ -425,7 +421,7 @@ bool lf_emu_trim_on_burst(uint8_t *offset) {
         return false;
     }
     if (drives) {
-        *offset = DRIVE_OFFSET;
+        *offset = LF_DRIVE_PHASE;
         return true;
     }
     m_trim.late_phase = !m_trim.late_phase;
