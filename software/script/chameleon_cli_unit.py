@@ -12693,7 +12693,7 @@ class LFEmuOptions(SlotIndexArgsUnit):
             choices=self.MODES,
             help="default: what the card type uses, which is stock for every type. stock: no trim. trim: match the reader. drive: match the reader and drive the "
             "antenna (ChameleonUltra only). auto: play stock and drive in turns, for readers that only read one of them. "
-            "Cards that can't use the drive, and all cards on a ChameleonLite, play stock with auto",
+            "With auto, a PSK card plays trim. Other cards that can't use the drive, and FSK cards on a ChameleonLite, play stock",
         )
         parser.add_argument(
             "--start",

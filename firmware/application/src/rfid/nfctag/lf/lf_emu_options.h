@@ -10,7 +10,8 @@ typedef enum {
     LF_EMU_MODE_STOCK = 1,    // load modulation, no trim
     LF_EMU_MODE_TRIM = 2,     // match the reader's carrier frequency
     LF_EMU_MODE_DRIVE = 3,    // the trim, and drive the antenna. FSK cards only, others play as TRIM. Ultra only
-    LF_EMU_MODE_AUTO = 4,     // STOCK and DRIVE in turns. FSK cards on an Ultra only, others play as STOCK
+    // STOCK and DRIVE in turns, for FSK cards on an Ultra. PSK cards play as TRIM, and all others as STOCK.
+    LF_EMU_MODE_AUTO = 4,
 } lf_emu_mode_t;
 
 // learned_ppm holds a measured value

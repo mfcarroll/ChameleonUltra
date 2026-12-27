@@ -151,7 +151,7 @@ static void turns(void) {
     static const lf_modulation_t *const others[] = {&ASK, &PSK};
     for (int i = 0; i < 2; i++) {
         reset(LF_EMU_MODE_AUTO, true, 36, others[i]);
-        assert(!trimmed && !lf_emu_trim_takes_turns() && !lf_emu_trim_turn_over(1000, true));
+        assert(trimmed == (others[i] == &PSK) && !lf_emu_trim_takes_turns() && !lf_emu_trim_turn_over(1000, true));
     }
     reset(LF_EMU_MODE_AUTO, false, 0, &HID);
     lf_emu_trim_status(&s);
@@ -294,8 +294,8 @@ int main(void) {
     } modes[] = {
         {LF_EMU_MODE_DEFAULT, 0, false}, {LF_EMU_MODE_DEFAULT, LF_EMU_TRIM, true},
         {LF_EMU_MODE_STOCK, LF_EMU_TRIM, false}, {LF_EMU_MODE_TRIM, 0, true},
-        // A PSK card can't take turns, so it plays as stock
-        {LF_EMU_MODE_DEFAULT, LF_EMU_AUTO, false}, {LF_EMU_MODE_AUTO, LF_EMU_TRIM, false},
+        // A PSK card can't take turns, so it plays as trim
+        {LF_EMU_MODE_DEFAULT, LF_EMU_AUTO, true}, {LF_EMU_MODE_AUTO, LF_EMU_TRIM, true}, {LF_EMU_MODE_AUTO, 0, true},
     };
     for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
         options(modes[i].mode, true, 36);

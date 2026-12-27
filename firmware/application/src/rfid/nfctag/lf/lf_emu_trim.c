@@ -225,7 +225,9 @@ bool lf_emu_trim_on_load(uint8_t slot, uint8_t emu_flags, const lf_modulation_t 
     const bool can_drive = lf_emu_mode_supported(LF_EMU_MODE_DRIVE);
     const bool drive = (emu_flags & LF_EMU_DRIVE) && can_drive;
     const bool turns = (emu_flags & LF_EMU_AUTO) && can_drive && mod != NULL && mod->modulation == LF_MODULATION_FSK;
-    const bool wanted = drive || turns || (emu_flags & LF_EMU_TRIM);
+    // A PSK card can't use the drive. Without the trim, its signal fades in and out with most readers.
+    const bool auto_trims = (emu_flags & LF_EMU_AUTO) && mod != NULL && mod->modulation == LF_MODULATION_PSK;
+    const bool wanted = drive || turns || auto_trims || (emu_flags & LF_EMU_TRIM);
     // At 134.2 kHz the carrier's harmonics fold onto its own line for common readers, and a look there can be over
     // 100 ppm off. lf_carrier.h has the ranges.
     // If these cards get the trim, render them after a refused look too: LF_TICKS_PER_CYCLE_134 is about 1890 ppm fast,
