@@ -33,6 +33,7 @@ extern void nfc_tag_14a_set_sniff_passive(bool passive);
 #include "nfc_14a_4.h"
 #include "lf_emu_options.h"
 #include "lf_emu_trim.h"
+#include "lf_emu_log.h"
 #include "protocols/protocols.h"
 
 #define NRF_LOG_MODULE_NAME app_cmd
@@ -41,6 +42,41 @@ extern void nfc_tag_14a_set_sniff_passive(bool passive);
 #include "nrf_log_default_backends.h"
 NRF_LOG_MODULE_REGISTER();
 
+
+// TEST BUILD ONLY
+static data_frame_tx_t *cmd_processor_lf_emu_log(uint16_t cmd, uint16_t status, uint16_t length, uint8_t *data) {
+    enum { CLEAR = 0xC1 };
+    if (length != 1 || (data[0] != CLEAR && data[0] >= LF_EMU_LOG_SLOTS)) {
+        return data_frame_make(cmd, STATUS_PAR_ERR, 0, NULL);
+    }
+    if (data[0] == CLEAR) {
+        lf_emu_log_clear();
+        return data_frame_make(cmd, STATUS_SUCCESS, 0, NULL);
+    }
+    struct {
+        uint8_t version;
+        uint16_t total;
+        lf_emu_visit_t visit[LF_EMU_LOG_VISITS];
+    } PACKED response = {.version = 1};
+    _Static_assert(sizeof(lf_emu_visit_t) == 24, "the reply's layout changed");
+    lf_emu_visit_t visits[LF_EMU_LOG_VISITS];
+    uint16_t total;
+    const uint8_t count = lf_emu_log_get(data[0], visits, &total);
+    response.total = U16HTONS(total);
+    for (uint8_t i = 0; i < count; i++) {
+        lf_emu_visit_t v = visits[i];
+        v.gap_ds = U16HTONS(v.gap_ds);
+        v.ms = U16HTONS(v.ms);
+        v.learned_ppm = (int16_t)U16HTONS((uint16_t)v.learned_ppm);
+        v.longest_drive_ms = U16HTONS(v.longest_drive_ms);
+        v.drive_ms = U16HTONS(v.drive_ms);
+        v.drive_ppm = (int16_t)U16HTONS((uint16_t)v.drive_ppm);
+        v.look_ppm = (int16_t)U16HTONS((uint16_t)v.look_ppm);
+        v.ripple = U16HTONS(v.ripple);
+        response.visit[i] = v;
+    }
+    return data_frame_make(cmd, STATUS_SUCCESS, 3 + count * sizeof(lf_emu_visit_t), (uint8_t *)&response);
+}
 
 #define LF_PROTOCOL_TYPE_SIZE (2)
 
@@ -3821,6 +3857,7 @@ static cmd_data_map_t m_data_cmd_map[] = {
     {    DATA_CMD_LF_EMU_OPTIONS,                 NULL,                      cmd_processor_lf_emu_options,                NULL                   },
     {    DATA_CMD_LF_RAW_IDENTIFY,                NULL,                      cmd_processor_lf_raw_identify,               NULL                   },
     {    DATA_CMD_LF_EMU_STATUS,                  NULL,                      cmd_processor_lf_emu_status,                 NULL                   },
+    {    DATA_CMD_LF_EMU_LOG,                     NULL,                      cmd_processor_lf_emu_log,                    NULL                   },
 
     /* ISO14443-4 T=CL emulation */
 #if defined(PROJECT_CHAMELEON_ULTRA)

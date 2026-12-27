@@ -5,6 +5,9 @@
 
 #include "lf_carrier_look.h"
 #include "lf_emu_options.h"
+#ifdef LF_EMU_LOG
+#include "lf_emu_log.h"
+#endif
 #include "protocols/protocols.h"
 
 // A look's error is about 2000 ppm over its ripple, rms, and at best 1 ppm. A PSK card that plays 5 ppm off fades after
@@ -111,6 +114,28 @@ static struct {
     lf_emu_trim_status_t status;
 } m_trim;
 
+// TEST BUILD ONLY: lf_emu_log.h
+static void log_field(void) {
+#ifdef LF_EMU_LOG
+    const lf_emu_slot_options_t options = lf_emu_options_get(m_trim.slot);
+    lf_emu_log_field(m_trim.slot, options.mode, options.flags, options.learned_ppm);
+#endif
+}
+
+static void log_play(void) {
+#ifdef LF_EMU_LOG
+    lf_emu_log_play(lf_emu_trim_drives(), m_trim.status.trim_ppm10);
+#endif
+}
+
+static void log_look(bool ok, const lf_carrier_result_t *r) {
+    (void)ok;
+    (void)r;
+#ifdef LF_EMU_LOG
+    lf_emu_log_look(ok, r->ppm10, r->ripple);
+#endif
+}
+
 static bool confirmed(const estimate_t *e) {
     return e->n >= CONFIRMED_LOOKS && e->weight >= GOOD_WEIGHT;
 }
@@ -149,13 +174,15 @@ static void set_trim(const estimate_t *e) {
 
 // Takes a long look. A refused one leaves the trim as it is. first: before the field's first frame.
 static void look(bool first) {
-    lf_carrier_result_t r;
+    lf_carrier_result_t r = {0};
     m_trim.status.looks++;
     if (!lf_carrier_look(&r)) {
         m_trim.status.refused++;
+        log_look(false, &r);
         return;
     }
     m_trim.measured_us = LATE_START_US;
+    log_look(r.status == LF_CARRIER_OK, &r);
     if (r.status != LF_CARRIER_OK) {
         m_trim.status.refused++;
         return;
@@ -337,7 +364,7 @@ void lf_emu_trim_on_quiet(void) {
     m_trim.turn.next_drives = false;
 }
 
-bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
+static bool on_field(lf_emu_plan_t *plan) {
     if (!m_trim.active) {
         return false;
     }
@@ -380,6 +407,13 @@ bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
     return plan->trim_ppm10 != rendered;
 }
 
+bool lf_emu_trim_on_field(lf_emu_plan_t *plan) {
+    log_field();
+    const bool render = on_field(plan);
+    log_play();
+    return render;
+}
+
 uint16_t lf_emu_trim_start_wait_us(void) {
     const uint16_t taken = m_trim.measured_us + (lf_emu_trim_drives() || lf_emu_trim_phased() ? CREST_US : 0);
     return m_trim.late_start && taken < LATE_START_US ? LATE_START_US - taken : 0;
@@ -415,7 +449,7 @@ bool lf_emu_trim_burst_passed(void) {
     return false;
 }
 
-bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan) {
+static bool on_burst_end(lf_emu_plan_t *plan) {
     if (m_trim.turns) {
         // The player also stops within a turn, to check the field
         if (!m_trim.turn.over) {
@@ -443,7 +477,16 @@ bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan) {
     return plan->trim_ppm10 != rendered;
 }
 
+bool lf_emu_trim_on_burst_end(lf_emu_plan_t *plan) {
+    const bool render = on_burst_end(plan);
+    log_play();
+    return render;
+}
+
 void lf_emu_trim_on_field_lost(void) {
+#ifdef LF_EMU_LOG
+    lf_emu_log_field_lost();
+#endif
     // A reader's short idle poll doesn't use up a stock turn
     if (m_trim.turns && (m_trim.turn.driving || m_trim.turn.seen || m_trim.turn.passed)) {
         end_turn();

@@ -252,6 +252,9 @@
 // whether the card drives the antenna (bit 0), and whether the last field had a stock turn (bit 1) and a driven one (bit 2)
 // if the card plays them in turns. A client that doesn't know the byte doesn't ask for it.
 #define DATA_CMD_LF_EMU_STATUS                  (5064)
+// TEST BUILD ONLY. One byte: a slot, or 0xC1 to clear every slot's record. Answers with version (1), the number of visits
+// ever (2 bytes), then the last ones, oldest first, 24 bytes each (lf_emu_visit_t, most significant byte first).
+#define DATA_CMD_LF_EMU_LOG                     (5070)
 
 #define DATA_CMD_EM4X05_SCAN                    (3030)
 #define DATA_CMD_EM4X05_READSNIFF               (3032)

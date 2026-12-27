@@ -37,6 +37,8 @@ SRC_FILES += \
   $(PROJ_DIR)/rfid/nfctag/lf/lf_emu_options.c \
   $(PROJ_DIR)/rfid/nfctag/lf/lf_carrier_look.c \
   $(PROJ_DIR)/rfid/nfctag/lf/lf_emu_trim.c \
+  $(PROJ_DIR)/rfid/nfctag/lf/lf_emu_log.c \
+  $(PROJ_DIR)/rfid/nfctag/lf/lf_emu_log_clock.c \
   $(PROJ_DIR)/rfid/nfctag/lf/utils/fskdemod.c \
   $(PROJ_DIR)/rfid/nfctag/lf/utils/circular_buffer.c \
   $(PROJ_DIR)/rfid/nfctag/lf/utils/manchester.c \
@@ -436,6 +438,7 @@ OPT = -O3 -g3
 # C flags common to all targets
 CFLAGS += $(OPT)
 CFLAGS += -DAPP_TIMER_V2
+CFLAGS += -DLF_EMU_LOG  # test build only
 CFLAGS += -DAPP_TIMER_V2_RTC1_ENABLED
 # CFLAGS += -DCONFIG_GPIO_AS_PINRESET
 CFLAGS += -DFLOAT_ABI_HARD
