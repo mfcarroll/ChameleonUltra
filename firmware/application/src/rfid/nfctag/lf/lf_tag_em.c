@@ -131,6 +131,13 @@ static void play_loop(void) {
         // Only a driven card's loop is phased. lf_drive_phase.c takes out what the frames drift.
         lf_emu_trim_status_t s;
         lf_emu_trim_status(&s);
+#ifdef LF_EMU_LOAD_SWITCH  // test build only: without the slot's flag the loop starts as it did before lf_drive_phase.c
+        if (!lf_emu_trim_tracks_phase()) {
+            lf_carrier_start_loop(start_task, offset, m_frame_ticks,
+                                  m_frames_per_burst * (LF_DRIVE_CHECK_MS / LF_TAG_BURST_TARGET_MS));
+            return;
+        }
+#endif
         lf_carrier_start_loop(start_task, offset, m_frame_ticks, 0);
         lf_drive_phase_begin(m_pwm_seq->length / 4u, m_frame_ticks, s.trim_ppm10);
     }

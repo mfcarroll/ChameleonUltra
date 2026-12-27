@@ -65,5 +65,7 @@ void lf_emu_trim_on_field_lost(void);
 
 // TEST BUILD ONLY: bit 6 of the slot's flags. A driven card also switches the load.
 bool lf_emu_trim_load_in_step(void);
+// TEST BUILD ONLY: bit 5, with bit 6. A driven card also follows the reader's phase (lf_drive_phase.h).
+bool lf_emu_trim_tracks_phase(void);
 
 void lf_emu_trim_status(lf_emu_trim_status_t *s);
